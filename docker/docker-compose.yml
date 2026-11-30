@@ -1,7 +1,7 @@
 # Lemi：Web 数据库管理 + 定时备份 + AI 智能体。
 #
 # 快速开始（在本文件所在目录）：
-#   docker compose up -d
+#   docker compose up -d                                 # 数据放在本目录下的 ./data（自动创建）
 #   docker compose logs lemi | grep -A3 初始化令牌      # 首次启动打印一次性初始化令牌
 #   浏览器打开 http://<服务器 IP>:7700，填令牌创建管理员，首次登录强制绑定两步验证
 #
@@ -14,6 +14,8 @@
 #   2. Lemi 自己申请证书：LEMI_TLS_MODE=acme，端口改成 443 与 80（见下方 TLS 一节）
 #   3. 自己的证书：LEMI_TLS_MODE=manual，把证书目录挂进容器
 # 升级：docker compose pull && docker compose up -d（容器里不做在线自升级，界面只提示有新版本）。
+# 数据：全部在 ./data（元数据库、主密钥、上传的 SQLite、本地备份），备份这个目录即可完整恢复；
+# 删除容器、镜像或升级都不影响它。备份前先 docker compose stop，或者直接复制（每小时有一致性快照）。
 
 name: lemi
 
@@ -28,13 +30,18 @@ services:
       # - "443:443"
       # - "80:80"
     volumes:
-      # 数据目录 = 全部数据（元数据库、主密钥、上传的 SQLite、本地备份），备份这个卷即可完整恢复
-      - lemi-data:/data
+      # 数据目录 = 全部数据（元数据库、主密钥、上传的 SQLite、本地备份），备份这个目录即可完整恢复。
+      # 默认是本文件旁边的 ./data，可用 LEMI_DATA_PATH 改成别的宿主机目录（例如 /srv/lemi）
+      - ${LEMI_DATA_PATH:-./data}:/data
       # 允许 Lemi 打开的服务器上的 SQLite 文件所在目录（配合 LEMI_SQLITE_DIRS），只读挂载更安全：
       # - /srv/sqlite:/sqlite:ro
       # manual 模式的证书目录（配合 LEMI_TLS_CERT / LEMI_TLS_KEY）：
       # - ./certs:/certs:ro
     environment:
+      # ---------------- 运行账号 ----------------
+      # ./data 的属主。默认 10001；设成宿主机上自己的 uid/gid，./data 就可以不用 sudo 直接读写、备份
+      LEMI_UID: ${LEMI_UID:-10001}
+      LEMI_GID: ${LEMI_GID:-10001}
       # ---------------- 监听与地址 ----------------
       # 容器内监听地址。acme 模式改成 0.0.0.0:443
       LEMI_LISTEN: ${LEMI_LISTEN:-0.0.0.0:7700}
@@ -113,12 +120,20 @@ services:
     #   - master_key
     #   - opencode_api_key
     #   - smtp_password
-    # 只有 /data 可写，其他文件系统只读；不需要任何 Linux 特权
+    # 以 root 启动只为把 ./data 交给运行账号（Docker 新建的目录属于 root），改好后立即永久降为运行账号，
+    # 之后没有任何特权、也回不到 root（与 PostgreSQL 官方镜像做法相同）。
+    # 运行账号默认 10001:10001；想让 ./data 直接属于宿主机上的自己，设置 LEMI_UID / LEMI_GID（用 id 命令查看）
+    user: "0:0"
+    # 只有 /data 可写，其他文件系统只读
     read_only: true
     tmpfs:
       - /tmp
     cap_drop:
       - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
     security_opt:
       - no-new-privileges:true
     stop_grace_period: 30s
@@ -128,8 +143,6 @@ services:
         max-size: 20m
         max-file: "5"
 
-volumes:
-  lemi-data:
 
 # secrets:
 #   admin_password:

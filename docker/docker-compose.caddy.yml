@@ -5,7 +5,7 @@
 #   2. 在本文件所在目录建 .env：
 #        LEMI_DOMAIN=lemi.example.com
 # 启动：
-#   docker compose -f docker-compose.caddy.yml up -d
+#   docker compose -f docker-compose.caddy.yml up -d      # Lemi 数据在 ./data，证书在 ./caddy
 #   docker compose -f docker-compose.caddy.yml logs lemi | grep -A3 初始化令牌
 #   浏览器打开 https://lemi.example.com
 #
@@ -25,8 +25,8 @@ services:
       - "443:443/udp"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy-data:/data
-      - caddy-config:/config
+      - ./caddy/data:/data
+      - ./caddy/config:/config
     environment:
       LEMI_DOMAIN: ${LEMI_DOMAIN:?请在 .env 里设置 LEMI_DOMAIN（你的域名）}
     networks:
@@ -39,8 +39,11 @@ services:
     restart: unless-stopped
     # 不映射端口：只经 Caddy 访问
     volumes:
-      - lemi-data:/data
+      # 全部数据（备份这个目录即可完整恢复），可用 LEMI_DATA_PATH 改成别的宿主机目录
+      - ${LEMI_DATA_PATH:-./data}:/data
     environment:
+      LEMI_UID: ${LEMI_UID:-10001}
+      LEMI_GID: ${LEMI_GID:-10001}
       LEMI_LISTEN: 0.0.0.0:7700
       LEMI_PUBLIC_URL: https://${LEMI_DOMAIN:?请在 .env 里设置 LEMI_DOMAIN（你的域名）}
       # Caddy 所在网段（与下面 networks 的 subnet 一致）
@@ -53,11 +56,17 @@ services:
       # 初始管理员、主密钥、模型密钥等口令类配置用 Docker secrets 传入，写法见 docker-compose.yml
     networks:
       - lemi-proxy
+    # 以 root 启动只为把 ./data 交给运行账号，随后立即永久降权（说明见 docker-compose.yml）
+    user: "0:0"
     read_only: true
     tmpfs:
       - /tmp
     cap_drop:
       - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
     security_opt:
       - no-new-privileges:true
     stop_grace_period: 30s
@@ -68,7 +77,3 @@ networks:
       config:
         - subnet: 172.30.77.0/24
 
-volumes:
-  lemi-data:
-  caddy-data:
-  caddy-config:

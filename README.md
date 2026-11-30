@@ -94,7 +94,7 @@ docker compose up -d
 docker compose logs lemi | grep -A3 初始化令牌
 ```
 
-镜像 `ghcr.io/lemonitcn/lemi`（linux/amd64、linux/arm64，非 root 运行，预装 mysqldump），数据都在卷 `lemi-data`（容器内 `/data`）。[docker-compose.yml](docker/docker-compose.yml) 里每个配置项都有中文注释，口令用 Docker secrets 传入。要自动 HTTPS，用 [docker-compose.caddy.yml](docker/docker-compose.caddy.yml) + [Caddyfile](docker/Caddyfile)（Caddy 自动申请证书）。
+镜像 `ghcr.io/lemonitcn/lemi`（linux/amd64、linux/arm64，预装 mysqldump）。数据都在 compose 文件旁边的 `./data` 目录（容器内 `/data`），备份这个目录即可完整恢复，删除容器、镜像或升级都不影响它；想放到别处，在 `.env` 里设置 `LEMI_DATA_PATH=/srv/lemi`。容器以 root 启动只为把 `./data` 交给运行账号（默认 uid 10001），随后立即永久降权、不保留任何特权；想让 `./data` 直接属于宿主机上的自己，在 `.env` 里设置 `LEMI_UID`、`LEMI_GID`（`id` 命令查看）。[docker-compose.yml](docker/docker-compose.yml) 里每个配置项都有中文注释，口令用 Docker secrets 传入。要自动 HTTPS，用 [docker-compose.caddy.yml](docker/docker-compose.caddy.yml) + [Caddyfile](docker/Caddyfile)（Caddy 自动申请证书）。
 
 升级：`docker compose pull && docker compose up -d`。
 

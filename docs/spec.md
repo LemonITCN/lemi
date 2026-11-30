@@ -51,7 +51,7 @@ lemi/
   logs/                运行日志（按天轮转，保留 14 天）
 ```
 
-默认位置：Linux root `/var/lib/lemi`，Linux 普通用户 `~/.local/share/lemi`，macOS `~/Library/Application Support/Lemi`，Windows 服务 `%ProgramData%\Lemi`，Windows 用户 `%LOCALAPPDATA%\Lemi`。Docker 固定 `/data`。
+默认位置：Linux root `/var/lib/lemi`，Linux 普通用户 `~/.local/share/lemi`，macOS `~/Library/Application Support/Lemi`，Windows 服务 `%ProgramData%\Lemi`，Windows 用户 `%LOCALAPPDATA%\Lemi`。Docker 固定 `/data`；docker-compose 默认把宿主机上 compose 文件旁边的 `./data` 挂进来（`LEMI_DATA_PATH` 可改）。容器以 root 启动（只保留 CHOWN、SETUID、SETGID），程序入口在任何子命令之前把数据目录交给运行账号（`LEMI_UID`/`LEMI_GID`，默认 10001，属主已对时不遍历），然后永久降权并确认回不到 root、目录可写；没有这三项能力时拒绝启动。不以 root 启动时（v0.1.0 的 compose、`docker run` 默认用户 10001）不做任何事。
 
 ### 3.2 配置项
 

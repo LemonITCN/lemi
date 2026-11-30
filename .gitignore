@@ -18,3 +18,6 @@ coverage.*
 # docker-compose 示例里的口令文件与证书（不能提交）
 docker/secrets/
 docker/certs/
+# 在仓库里直接 docker compose up 时生成的数据目录
+docker/data/
+docker/caddy/

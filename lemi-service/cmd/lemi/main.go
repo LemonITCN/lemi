@@ -49,6 +49,11 @@ func usage() {
 }
 
 func main() {
+	// 容器里以 root 启动时先修好数据目录属主并降权（见 dockeruser_linux.go），任何子命令都不以 root 运行
+	if err := dropRootInDocker(); err != nil {
+		fmt.Fprintln(os.Stderr, "错误：", err)
+		os.Exit(1)
+	}
 	args := os.Args[1:]
 	name := "serve"
 	if len(args) > 0 && len(args[0]) > 0 && args[0][0] != '-' {
