@@ -65,7 +65,7 @@ export default {
   },
   restores: { empty: 'No restores yet', from: 'Backup', to: 'Restored into' },
   targets: {
-    new: 'New storage target', edit: 'Edit storage target', empty: 'No storage targets yet', emptyHint: 'Backups are written here: local folder / NAS, SFTP, WebDAV, FTP, SMB, S3 compatible, Tencent COS, Alibaba OSS, Azure Blob and Baidu Netdisk.',
+    new: 'New storage target', edit: 'Edit storage target', settingsIntro: 'Every backup plan in this workspace can use these storage targets, and a plan can write to several at once. Same list as Storage on the Backups page.', empty: 'No storage targets yet', emptyHint: 'Backups are written here: local folder / NAS, SFTP, WebDAV, FTP, SMB, S3 compatible, Tencent COS, Alibaba OSS, Azure Blob and Baidu Netdisk.',
     kind: 'Type', usage: 'Usage', usageRecorded: '{files} files · {size}', usageActual: 'Measure actual usage', usageActualResult: 'Actual {files} files · {size}',
     test: 'Test connection', testing: 'Testing…', testOk: 'Connection OK ({ms} ms)', saveFirst: 'Save first, then authorize',
     deleteConfirm: 'Delete storage target "{name}"? Backup files already on it are not deleted.', inUse: 'Used by backup plans; cannot be deleted',

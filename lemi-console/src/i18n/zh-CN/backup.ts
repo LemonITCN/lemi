@@ -65,7 +65,7 @@ export default {
   },
   restores: { empty: '还没有还原记录', from: '来源备份', to: '还原到' },
   targets: {
-    new: '新建存储目标', edit: '编辑存储目标', empty: '还没有存储目标', emptyHint: '备份文件写到这里。支持本地目录 / NAS、SFTP、WebDAV、FTP、SMB、S3 兼容、腾讯云 COS、阿里云 OSS、Azure Blob 与百度网盘。',
+    new: '新建存储目标', edit: '编辑存储目标', settingsIntro: '空间里的所有备份计划都可以选用这里的存储目标，一个计划也可以同时写到多个目标。与备份页的「存储目标」是同一份。', empty: '还没有存储目标', emptyHint: '备份文件写到这里。支持本地目录 / NAS、SFTP、WebDAV、FTP、SMB、S3 兼容、腾讯云 COS、阿里云 OSS、Azure Blob 与百度网盘。',
     kind: '类型', usage: '占用', usageRecorded: '{files} 个文件 · {size}', usageActual: '统计实际占用', usageActualResult: '实际 {files} 个文件 · {size}',
     test: '测试连接', testing: '正在测试…', testOk: '连接正常（{ms} ms）', saveFirst: '保存后再授权',
     deleteConfirm: '确定删除存储目标「{name}」吗？目标上已有的备份文件不会删除。', inUse: '正被备份计划使用，不能删除',

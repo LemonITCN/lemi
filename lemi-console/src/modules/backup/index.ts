@@ -54,6 +54,7 @@ export default defineModule({
   routes: [{ path: 'backups/:section?', name: 'backups', component: () => import('./BackupView.vue') }],
   rail: [{ id: 'backups', icon: 'archive', label: 'backup.title', order: 40, route: '/backups', mobile: true }],
   settings: [
+    { id: 'backup-targets', label: 'backup.form.targets', icon: 'cloud-up', group: 'workspace', order: 50, component: () => import('./TargetsSettingsPage.vue'), minRole: 'viewer' },
     { id: 'dumptools', label: 'backup.tools.title', icon: 'download', group: 'admin', order: 40, component: () => import('./ToolsPage.vue') },
   ],
   setup: () => {
