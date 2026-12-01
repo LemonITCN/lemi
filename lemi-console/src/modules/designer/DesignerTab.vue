@@ -302,7 +302,7 @@ function problemText(p: Problem) { return t(p.key, p.params || {}) }
       <div v-if="!preview.statements.length" class="lm-empty">{{ $t('designer.noChanges') }}</div>
       <template v-else>
         <p v-if="!isMy && preview.statements.some((s) => /^BEGIN\b/i.test(s.trim()))" class="hint"><Icon name="info" :size="14" />{{ $t('designer.rebuildHint') }}</p>
-        <SqlView :code="sql" :dialect="dialect" max-height="50vh" />
+        <SqlView :code="sql" :dialect="dialect" max-height="calc(50vh / var(--app-zoom))" />
       </template>
       <p v-if="preview.execError" class="exec-err" role="alert">{{ preview.execError }}</p>
       <template #footer>

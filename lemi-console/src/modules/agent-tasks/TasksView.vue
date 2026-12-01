@@ -202,7 +202,7 @@ const showList = computed(() => !ui.isMobile || !id.value)
 .facts span { display: inline-flex; align-items: center; gap: 5px; }
 .seg { margin-bottom: 16px; }
 .settings-wrap { max-width: 760px; }
-.pick { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-top: 12vh; }
+.pick { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-top: calc(12vh / var(--app-zoom)); }
 .m-back { padding: 8px 12px 0; }
 @media (max-width: 760px) {
   .nav { width: auto; flex: 1; border-right: 0; }

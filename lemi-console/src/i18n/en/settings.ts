@@ -2,6 +2,7 @@ export default {
   account: 'Profile', security: 'Sign-in & security', workspace: 'Workspace', members: 'Members', audit: 'Audit log', auditAll: 'Global audit', users: 'Users', system: 'System', about: 'About',
   groupAccount: 'My account', groupWorkspace: 'Current workspace', groupAdmin: 'Administration',
   profile: 'Profile', language: 'Language', appearance: 'Appearance', density: 'Density', compact: 'Compact', normal: 'Normal', comfortable: 'Comfortable', accent: 'Accent color',
+  zoom: 'Zoom', zoomHint: 'Scale the whole interface. Saved in this browser only and does not affect other pages; separate from the browser\'s own zoom.', zoomIn: 'Zoom in', zoomOut: 'Zoom out', zoomReset: 'Reset to 100%',
   changePassword: 'Change password', passwordChanged: 'Password changed; other devices were signed out',
   totpOn: 'Enabled. {n} recovery codes left.', totpOff: 'Not enabled. Enable it so a leaked password is not enough to sign in.', rebind: 'Re-bind', regenRecovery: 'Regenerate recovery codes',
   rebindTitle: 'Re-bind two-factor authentication?', rebindHint: 'Your current authenticator stops working until you finish binding.',

@@ -19,7 +19,7 @@ const icons: Record<string, string> = { info: 'info', success: 'success', error:
 
 <style scoped>
 .toasts { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 2000; display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; }
-.toast { pointer-events: auto; display: flex; align-items: center; gap: 10px; background: #2b2b2a; color: #f3f3f1; padding: 9px 14px; border-radius: var(--radius-m); box-shadow: var(--shadow-pop); max-width: min(560px, 92vw); font-size: 13.5px; }
+.toast { pointer-events: auto; display: flex; align-items: center; gap: 10px; background: #2b2b2a; color: #f3f3f1; padding: 9px 14px; border-radius: var(--radius-m); box-shadow: var(--shadow-pop); max-width: min(560px, 92vw / var(--app-zoom)); font-size: 13.5px; }
 html[data-theme="dark"] .toast { background: #3a3a39; }
 .toast.error .lm-icon { color: #ff8a84; }
 .toast.success .lm-icon { color: #6fd49c; }

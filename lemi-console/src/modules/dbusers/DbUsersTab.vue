@@ -364,7 +364,7 @@ const createMenu = computed<MenuItem[]>(() => [
       <div v-else-if="dlg.step === 'preview'" class="preview">
         <p v-if="dlg.busy && !dlg.statements.length && !dlg.error" class="lm-empty">{{ $t('common.loading') }}</p>
         <p v-if="dlg.op === 'drop' && dlg.statements.length" class="warn-line"><Icon name="warning" :size="14" />{{ $t('dbusers.dropWarn') }}</p>
-        <SqlView v-if="dlg.statements.length" :code="sql" dialect="mysql" :line-numbers="false" wrap max-height="40vh" />
+        <SqlView v-if="dlg.statements.length" :code="sql" dialect="mysql" :line-numbers="false" wrap max-height="calc(40vh / var(--app-zoom))" />
         <p v-if="!canExec" class="note"><Icon name="info" :size="14" />{{ readOnlyConn ? $t('dbusers.readOnlyConn') : $t('dbusers.needManage') }}</p>
         <p v-if="dlg.error" class="err" role="alert">{{ dlg.error }}</p>
       </div>

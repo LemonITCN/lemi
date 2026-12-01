@@ -2,6 +2,7 @@ export default {
   account: '个人资料', security: '登录与安全', workspace: '空间', members: '成员', audit: '审计日志', auditAll: '全局审计', users: '用户', system: '系统设置', about: '关于',
   groupAccount: '我的账号', groupWorkspace: '当前空间', groupAdmin: '实例管理',
   profile: '个人资料', language: '语言', appearance: '外观', density: '界面密度', compact: '紧凑', normal: '标准', comfortable: '宽松', accent: '强调色',
+  zoom: '缩放', zoomHint: '放大或缩小整个界面。只保存在这台浏览器上，不影响其他网页；与浏览器自带的缩放分开。', zoomIn: '放大', zoomOut: '缩小', zoomReset: '恢复 100%',
   changePassword: '修改口令', passwordChanged: '口令已修改，其他设备上的登录已退出',
   totpOn: '已启用。剩余 {n} 个恢复码。', totpOff: '未启用。建议启用：口令泄露了别人也登不进来。', rebind: '重新绑定', regenRecovery: '重新生成恢复码',
   rebindTitle: '重新绑定两步验证？', rebindHint: '绑定完成之前，原来的验证器将失效。',

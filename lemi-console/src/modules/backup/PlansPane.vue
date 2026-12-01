@@ -94,7 +94,7 @@ function planMenu(p: Plan) {
 
 <style scoped>
 .pp { display: flex; flex-direction: column; gap: 14px; }
-.big { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-top: 8vh; }
+.big { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-top: calc(8vh / var(--app-zoom)); }
 .grp { border: 1px solid var(--border); border-radius: var(--radius-l); background: var(--bg); overflow: hidden; }
 .gh { display: flex; align-items: center; gap: 8px; padding: 8px 10px 8px 12px; background: var(--bg-soft); border-bottom: 1px solid var(--border); color: var(--text-2); }
 .gname { font-size: 13px; font-weight: 600; color: var(--text); }

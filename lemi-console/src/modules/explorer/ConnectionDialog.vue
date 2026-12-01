@@ -302,7 +302,7 @@ async function save() {
 .drv:hover { border-color: var(--accent); background: var(--accent-soft); }
 .soon { color: var(--text-3); font-size: 12px; margin: 14px 0 0; }
 .tabs { padding: 4px 20px 0; overflow-x: auto; }
-.body { padding: 16px 20px 20px; overflow: auto; max-height: 58vh; }
+.body { padding: 16px 20px 20px; overflow: auto; max-height: calc(58vh / var(--app-zoom)); }
 .switch-row { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .colors { display: flex; gap: 8px; }
 .sw { width: 22px; height: 22px; border-radius: 50%; border: 2px solid transparent; }

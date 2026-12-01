@@ -90,7 +90,7 @@ async function remove(tg: Target) {
 </template>
 
 <style scoped>
-.big { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-top: 8vh; }
+.big { display: flex; flex-direction: column; align-items: center; gap: 8px; margin-top: calc(8vh / var(--app-zoom)); }
 .hint { max-width: 520px; line-height: 1.6; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
 .card { border: 1px solid var(--border); border-radius: var(--radius-l); background: var(--bg); padding: 12px; display: flex; flex-direction: column; gap: 8px; }

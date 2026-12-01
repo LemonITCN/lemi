@@ -1,7 +1,7 @@
 // CodeMirror 6 公共配置：跟随深浅主题的编辑器外观与 SQL 高亮（颜色全部取 CSS 变量，切换主题不用重建编辑器）、
 // MySQL / SQLite 方言、只读代码视图。控制台、DDL、设计器预览、筛选输入框共用。
 import { EditorView, keymap, lineNumbers, highlightActiveLineGutter, highlightSpecialChars, drawSelection, dropCursor,
-  rectangularSelection, crosshairCursor, highlightActiveLine, placeholder as cmPlaceholder } from '@codemirror/view'
+  rectangularSelection, crosshairCursor, highlightActiveLine, placeholder as cmPlaceholder, tooltips } from '@codemirror/view'
 import { EditorState, type Extension } from '@codemirror/state'
 import { HighlightStyle, syntaxHighlighting, indentOnInput, bracketMatching, foldGutter, foldKeymap } from '@codemirror/language'
 import { history, historyKeymap, defaultKeymap, indentWithTab } from '@codemirror/commands'
@@ -73,6 +73,9 @@ export function editorBasics(opts: { lineNumbers?: boolean; placeholder?: string
     bracketMatching(),
     closeBrackets(),
     autocompletion({ activateOnTyping: true, icons: false }),
+    // 补全等浮层放在 body 下按绝对位置摆：fixed 模式不认 html 上的程序内缩放（lib/zoom.ts），会错位；
+    // absolute 模式按 body 的实际缩放换算，也不会被面板的 overflow 裁掉
+    tooltips({ position: 'absolute', parent: document.body }),
     rectangularSelection(),
     crosshairCursor(),
     highlightActiveLine(),

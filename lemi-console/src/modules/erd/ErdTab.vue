@@ -13,6 +13,7 @@ import { useUI } from '@/stores/ui'
 import { fetchTable, mapLimit, type TableInfo } from '@/lib/meta'
 import { copyText } from '@/lib/cm'
 import { errorText, i18n } from '@/i18n'
+import { appZoom } from '@/lib/zoom'
 import { buildErd } from './erd'
 
 const DEFAULT_LIMIT = 40
@@ -197,8 +198,8 @@ async function render() {
     const s = el.querySelector('svg')
     if (s) {
       const vb = s.viewBox?.baseVal
-      const w = vb && vb.width ? vb.width : parseFloat(s.getAttribute('width') || '0') || s.getBoundingClientRect().width
-      const h = vb && vb.height ? vb.height : parseFloat(s.getAttribute('height') || '0') || s.getBoundingClientRect().height
+      const w = vb && vb.width ? vb.width : parseFloat(s.getAttribute('width') || '0') || s.getBoundingClientRect().width / appZoom()
+      const h = vb && vb.height ? vb.height : parseFloat(s.getAttribute('height') || '0') || s.getBoundingClientRect().height / appZoom()
       natural.w = w
       natural.h = h
       s.setAttribute('width', String(w))
@@ -229,6 +230,7 @@ onBeforeUnmount(() => {
 })
 
 // ---------- 缩放与平移 ----------
+// view 是样式长度；鼠标坐标、滚轮位移是屏幕像素，先按程序内缩放换算（lib/zoom.ts）
 const view = reactive({ x: 0, y: 0, k: 1 })
 const zoomPct = computed(() => Math.round(view.k * 100) + '%')
 const MIN_K = 0.05
@@ -268,12 +270,13 @@ function onWheel(e: WheelEvent) {
   const vp = viewport.value
   if (!vp || !hasSvg.value) return
   e.preventDefault()
+  const z = appZoom()
   if (e.ctrlKey || e.metaKey) {
     const r = vp.getBoundingClientRect()
-    zoomAt(Math.exp(-e.deltaY * 0.0025), e.clientX - r.left, e.clientY - r.top)
+    zoomAt(Math.exp(-e.deltaY * 0.0025), (e.clientX - r.left) / z, (e.clientY - r.top) / z)
   } else {
-    view.x -= e.deltaX
-    view.y -= e.deltaY
+    view.x -= e.deltaX / z
+    view.y -= e.deltaY / z
   }
 }
 
@@ -297,9 +300,10 @@ function onPointerDown(e: PointerEvent) {
 function onPointerMove(e: PointerEvent) {
   const p = pointers.get(e.pointerId)
   if (!p) return
+  const z = appZoom()
   if (pointers.size === 1) {
-    view.x += e.clientX - p.x
-    view.y += e.clientY - p.y
+    view.x += (e.clientX - p.x) / z
+    view.y += (e.clientY - p.y) / z
   }
   p.x = e.clientX
   p.y = e.clientY
@@ -308,7 +312,7 @@ function onPointerMove(e: PointerEvent) {
     const d = Math.hypot(a.x - b.x, a.y - b.y)
     if (pinchDist > 0 && d > 0) {
       const r = viewport.value.getBoundingClientRect()
-      zoomAt(d / pinchDist, (a.x + b.x) / 2 - r.left, (a.y + b.y) / 2 - r.top)
+      zoomAt(d / pinchDist, ((a.x + b.x) / 2 - r.left) / z, ((a.y + b.y) / 2 - r.top) / z)
     }
     pinchDist = d
   }

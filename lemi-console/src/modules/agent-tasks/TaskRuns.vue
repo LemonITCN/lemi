@@ -114,7 +114,7 @@ function goReport(id: string) {
 
 <style scoped>
 .runs { display: flex; gap: 16px; min-height: 0; align-items: flex-start; }
-.list { width: 240px; flex: none; border: 1px solid var(--border); border-radius: var(--radius-l); padding: 4px; max-height: calc(100vh - 220px); overflow: auto; position: sticky; top: 0; }
+.list { width: 240px; flex: none; border: 1px solid var(--border); border-radius: var(--radius-l); padding: 4px; max-height: calc(100vh / var(--app-zoom) - 220px); overflow: auto; position: sticky; top: 0; }
 .it { width: 100%; display: flex; align-items: center; gap: 10px; padding: 6px 8px; border: 0; background: none; border-radius: var(--radius-m); text-align: left; }
 .it:hover { background: var(--bg-hover); }
 .it.on { background: var(--accent-soft); }

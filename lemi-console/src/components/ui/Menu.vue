@@ -29,7 +29,7 @@ const open = defineModel<boolean>('open', { default: false })
 </template>
 
 <style>
-.lm-menu { background: var(--bg-elev); border-radius: var(--radius-m); box-shadow: var(--shadow-pop); padding: 4px; z-index: 1200; max-height: 70vh; overflow: auto; animation: lm-menu-in .1s; }
+.lm-menu { background: var(--bg-elev); border-radius: var(--radius-m); box-shadow: var(--shadow-pop); padding: 4px; z-index: 1200; max-height: calc(70vh / var(--app-zoom)); overflow: auto; animation: lm-menu-in .1s; }
 .lm-menu-item { display: flex; align-items: center; gap: 8px; height: 30px; padding: 0 8px; border-radius: 4px; color: var(--text); cursor: pointer; outline: none; font-size: 13.5px; user-select: none; }
 .lm-menu-item[data-highlighted] { background: var(--bg-hover); }
 .lm-menu-item[data-disabled] { opacity: .45; cursor: default; }

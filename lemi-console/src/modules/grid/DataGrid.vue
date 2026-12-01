@@ -11,6 +11,7 @@ import { copyText } from '@/lib/cm'
 import { useUI } from '@/stores/ui'
 import { useToast } from '@/stores/toast'
 import { i18n } from '@/i18n'
+import { appZoom } from '@/lib/zoom'
 import { NUMERIC_KINDS, buildChanges, copyAs, displayText, filterFor, isDefault, parseTSV, plainText, sameCell, textWidth, toTSV, type CopyFormat } from './model'
 
 const props = withDefaults(defineProps<{
@@ -199,7 +200,8 @@ function startColResize(e: PointerEvent, c: number) {
   e.stopPropagation()
   const x0 = e.clientX
   const w0 = widths.value[c]
-  const move = (ev: PointerEvent) => { widths.value[c] = Math.max(40, Math.min(1200, w0 + ev.clientX - x0)) }
+  const z = appZoom() // 鼠标位移是屏幕像素，列宽是样式长度
+  const move = (ev: PointerEvent) => { widths.value[c] = Math.max(40, Math.min(1200, w0 + (ev.clientX - x0) / z)) }
   const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up) }
   window.addEventListener('pointermove', move)
   window.addEventListener('pointerup', up)

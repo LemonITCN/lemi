@@ -65,7 +65,7 @@ header { display: flex; align-items: center; gap: 8px; height: 48px; padding: 0 
 .doc h1 { font-size: 28px; font-weight: 700; margin: 0 0 4px; line-height: 1.3; }
 .meta { font-size: 12.5px; color: var(--text-3); margin-bottom: 28px; }
 .doc :deep(.lm-md) { font-size: 15px; }
-.pw { max-width: 360px; margin: 15vh auto 0; display: flex; flex-direction: column; gap: 12px; padding: 0 16px; }
+.pw { max-width: 360px; margin: calc(15vh / var(--app-zoom)) auto 0; display: flex; flex-direction: column; gap: 12px; padding: 0 16px; }
 .pw h2 { font-size: 17px; margin: 0; }
 .err { color: var(--danger); }
 @media (max-width: 760px) { .doc { padding: 20px 16px 48px; } }

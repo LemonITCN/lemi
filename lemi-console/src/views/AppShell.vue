@@ -151,7 +151,7 @@ const initial = computed(() => (session.current?.name || '?').slice(0, 1).toUppe
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .shell.mobile .body { flex-direction: column; }
 .m-top { height: 46px; flex: none; display: flex; align-items: center; padding: 0 8px 0 12px; border-bottom: 1px solid var(--border); padding-top: env(safe-area-inset-top); }
-.m-ws { display: flex; align-items: center; gap: 8px; border: 0; background: none; font-weight: 600; max-width: 70vw; }
+.m-ws { display: flex; align-items: center; gap: 8px; border: 0; background: none; font-weight: 600; max-width: calc(70vw / var(--app-zoom)); }
 .m-body { flex: 1; min-height: 0; position: relative; }
 .m-screen { position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; }
 .m-nav { flex: none; display: flex; border-top: 1px solid var(--border); background: var(--bg-soft); padding-bottom: env(safe-area-inset-bottom); }

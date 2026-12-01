@@ -80,7 +80,7 @@ function onDrop(i: number) {
 .more { display: none; }
 .tab:hover .more, .more[data-state="open"] { display: flex; }
 .x:hover, .more:hover { background: var(--bg-active); color: var(--text); }
-.m-tab { display: flex; align-items: center; gap: 6px; border: 0; background: none; padding: 0 12px; max-width: 80vw; font-size: 13px; }
+.m-tab { display: flex; align-items: center; gap: 6px; border: 0; background: none; padding: 0 12px; max-width: calc(80vw / var(--app-zoom)); font-size: 13px; }
 .count { font-size: 11px; background: var(--bg-active); border-radius: 8px; padding: 0 6px; color: var(--text-2); }
 .m-x { padding: 0 12px; }
 </style>

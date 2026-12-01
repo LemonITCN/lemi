@@ -34,3 +34,8 @@ input::placeholder, textarea::placeholder { color: var(--text-3); }
 .cb-gray { background: var(--cb-gray); } .cb-brown { background: var(--cb-brown); } .cb-orange { background: var(--cb-orange); }
 .cb-yellow { background: var(--cb-yellow); } .cb-green { background: var(--cb-green); } .cb-blue { background: var(--cb-blue); }
 .cb-purple { background: var(--cb-purple); } .cb-pink { background: var(--cb-pink); } .cb-red { background: var(--cb-red); }
+
+/* 程序内缩放（lib/zoom.ts）：reka-ui 弹层按屏幕坐标算位移，写进被放大的元素会再放大一次而错位。
+   弹层外壳抵消缩放（实际缩放回到 1，位移按屏幕像素生效），内容再放大回来。 */
+[data-reka-popper-content-wrapper] { zoom: calc(1 / var(--app-zoom)); }
+[data-reka-popper-content-wrapper] > * { zoom: var(--app-zoom); }
