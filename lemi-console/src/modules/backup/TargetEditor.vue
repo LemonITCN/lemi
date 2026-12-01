@@ -36,6 +36,7 @@ watch(open, (o) => {
   saved.value = props.target
   kind.value = props.target?.kind || ''
   name.value = props.target?.name || ''
+  autoName.value = ''
   config.value = { ...(props.target?.config || {}) }
   clear.value = []
   testMsg.value = null
@@ -47,9 +48,21 @@ const kindChoices = computed(() => props.kinds.filter((k) => !k.admin_only || se
 const kname = (k?: TargetKind) => (k ? (isZh() ? k.name : k.name_en || k.name) : '')
 const icon = (id: string) => ({ local: 'folder', sftp: 'terminal', webdav: 'globe', ftp: 'upload', smb: 'server', baidu: 'cloud' } as Record<string, string>)[id] || 'cloud-up'
 
+// 名称默认取类型名；返回换了类型时，没改过的默认名跟着换，用户自己填的保留
+const autoName = ref('')
 function chooseKind(id: string) {
   kind.value = id
-  if (!name.value) name.value = kname(props.kinds.find((k) => k.id === id))
+  const def = kname(props.kinds.find((k) => k.id === id))
+  if (!name.value.trim() || name.value === autoName.value) name.value = def
+  autoName.value = def
+}
+// 返回重选类型：上一种类型的配置与测试结果不能带到新类型上
+function back() {
+  kind.value = ''
+  config.value = {}
+  clear.value = []
+  testMsg.value = null
+  hostKey.value = null
 }
 function body() { return { name: name.value.trim(), kind: kind.value, config: config.value, clear: clear.value } }
 
@@ -121,7 +134,7 @@ const baiduAuthorized = computed(() => (saved.value?.secrets_set || []).includes
       <p v-else-if="kind === 'baidu'" class="note"><Icon name="info" :size="13" />{{ $t('backup.targets.saveFirst') }}</p>
     </template>
     <template v-if="kind" #footer>
-      <Btn v-if="!target && !saved" variant="ghost" @click="kind = ''">{{ $t('common.back') }}</Btn>
+      <Btn v-if="!target && !saved" variant="ghost" @click="back">{{ $t('common.back') }}</Btn>
       <span class="lm-spacer" />
       <Btn :loading="testing" icon="plug" @click="test">{{ $t('backup.targets.test') }}</Btn>
       <Btn variant="primary" :loading="busy" :disabled="!name.trim()" @click="save">{{ $t('common.save') }}</Btn>

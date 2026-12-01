@@ -20,11 +20,15 @@ import (
 
 // metadataAddrs 云厂商元数据服务地址，任何设置下都不允许访问。
 var metadataAddrs = []netip.Prefix{
-	netip.MustParsePrefix("169.254.169.254/32"),
-	netip.MustParsePrefix("169.254.170.2/32"),
-	netip.MustParsePrefix("100.100.100.200/32"),
-	netip.MustParsePrefix("fd00:ec2::254/128"),
+	netip.MustParsePrefix("169.254.169.254/32"), // AWS、Azure、GCP、华为云、百度云等
+	netip.MustParsePrefix("169.254.170.2/32"),   // AWS ECS 任务凭证
+	netip.MustParsePrefix("169.254.0.23/32"),    // 腾讯云
+	netip.MustParsePrefix("100.100.100.200/32"), // 阿里云
+	netip.MustParsePrefix("100.96.0.96/32"),     // 火山引擎
+	netip.MustParsePrefix("fd00:ec2::254/128"),  // AWS IPv6
 }
+
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
 
 // BlockedIP 判断出站目标 IP 是否被拦截。allowPrivate 为真时只拦截未指定、组播与云元数据地址。
 func BlockedIP(ip netip.Addr, allowPrivate bool) bool {
@@ -49,6 +53,20 @@ func BlockedIP(ip netip.Addr, allowPrivate bool) bool {
 		}
 	}
 	return false
+}
+
+// BlockedCloudIP 云厂商官方端点（见 Egress.CloudHost）的地址检查：放行厂商内网会用到的私有地址、
+// IPv4 链路本地地址与 100.64.0.0/10（腾讯云 COS 同地域解析到 169.254.0.x，阿里云 OSS 内网端点解析到 100.x），
+// 回环、未指定、组播与云元数据地址照样拦截，其余同 BlockedIP。
+func BlockedCloudIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	if ip.IsLoopback() || BlockedIP(ip, true) {
+		return true
+	}
+	if ip.IsPrivate() || (ip.Is4() && ip.IsLinkLocalUnicast()) || cgnat.Contains(ip) {
+		return false
+	}
+	return BlockedIP(ip, false)
 }
 
 // CheckHost 检查用户填写的主机名或 IP（建立连接前的快速检查；真正的防线是拨号时按实际 IP 检查）。
@@ -81,23 +99,32 @@ func CheckURLWith(u *url.URL, allowPrivate bool) error {
 type Egress struct {
 	// AllowPrivate 返回当前是否允许访问内网（为 nil 时不允许）。
 	AllowPrivate func() bool
+	// CloudHost 判断主机名是不是云厂商服务的官方端点：这类域名只由厂商的 DNS 管理，用户没法让它指向任意地址，
+	// 在厂商自己的服务器上会解析成内网地址走内网。为真时按 BlockedCloudIP 检查（不允许访问内网时也放行厂商内网）。
+	// 只能匹配结构固定的官方域名，不能按 *.aliyuncs.com 这类后缀放行：用户能在同一后缀下开内网负载均衡，域名解析到自己指定的内网地址。
+	CloudHost func(host string) bool
 }
 
 func (e Egress) allow() bool { return e.AllowPrivate != nil && e.AllowPrivate() }
 
-func (e Egress) control(network, address string, _ syscall.RawConn) error {
-	host, _, err := net.SplitHostPort(address)
-	if err != nil {
-		return err
+// controlFor 返回拨号到 host 时按实际 IP 检查的函数。
+func (e Egress) controlFor(host string) func(network, address string, _ syscall.RawConn) error {
+	allow := e.allow()
+	cloud := !allow && e.CloudHost != nil && e.CloudHost(strings.ToLower(strings.TrimSuffix(host, ".")))
+	return func(network, address string, _ syscall.RawConn) error {
+		h, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return err
+		}
+		ip, err := netip.ParseAddr(h)
+		if err != nil {
+			return err
+		}
+		if cloud && BlockedCloudIP(ip) || !cloud && BlockedIP(ip, allow) {
+			return fmt.Errorf("%w：%s", ErrBlocked, ip)
+		}
+		return nil
 	}
-	ip, err := netip.ParseAddr(host)
-	if err != nil {
-		return err
-	}
-	if BlockedIP(ip, e.allow()) {
-		return fmt.Errorf("%w：%s", ErrBlocked, ip)
-	}
-	return nil
 }
 
 // DialContext 建立 TCP 连接；按实际连接的 IP 检查（防 DNS 重绑定）。
@@ -109,7 +136,7 @@ func (e Egress) DialContext(ctx context.Context, network, addr string) (net.Conn
 	if err := CheckHost(host, e.allow()); err != nil {
 		return nil, err
 	}
-	d := &net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second, Control: e.control}
+	d := &net.Dialer{Timeout: 20 * time.Second, KeepAlive: 30 * time.Second, Control: e.controlFor(host)}
 	return d.DialContext(ctx, network, addr)
 }
 

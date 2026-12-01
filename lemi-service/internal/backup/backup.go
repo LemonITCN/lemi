@@ -122,8 +122,10 @@ func (s *Service) tmpDir(elem ...string) string {
 	return filepath.Join(append([]string{s.DataDir, "tmp", "backup"}, elem...)...)
 }
 
+// egress 存储目标的出站检查：内网默认拦截（「允许访问内网」实时生效）；对象存储的官方端点放行厂商内网（见 target.CloudStorageHost）。
 func (s *Service) egress() netsafe.Egress {
-	return netsafe.Egress{AllowPrivate: func() bool { return s.Settings.System(context.Background()).AllowPrivateEgress }}
+	return netsafe.Egress{AllowPrivate: func() bool { return s.Settings.System(context.Background()).AllowPrivateEgress },
+		CloudHost: target.CloudStorageHost}
 }
 
 // ---------------- 存储目标 ----------------

@@ -91,10 +91,13 @@ type Service struct {
 	sched   map[string]*entry  // 连接 ID → 调度信息（只含已启用的连接）
 	flights map[string]*flight // 正在进行的检查
 	stateMu sync.Mutex         // 串行化「读状态 → 计算 → 写状态」
-	sem     chan struct{}
-	wake    chan struct{}
-	wg      sync.WaitGroup
-	runCtx  context.Context
+	// cfgMu 串行化「读写配置 → 改调度表」：reload 按数据库快照整体替换调度表，
+	// 期间插进来的 SetConfig / forget 会被旧快照覆盖（刚打开的检查被移出，重新加入时又随机推迟）
+	cfgMu  sync.Mutex
+	sem    chan struct{}
+	wake   chan struct{}
+	wg     sync.WaitGroup
+	runCtx context.Context
 }
 
 type entry struct {
@@ -235,6 +238,8 @@ func (s *Service) SetConfig(ctx context.Context, c *conns.Connection, cfg Config
 		return apperr.Bad("通知模块不可用")
 	}
 	ch, _ := json.Marshal(cfg.Channels)
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
 	err := s.st.Tx(ctx, func(tx *sqlx.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO health_configs (connection_id, enabled, interval_sec, timeout_sec, fail_threshold, channels, updated_by, updated_at)
 			VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(connection_id) DO UPDATE SET enabled = excluded.enabled, interval_sec = excluded.interval_sec,
@@ -355,6 +360,8 @@ func (s *Service) Run(ctx context.Context) {
 
 // reload 重新读取全部连接与配置：新连接加入调度，删除的、关闭检查的移出。
 func (s *Service) reload(ctx context.Context) {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
 	list, err := s.conns.ListAll(ctx)
 	if err != nil {
 		s.log.Warn("健康检查读取连接列表失败", "err", err)
@@ -435,6 +442,8 @@ func (s *Service) dispatchDue(ctx context.Context) {
 
 // forget 连接已删除：移出调度。
 func (s *Service) forget(connID string) {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
 	s.mu.Lock()
 	delete(s.sched, connID)
 	s.mu.Unlock()
