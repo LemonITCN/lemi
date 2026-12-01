@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import Icon from '@/components/icons/Icon.vue'
 import Menu, { type MenuItem } from '@/components/ui/Menu.vue'
+import ContextMenu from '@/components/ui/ContextMenu.vue'
 import { tabType, type Tab } from '@/modules/registry'
 import { useTabs } from '@/stores/tabs'
 import { useUI } from '@/stores/ui'
@@ -38,16 +39,18 @@ function onDrop(i: number) {
   <div v-if="tabs.tabs.length" class="bar">
     <template v-if="!ui.isMobile">
       <div class="scroller">
-        <div v-for="(x, i) in tabs.tabs" :key="x.id" class="tab" :class="{ on: x.id === tabs.activeId }" draggable="true"
-          :title="x.title" @click="tabs.activate(x.id)" @mousedown.middle.prevent="tabs.close(x.id)"
-          @dragstart="dragFrom = i" @dragover.prevent @drop="onDrop(i)">
-          <Icon :name="icon(x)" :size="14" />
-          <span class="title lm-ellipsis">{{ x.title }}</span>
-          <span v-if="x.fromAI" class="ai" :title="$t('shell.fromAI')">AI</span>
-          <span v-if="x.dirty" class="dot" :title="$t('shell.unsaved')" />
-          <Menu :items="ctx(x)" :width="160"><button class="more" @click.stop><Icon name="chevron-down" :size="12" /></button></Menu>
-          <button class="x" :aria-label="$t('shell.closeTab')" @click.stop="tabs.close(x.id)"><Icon name="close" :size="12" /></button>
-        </div>
+        <ContextMenu v-for="(x, i) in tabs.tabs" :key="x.id" :items="ctx(x)" :width="160">
+          <div class="tab" :class="{ on: x.id === tabs.activeId }" draggable="true"
+            :title="x.title" @click="tabs.activate(x.id)" @mousedown.middle.prevent="tabs.close(x.id)"
+            @dragstart="dragFrom = i" @dragover.prevent @drop="onDrop(i)">
+            <Icon :name="icon(x)" :size="14" />
+            <span class="title lm-ellipsis">{{ x.title }}</span>
+            <span v-if="x.fromAI" class="ai" :title="$t('shell.fromAI')">AI</span>
+            <span v-if="x.dirty" class="dot" :title="$t('shell.unsaved')" />
+            <Menu :items="ctx(x)" :width="160"><button class="more" @click.stop><Icon name="chevron-down" :size="12" /></button></Menu>
+            <button class="x" :aria-label="$t('shell.closeTab')" @click.stop="tabs.close(x.id)"><Icon name="close" :size="12" /></button>
+          </div>
+        </ContextMenu>
       </div>
     </template>
     <template v-else>
@@ -73,8 +76,9 @@ function onDrop(i: number) {
 .ai { font-size: 9.5px; font-weight: 700; color: var(--accent); border: 1px solid var(--accent); border-radius: 3px; padding: 0 3px; line-height: 13px; }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--warning); flex: none; }
 .x, .more { border: 0; background: none; padding: 3px; border-radius: 4px; color: var(--text-3); display: flex; }
+/* 下拉按钮悬停才显示；菜单打开期间必须一直显示：按钮一隐藏菜单就没了定位参照，会跳到页面左上角 */
 .more { display: none; }
-.tab:hover .more { display: flex; }
+.tab:hover .more, .more[data-state="open"] { display: flex; }
 .x:hover, .more:hover { background: var(--bg-active); color: var(--text); }
 .m-tab { display: flex; align-items: center; gap: 6px; border: 0; background: none; padding: 0 12px; max-width: 80vw; font-size: 13px; }
 .count { font-size: 11px; background: var(--bg-active); border-radius: 8px; padding: 0 6px; color: var(--text-2); }
