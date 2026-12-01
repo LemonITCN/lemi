@@ -33,11 +33,11 @@ type ftpTestServer struct {
 	ln          net.Listener
 	root        string
 	user, pass  string
-	mlst        bool        // 声明并支持 MLST/MLSD
-	tlsCfg      *tls.Config // 非空时支持加密
-	implicit    bool        // 隐式 TLS：控制连接一连上就是 TLS
-	noOverwrite bool        // RNTO 不覆盖已存在的文件（像 IIS）
-	noEPSV      bool        // 不支持 EPSV，只能 PASV
+	mlst        bool         // 声明并支持 MLST/MLSD
+	tlsCfg      *tls.Config  // 非空时支持加密
+	implicit    bool         // 隐式 TLS：控制连接一连上就是 TLS
+	noOverwrite bool         // RNTO 不覆盖已存在的文件（像 IIS）
+	noEPSV      bool         // 不支持 EPSV，只能 PASV
 	lockedDele  atomic.Int64 // 大于 0 时，接下来这么多次 DELE 报 550 且文件留着（模拟 Windows 上文件被占用）
 	stors       atomic.Int64
 	dataTLS     atomic.Int64 // 加密的数据连接数

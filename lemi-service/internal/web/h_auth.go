@@ -2,9 +2,7 @@ package web
 
 import (
 	"crypto/subtle"
-	"net"
 	"net/http"
-	"net/netip"
 	"strings"
 	"time"
 
@@ -21,33 +19,12 @@ func (s *Server) setCookie(w http.ResponseWriter, r *http.Request, tok string, m
 		SameSite: http.SameSiteLaxMode, MaxAge: maxAge})
 }
 
-// insecureTransport 公网地址上用 HTTP 访问时返回 true（前端顶部显示警告）。
-func insecureTransport(r *http.Request) bool {
-	if IsHTTPS(r) {
-		return false
-	}
-	host := r.Host
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	}
-	host = strings.Trim(host, "[]")
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") {
-		return false
-	}
-	if a, err := netip.ParseAddr(host); err == nil {
-		a = a.Unmap()
-		return !(a.IsLoopback() || a.IsPrivate() || a.IsLinkLocalUnicast())
-	}
-	return true
-}
-
 func (s *Server) bootstrapPayload(r *http.Request, a *AuthInfo) map[string]any {
 	ctx := r.Context()
 	n, _ := s.Accounts.CountUsers(ctx)
 	out := map[string]any{
 		"version":     version.Version,
 		"needs_setup": n == 0,
-		"insecure":    insecureTransport(r),
 		"user":        nil,
 	}
 	if a == nil {

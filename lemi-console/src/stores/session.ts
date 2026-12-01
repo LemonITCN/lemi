@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { api, setCsrf } from '@/api/client'
+import { isPlainHttpPublic } from '@/lib/insecure'
 import { setLocale } from '@/i18n'
 
 export interface User {
@@ -28,7 +29,8 @@ const roleRank: Record<string, number> = { viewer: 1, member: 2, admin: 3, owner
 export const useSession = defineStore('session', () => {
   const loaded = ref(false)
   const needsSetup = ref(false)
-  const insecure = ref(false)
+  // 浏览器正以明文 HTTP 访问公网地址时为 true（只看地址栏，HTTPS 怎么实现的都不管）
+  const insecure = ref(isPlainHttpPublic(location.protocol, location.hostname))
   const version = ref('')
   const user = ref<User | null>(null)
   const stage = ref<'' | 'mfa' | 'totp_setup' | 'done'>('')
@@ -48,13 +50,12 @@ export const useSession = defineStore('session', () => {
   function apply(d: any) {
     loaded.value = true
     needsSetup.value = !!d.needs_setup
-    insecure.value = !!d.insecure
     version.value = d.version || ''
     user.value = d.user || null
     stage.value = d.stage || ''
     setCsrf(d.csrf)
     if (d.workspaces) workspaces.value = d.workspaces
-    const { needs_setup, insecure: _i, version: _v, user: _u, stage: _s, csrf: _c, workspaces: _w, ...rest } = d
+    const { needs_setup, version: _v, user: _u, stage: _s, csrf: _c, workspaces: _w, ...rest } = d
     extra.value = rest
     if (user.value?.locale) setLocale(user.value.locale)
     if (current.value && current.value.id !== currentId.value) selectWorkspace(current.value.id)
