@@ -165,9 +165,9 @@ export interface KeyInfo { type: string; ttl: number; encoding?: string; memory?
 
 function catalogQuery(catalog?: string) { return catalog ? '?catalog=' + encodeURIComponent(catalog) : '' }
 
-/** 取一张表的完整结构。 */
-export async function fetchTable(connId: string, db: string, table: string): Promise<TableInfo> {
-  return api.get(`/connections/${connId}/databases/${encodeURIComponent(db)}/tables/${encodeURIComponent(table)}`)
+/** 取一张表的完整结构（catalog 只有 PostgreSQL 用）。 */
+export async function fetchTable(connId: string, db: string, table: string, catalog?: string): Promise<TableInfo> {
+  return api.get(`/connections/${connId}/databases/${encodeURIComponent(db)}/tables/${encodeURIComponent(table)}${catalogQuery(catalog)}`)
 }
 
 /** 取非关系库对象（集合、索引、键）的结构。 */

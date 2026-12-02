@@ -12,7 +12,7 @@ export default {
   },
   // 动作词表（docs/drivers.md §3）
   act: {
-    data: '打开数据', console: '新建查询控制台', design: '查看结构', indexes: '索引', mapping: '映射', settings: '设置', stats: '统计',
+    data: '打开数据', console: '新建查询控制台', ddl: '查看定义', design: '查看结构', indexes: '索引', mapping: '映射', settings: '设置', stats: '统计',
     export: '导出数据…', import: '导入数据…', new_table: '新建表…', new_collection: '新建集合…', new_key: '新建键…', new_index: '新建索引…', create_database: '新建数据库…',
     rename: '重命名…', ttl: '设置过期时间…', monitor: '服务器监控', users: '账号与权限', backup: '备份计划', copy_name: '复制名称', refresh: '刷新',
     truncate: '清空…', delete_keys: '按模式删除键…', flush: '清空库…', drop: '删除…', drop_database: '删除数据库…',

@@ -72,24 +72,34 @@ export const useConns = defineStore('conns', () => {
     }
   }
 
-  async function loadDatabases(connId: string, force = false) {
-    if (dbs.value[connId] && !force) return dbs.value[connId]
-    const r = await api.get(`/connections/${connId}/databases`)
-    dbs.value[connId] = r.databases
+  /** 关系库的库列表（PostgreSQL 是某个 catalog 里的模式；catalog 为空表示连接设置里的默认数据库）。 */
+  async function loadDatabases(connId: string, force = false, catalog = '') {
+    const k = catalog ? connId + '\u0000' + catalog : connId
+    if (dbs.value[k] && !force) return dbs.value[k]
+    const r = await api.get(`/connections/${connId}/databases${catalog ? '?catalog=' + encodeURIComponent(catalog) : ''}`)
+    dbs.value[k] = r.databases
     // 其他模块改了库（运行 SQL 文件等）时强制刷新：对象树的根层也跟着刷新
-    if (force && nav.value[levelKey(connId, ROOT_LEVEL)]) refreshNav(connId, ROOT_LEVEL).catch(() => {})
+    const l = { path: [], catalog }
+    if (force && nav.value[levelKey(connId, l)]) refreshNav(connId, l).catch(() => {})
     return r.databases as DatabaseInfo[]
   }
 
-  async function loadObjects(connId: string, db: string, force = false, opts: { nav?: boolean } = {}) {
-    const k = connId + '\u0000' + db
+  /** 关系库一个库里的对象；catalog 只有 PostgreSQL 用（缓存键带上它）。 */
+  async function loadObjects(connId: string, db: string, force = false, opts: { nav?: boolean; catalog?: string } = {}) {
+    const cat = opts.catalog || ''
+    const k = connId + '\u0000' + db + (cat ? '\u0000' + cat : '')
     if (objects.value[k] && !force) return objects.value[k]
-    const r = await api.get(`/connections/${connId}/databases/${encodeURIComponent(db)}/objects`)
+    const r = await api.get(`/connections/${connId}/databases/${encodeURIComponent(db)}/objects${cat ? '?catalog=' + encodeURIComponent(cat) : ''}`)
     objects.value[k] = r
     // 建表、删表、导入后强制刷新：对象树里这个库的下一层也跟着刷新
-    const l = { path: [db], catalog: '' }
+    const l = { path: [db], catalog: cat }
     if (force && opts.nav !== false && nav.value[levelKey(connId, l)]) refreshNav(connId, l).catch(() => {})
     return r as ObjectList
+  }
+
+  /** loadObjects 缓存里的对象列表（没取过时为空）。 */
+  function objectsOf(connId: string, db: string, catalog = ''): ObjectList | undefined {
+    return objects.value[connId + '\u0000' + db + (catalog ? '\u0000' + catalog : '')]
   }
 
   // ---------- 对象树（/nav） ----------
@@ -145,6 +155,7 @@ export const useConns = defineStore('conns', () => {
   function invalidate(connId: string) {
     delete dbs.value[connId]
     const p = connId + '\u0000'
+    for (const k of Object.keys(dbs.value)) if (k.startsWith(p)) delete dbs.value[k]
     for (const k of Object.keys(objects.value)) if (k.startsWith(p)) delete objects.value[k]
     for (const k of Object.keys(nav.value)) if (k.startsWith(p)) delete nav.value[k]
   }
@@ -157,7 +168,7 @@ export const useConns = defineStore('conns', () => {
     load()
   })
 
-  return { list, folders, drivers, loading, dbs, objects, nav, health, byId, load, loadDrivers, driver, loadDatabases, loadObjects,
+  return { list, folders, drivers, loading, dbs, objects, nav, health, byId, load, loadDrivers, driver, loadDatabases, loadObjects, objectsOf,
     loadNav, refreshNav, loadMoreNav, navLevel, navLevels, invalidate }
 })
 

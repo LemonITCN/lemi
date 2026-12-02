@@ -42,6 +42,8 @@ const t = i18n.global.t
 const conn = computed(() => conns.byId[props.tab.params.connectionId])
 const connMissing = computed(() => !conn.value && !conns.loading && conns.list.length > 0)
 const db = computed(() => String(props.tab.params.database || ''))
+/** PostgreSQL：表所在的数据库（catalog），空为连接设置里的默认库 */
+const catalog = computed(() => String(props.tab.params.catalog || ''))
 const tableName = computed(() => String(props.tab.params.table || ''))
 const isNew = computed(() => !tableName.value)
 const dialect = computed(() => dialectOf(conn.value))
@@ -70,7 +72,7 @@ const sections = computed(() => [
   { value: 'options', label: t('designer.sec.options') },
 ])
 
-const tables = computed(() => (conns.objects[props.tab.params.connectionId + '\u0000' + db.value]?.tables || []).map((o) => o.name))
+const tables = computed(() => (conns.objectsOf(props.tab.params.connectionId, db.value, catalog.value)?.tables || []).map((o) => o.name))
 const types = computed(() => (isMy.value ? MYSQL_TYPES : isPg.value ? PG_TYPES : SQLITE_TYPES))
 const collFor = (cs: string) => MYSQL_COLLATIONS.filter((c) => c === cs || c.startsWith(cs + '_'))
 
@@ -89,7 +91,7 @@ async function load() {
   error.value = ''
   try {
     if (tableName.value) {
-      const ti = await fetchTable(c.id, db.value, tableName.value)
+      const ti = await fetchTable(c.id, db.value, tableName.value, catalog.value)
       info.value = ti
       draft.value = draftFromTable(ti, dialect.value)
     } else {
@@ -105,7 +107,7 @@ async function load() {
   } finally {
     loading.value = false
   }
-  conns.loadObjects(c.id, db.value).catch(() => {})
+  conns.loadObjects(c.id, db.value, false, { catalog: catalog.value }).catch(() => {})
 }
 
 watch(conn, (c) => { if (c && !loaded && !loading.value) load() }, { immediate: true })
@@ -127,7 +129,9 @@ const previewing = ref(false)
 const sql = computed(() => preview.statements.map((s) => s.trim().replace(/;\s*$/, '') + ';').join('\n\n'))
 
 function payload(execute: boolean) {
-  return { db: db.value, table: tableName.value, design: designFromDraft(draft.value!, dialect.value, origAutoInc), execute }
+  const body: Record<string, any> = { db: db.value, table: tableName.value, design: designFromDraft(draft.value!, dialect.value, origAutoInc), execute }
+  if (catalog.value) body.catalog = catalog.value
+  return body
 }
 
 async function openPreview(forExec: boolean) {
@@ -165,7 +169,7 @@ async function execute() {
     const r = await api.post(`/connections/${c.id}/designer`, body)
     const results: QueryResult[] = r.results || []
     const bad = results.findIndex((x) => x.kind === 'error')
-    conns.loadObjects(c.id, db.value, true).catch(() => {})
+    conns.loadObjects(c.id, db.value, true, { catalog: catalog.value }).catch(() => {})
     if (bad >= 0) {
       preview.execError = t('designer.execFailed', { n: bad + 1, error: results[bad].error || '' })
       return
@@ -175,7 +179,7 @@ async function execute() {
     const newName = body.design.name
     if (newName && newName !== tableName.value) {
       tabs.setParams(props.tab.id, { table: newName })
-      tabs.update(props.tab.id, { title: newName, key: `designer:${c.id}:${db.value}:${newName}` })
+      tabs.update(props.tab.id, { title: newName, key: catalog.value ? `designer:${c.id}:${catalog.value}:${db.value}:${newName}` : `designer:${c.id}:${db.value}:${newName}` })
     }
     await load()
   } catch (e) {
@@ -187,7 +191,7 @@ async function execute() {
 
 async function copySql() { if (await copyText(sql.value)) toast.success(t('common.copied')) }
 function toConsole() {
-  if (conn.value) openers.console(tabs, conn.value, db.value, { sql: sql.value })
+  if (conn.value) openers.console(tabs, conn.value, db.value, { sql: sql.value, catalog: catalog.value || undefined })
   preview.open = false
 }
 
@@ -269,7 +273,7 @@ function problemText(p: Problem) { return t(p.key, p.params || {}) }
 
         <ColumnsPane v-if="section === 'columns'" ref="colsPane" :draft="draft" :dialect="dialect" :mobile="ui.isMobile" :uid="uid" />
         <IndexesPane v-else-if="section === 'indexes'" ref="idxPane" :draft="draft" :dialect="dialect" :mobile="ui.isMobile" />
-        <FksPane v-else-if="section === 'fks'" ref="fkPane" :draft="draft" :dialect="dialect" :mobile="ui.isMobile" :conn-id="tab.params.connectionId"
+        <FksPane v-else-if="section === 'fks'" ref="fkPane" :draft="draft" :dialect="dialect" :mobile="ui.isMobile" :conn-id="tab.params.connectionId" :catalog="catalog"
           :database="db" :orig-table="tableName" :tables="tables" />
         <div v-else class="opts">
           <div class="lm-form">

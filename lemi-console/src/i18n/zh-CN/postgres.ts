@@ -16,10 +16,4 @@ export default {
     restartTip: '填写后把 identity 列的序列重设为这个值（serial 列用 setval）。',
     txHint: 'PostgreSQL 的结构修改是事务性的：这些语句在一个事务里执行，任何一条失败都会整体回滚。',
   },
-  monitor: {
-    tps: '每秒事务', hit: '缓存命中率', rowsRead: '每秒读取行', rowsWritten: '每秒写入行', conns: '连接', active: '活动',
-    idleTx: '事务中空闲', waiting: '等锁', deadlocks: '死锁', tempBytes: '临时文件', dbSize: '当前库大小', uptime: '运行时间',
-    maxConns: '最大连接数', recovery: '备库（恢复中）', primary: '主库', wal: 'WAL 位置', statusHint: '每 5 秒取一次 pg_stat_database，按相邻两次的差值算速率。',
-  },
-  explorer: { matviews: '物化视图', sequences: '序列', types: '类型', extensions: '扩展' },
 }

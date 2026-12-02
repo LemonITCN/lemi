@@ -71,8 +71,7 @@ const intervals = computed(() => [
 const shown = computed(() => {
   const q = filter.value.trim().toLowerCase()
   return rows.value
-    // MySQL 空闲连接的 command 是 Sleep，PostgreSQL 是 idle
-    .filter((p) => !hideSleep.value || !['sleep', 'idle'].includes(String(p.command || '').toLowerCase()))
+    .filter((p) => !hideSleep.value || String(p.command || '').toLowerCase() !== 'sleep')
     .filter((p) => !q || ['id', 'user', 'host', 'db', 'command', 'state', 'info'].some((k) => String(p[k] ?? '').toLowerCase().includes(q)))
     .slice()
     .sort((a, b) => num(b.time) - num(a.time))
