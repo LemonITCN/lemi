@@ -250,6 +250,7 @@ internal static class SelfTest
             {
                 sw.Go(p.Id, "local", ws);
                 dialogHost.Set(settingsRoot, settingsSize);
+                WaitIdle(dialogHost.Frame, settingsSize);
                 Shot(file, dialogHost, settingsSize);
             });
         }
@@ -288,6 +289,7 @@ internal static class SelfTest
         {
             sw.Go("general");
             dialogHost.Set(settingsRoot, settingsSize);
+            WaitIdle(dialogHost.Frame, settingsSize);
             Shot("56-dark-settings-general", dialogHost, settingsSize);
         });
 
@@ -376,6 +378,9 @@ internal static class SelfTest
         var height = double.IsNaN(d.Height) ? 0 : d.Height;
         var size = new Size(d.Width, height > 0 ? height : 400);
         host.Set(content, size);
+        // 窗口本身从不显示，它的 Loaded 不会来；不少对话框在 Loaded 里取数据（驱动清单、完整的值……），这里补发一次
+        Ui.DoEvents();
+        d.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent, d));
         WaitIdle(host.Frame, size);
         if (height <= 0) size = host.Fit(d.Width, 1000);
         Shot(name, host, size);
