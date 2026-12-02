@@ -21,3 +21,6 @@ docker/certs/
 # 在仓库里直接 docker compose up 时生成的数据目录
 docker/data/
 docker/caddy/
+
+# 渲染引擎的格式化金样（期望输出）要进仓库
+!lemi-service/internal/render/lang/testdata/**/*.out
