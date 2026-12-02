@@ -1,0 +1,68 @@
+{
+ "id": "01testchart0000000000000000",
+ "kind": "echarts",
+ "title": "",
+ "option": {
+  "title": {
+   "text": "南丁格尔玫瑰图",
+   "left": "center"
+  },
+  "legend": {
+   "top": "bottom"
+  },
+  "series": [
+   {
+    "name": "面积模式",
+    "type": "pie",
+    "radius": [
+     30,
+     120
+    ],
+    "center": [
+     "50%",
+     "50%"
+    ],
+    "roseType": "area",
+    "label": {
+     "formatter": "{b}: {c}"
+    },
+    "data": [
+     {
+      "value": 40,
+      "name": "玫瑰一"
+     },
+     {
+      "value": 38,
+      "name": "玫瑰二"
+     },
+     {
+      "value": 32,
+      "name": "玫瑰三"
+     },
+     {
+      "value": 30,
+      "name": "玫瑰四"
+     },
+     {
+      "value": 28,
+      "name": "玫瑰五"
+     },
+     {
+      "value": 26,
+      "name": "玫瑰六"
+     },
+     {
+      "value": 22,
+      "name": "玫瑰七"
+     },
+     {
+      "value": 18,
+      "name": "玫瑰八"
+     }
+    ]
+   }
+  ]
+ },
+ "gl": false,
+ "rows": 0
+}

@@ -1,0 +1,72 @@
+{
+ "id": "01testchart0000000000000000",
+ "kind": "echarts",
+ "title": "",
+ "option": {
+  "title": {
+   "text": "磁盘占用"
+  },
+  "tooltip": {},
+  "series": [
+   {
+    "type": "treemap",
+    "name": "全部",
+    "data": [
+     {
+      "name": "代码",
+      "children": [
+       {
+        "name": "lemi-service",
+        "value": 320
+       },
+       {
+        "name": "lemi-console",
+        "value": 210
+       },
+       {
+        "name": "scripts",
+        "value": 30
+       }
+      ]
+     },
+     {
+      "name": "数据",
+      "children": [
+       {
+        "name": "lemi.db",
+        "value": 480
+       },
+       {
+        "name": "snapshots",
+        "value": 260
+       },
+       {
+        "name": "logs",
+        "value": 90
+       }
+      ]
+     },
+     {
+      "name": "备份",
+      "children": [
+       {
+        "name": "每日",
+        "value": 360
+       },
+       {
+        "name": "每周",
+        "value": 180
+       }
+      ]
+     },
+     {
+      "name": "其他",
+      "value": 70
+     }
+    ]
+   }
+  ]
+ },
+ "gl": false,
+ "rows": 0
+}

@@ -1,0 +1,27 @@
+{
+  "tables": [
+    {"key": "main.employees", "name": "employees", "columns": [
+      {"name": "id", "type": "INTEGER", "pk": true},
+      {"name": "name", "type": "TEXT"},
+      {"name": "manager_id", "type": "INTEGER", "fk": true, "nullable": true},
+      {"name": "mentor_id", "type": "INTEGER", "fk": true, "nullable": true}
+    ]},
+    {"key": "main.users", "name": "users", "columns": [
+      {"name": "id", "type": "INTEGER", "pk": true},
+      {"name": "nickname", "type": "TEXT", "nullable": true}
+    ]},
+    {"key": "main.messages", "name": "messages", "columns": [
+      {"name": "id", "type": "INTEGER", "pk": true},
+      {"name": "sender_id", "type": "INTEGER", "fk": true},
+      {"name": "receiver_id", "type": "INTEGER", "fk": true},
+      {"name": "body", "type": "TEXT"}
+    ]}
+  ],
+  "fks": [
+    {"from": "main.employees", "from_cols": ["manager_id"], "to": "main.employees", "to_cols": ["id"], "name": "fk_emp_manager"},
+    {"from": "main.employees", "from_cols": ["mentor_id"], "to": "main.employees", "to_cols": ["id"], "name": "fk_emp_mentor"},
+    {"from": "main.messages", "from_cols": ["sender_id"], "to": "main.users", "to_cols": ["id"], "name": "fk_msg_sender"},
+    {"from": "main.messages", "from_cols": ["receiver_id"], "to": "main.users", "to_cols": ["id"], "name": "fk_msg_receiver"}
+  ],
+  "options": {"show_types": true, "compact": false}
+}

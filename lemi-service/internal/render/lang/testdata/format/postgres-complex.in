@@ -1,0 +1,6 @@
+select department, avg(salary) filter (where active) as avg_active, percentile_cont(0.5) within group (order by salary) as median from employees group by rollup(department) having count(*) > 3 order by 2 desc nulls last offset 10 rows fetch first 5 rows only;
+update accounts a set balance = a.balance - t.amount from transfers t where t.from_id = a.id and t.done = false returning a.id, a.balance;
+delete from sessions s using users u where s.user_id = u.id and u.disabled returning s.id;
+select id, tags[1] as first_tag, array_length(tags, 1) as n, coalesce(meta->'x'->>'y', 'none') as y from items where tags && array['a','b']::text[] and created_at > now() - interval '7 days';
+create materialized view mv_daily as select date_trunc('day', created_at) as day, count(*) from events group by 1;
+select * from lateral_test l cross join lateral (select * from other o where o.l_id = l.id limit 1) x;
