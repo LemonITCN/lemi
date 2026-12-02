@@ -83,6 +83,8 @@
   - `auth_required` 时 Server 与 `server.state` 带 `stage`：`""`（没有会话，弹登录框）、`totp`（输入两步验证码或恢复码）、`totp_setup`（必须先绑定两步验证）、`must_change_password`（必须先改口令）。登录流程进行中关掉了登录框的，界面按 `stage` 接着显示对应的一步。
   - `error` 时带 `error_code`（`tls_untrusted`、`version_unsupported`、`bad_request` 即「这个地址不是 Lemi 服务器」）与 `error_extra`（`tls_untrusted` 的证书信息，§4.4）；`offline` 的 `error_code` 为 `server_offline`，`error` 是可读原因。
   - 连接循环：取 `/api/v1/bootstrap` → 已登录（阶段 done 且不必改口令）就建 WebSocket 并保持 → 断开后 1、2、4 … 30 秒退避重连（`servers.reconnect` 立即重试）；需要登录、证书不受信、版本太旧时停下来等用户操作（登录、`servers.trust`、`servers.reconnect`），不空转。
+  - 只有意外断线（网络断开、服务端关闭、心跳超时）才进入 `offline`。核心主动断开实时通道（重新登录、退出登录、会话失效、证书不受信、必须改口令 / 绑定两步验证、重连、移除、改地址、核心退出）时，状态由断开的一方决定，不会先冒出一个 `offline`。`auth_required` 与 `error` 状态下没有实时通道。
+  - 外部的决定优先于连接循环：登录流程（登录、两步验证、绑定、改口令、退出）的每一步进行中，连接循环不改状态、不动会话；它在这期间或被干预前取到的结果一律作废，重新看过再说。
 - 版本兼容：远程服务器的版本取自 `/api/v1/bootstrap`。核心声明自己能对接的最低服务器版本（`MinServerVersion`）；更低时状态为 `error`，提示升级服务器。服务器比客户端新时照常连接，界面遇到不认识的字段忽略即可。当前 `MinServerVersion` 为 `0.1.0`（比较 x.y.z，忽略 `-dev` 一类后缀；解析不了的版本号按可以连接处理）。旧服务器不认识登录请求里的 `client` 字段时照常登录，只是得到普通的浏览器会话（12 小时空闲失效）。
 
 ## 4. RPC 协议
@@ -167,7 +169,7 @@
 
 ```json
 {"id": "local", "kind": "local", "name": "本机", "url": "", "color": "",
- "state": "connected", "error": "", "version": "0.2.0",
+ "seq": 2, "state": "connected", "error": "", "version": "0.2.0",
  "user": {"id": "...", "username": "local", "display_name": "本机", "is_admin": true},
  "bootstrap": { /* 该服务器 /api/v1/bootstrap 的完整内容 */ },
  "service": {"enabled": false, "listen": "", "urls": []}}
@@ -177,12 +179,16 @@
 
 服务器管理的实现细节：
 
-- `Server` 的字段：`id`、`kind`（`local` / `remote`）、`name`、`url`（远程为规范化后的 `https://主机[:端口]`，默认端口省略）、`color`、`state`、`stage`、`error`、`error_code?`、`error_extra?`、`version`、`user`（`{id, username, display_name, is_admin}` 或 null）、`bootstrap`（该服务器 bootstrap 的完整内容，去掉了 `csrf` 与 `recovery_codes`；远程是最近一次取到的，本机每次现取）、远程另有 `username`（最近登录用的用户名）与 `insecure`（明文 http 且不是本机 / 内网地址，界面显示警告），本机另有 `service`（§5.2 的状态）。本机的 `name` 按界面语言是「本机」/「This computer」（文案键 `server.local`）。
+- `Server` 的字段：`id`、`kind`（`local` / `remote`）、`name`、`url`（远程为规范化后的 `https://主机[:端口]`，默认端口省略）、`color`、`seq`（状态序号，见下）、`state`、`stage`、`error`、`error_code?`、`error_extra?`、`version`、`user`（`{id, username, display_name, is_admin}` 或 null）、`bootstrap`（该服务器 bootstrap 的完整内容，去掉了 `csrf` 与 `recovery_codes`；远程是最近一次取到的，本机每次现取）、远程另有 `username`（最近登录用的用户名）与 `insecure`（明文 http 且不是本机 / 内网地址，界面显示警告），本机另有 `service`（§5.2 的状态）。本机的 `name` 按界面语言是「本机」/「This computer」（文案键 `server.local`）。
 - 地址只接受 `http(s)://主机[:端口]`，不带路径、查询、用户信息（Lemi 不支持装在子路径下）；不写协议时按 https。`servers.add` 先探测 `/api/v1/bootstrap`，失败时不保存：连不上 `server_offline`，证书不受信 `tls_untrusted`，不是 Lemi 服务器 `bad_request`，版本太旧 `version_unsupported`，服务器返回跳转（例如 http 跳到 https）时回 `http_3xx` 且 `extra.location` 是跳转地址（核心不跟随跳转）。名称为空时用主机名；同一个地址可以添加多次（不同账号各用各的 Cookie 罐）。
 - 证书：没有固定指纹时按系统信任链与主机名校验（公网 CA 签发的证书正常轮换不受影响，不固定）；系统不信任时回 `tls_untrusted`，`extra` 为 `{fingerprint, subject, issuer, not_after（Unix 毫秒）, reason, changed: false}`。指纹是证书 DER 的 SHA-256，写成 `SHA256:<base64 无填充>`（与 SSH 主机指纹同一写法）。`servers.trust {id?, url, fingerprint}` 先确认服务器此刻出示的证书就是这个指纹（不一致回 `tls_untrusted`，`extra` 是实际出示的证书），再按地址（`scheme://主机:端口`）固定，同一地址的服务器共用。固定后只认这一张证书（不再看系统信任链与主机名），证书一变就拒绝：请求回 `tls_untrusted`（`extra.changed = true`，`extra.pinned` 是之前确认的指纹），服务器状态进入 `error`；用户核对后用 `servers.trust` 确认新指纹，连接自动恢复（会话还在时不用重新登录）。不带 `id` 的 `servers.trust` 用于添加前确认，之后再调 `servers.add`。
 - `servers.update` 改地址时：尽力注销旧地址上的会话，清除本地会话令牌，没有别的服务器使用旧地址时删除它的受信指纹，然后按新地址重新连接（不探测，结果看状态）。`color` 只接受 `#rgb` / `#rrggbb` 或空。
 - `servers.reorder {ids}`：远程服务器的新顺序，必须恰好包含全部远程服务器（`local` 永远在第一个，写不写都行）。
-- `servers.remove`、`servers.logout` 都会尽力注销远程会话（最多等 5 秒，失败不报错）并清除本地令牌。
+- `servers.remove`、`servers.logout` 都会尽力注销远程会话（最多等 5 秒，失败不报错）并清除本地令牌。`servers.remove` 与改地址的 `servers.update` 先停掉旧连接：之后它不再改状态、不再发事件；改地址后新连接的初始状态（`connecting`）发一次 `server.state`。
+- **事件与快照按 `seq` 取新**：`seq` 是服务器状态的序号，`state`、`stage`、`error`、`error_code`、`error_extra` 每变一次就变大（核心这次运行内单调递增；不保证连续，不同服务器之间不比较）。同一个 `seq` 永远对应同一个状态。`server.state` 事件（§4.6）与 `Server` 快照（`core.hello`、`servers.list`、`servers.add`、`servers.update`、`servers.trust` 的返回）都带 `seq`，两者到达界面的先后不确定（事件可能早于快照的响应，快照也可能晚于更新的事件），界面一律按 `seq` 合并：
+  - 记下每台服务器最近套用的 `seq`；收到的事件或快照 `seq` 小于它就丢掉其中的状态字段，等于或大于就套用。快照里与状态无关的字段（`name`、`version`、`bootstrap` 等）照常更新。
+  - 核心进程重启（重新 `core.hello`）后 `seq` 从头开始，界面先清空记下的 `seq`，再套用 hello 的清单。
+  - 本机不发 `server.state`：内核启动完成前 `seq` 为 1（`connecting`），之后为 2（`connected` 或 `error`）。
 
 ### 4.5 调用服务端接口
 
@@ -201,7 +207,7 @@
   - `headers` 不能设置 Host、Cookie、Origin、Referer、Authorization、Content-Type、Content-Length、X-Lemi-CSRF、X-Lemi-Conn、X-Lemi-Upload、X-Forwarded-* 等由核心决定的头（回 `bad_request`）；可以用来传 `X-Lemi-Report-Password`、`Accept` 之类。
   - 核心自动带 `X-Lemi-Conn`（这台服务器实时通道的连接 ID），智能体的工作区工具（§4.6）因此发到这个客户端。
   - 返回 `{status, body, headers}`：`body` 是 JSON 时为解析后的值（数字精度原样保留），空响应为 `null`，文本为 `{"$text": "…"}`，非 UTF-8 的二进制为 `{"$base64": "…"}`（大文件请用 `file.api_to_file`）。`headers` 只有 `content-type`、`content-disposition`、`content-length`、`etag`、`last-modified`、`retry-after` 中存在的几个（小写键）。响应体上限 256 MB。
-  - 状态 ≥ 400：`e = {code, message, status, extra}`，服务端错误体不是标准格式时 `code` 为 `http_<状态>`。远程服务器回 401 且错误码是 `unauthorized` / `session_invalid` / `mfa_required` 时，核心丢掉本地会话、服务器状态改为 `auth_required`、断开实时通道，并回 `code = "auth_required"`（`extra.server_code` 是原错误码）；其他 401（例如 `/me/reauth` 口令错误 `bad_credentials`、公开报告 `password_required`）原样返回，不影响登录状态。403 `must_change_password` / `totp_setup_required` 时服务器状态改为 `auth_required` 并带对应的 `stage`。
+  - 状态 ≥ 400：`e = {code, message, status, extra}`，服务端错误体不是标准格式时 `code` 为 `http_<状态>`。远程服务器回 401 且错误码是 `unauthorized` / `session_invalid` / `mfa_required` 时，核心丢掉本地会话、服务器状态改为 `auth_required`、断开实时通道，并回 `code = "auth_required"`（`extra.server_code` 是原错误码）；其他 401（例如 `/me/reauth` 口令错误 `bad_credentials`、公开报告 `password_required`）原样返回，不影响登录状态。403 `must_change_password` / `totp_setup_required` 时服务器状态改为 `auth_required` 并带对应的 `stage`，同时断开实时通道（完成改口令 / 绑定后自动重建）。这两种处理只认当前会话：请求发出时带的会话令牌已经不是现在的（期间重新登录过）、或者登录流程正在进行时，错误照样返回，但不动新会话、不改状态。
   - 网络错误回 `server_offline`；`timeout_ms` 到了回 `timeout`；证书问题回 `tls_untrusted`（§4.4）。服务器返回 3xx 时回 `http_3xx`（`extra.location`），核心不跟随跳转（避免把 CSRF 头带到别的主机）。
   - 本机的进程内请求：Host 为对外服务的地址（开着时是 `localhost:<端口>`，ACME 模式为第一个域名），对外服务用 HTTPS 时请求按 HTTPS 处理，接口里按请求推断出来的链接（MCP 配置片段等）因此可用；没开对外服务时 Host 为 `localhost`。
 
@@ -209,14 +215,14 @@
 
 | 事件 | 内容 |
 |---|---|
-| `server.state` | `{server, state, stage, error, error_code?, error_extra?, user?}`（见下） |
+| `server.state` | `{server, seq, state, stage, error, error_code?, error_extra?, user?}`（见下） |
 | `server.event` | `{server, t, d}`：服务器 WebSocket 上的每条消息原样转发（`health`、`backup_progress`、`run_event`、`client_call`、`notice` 等，spec §18）；核心自己处理的 `hello`（连接 ID）与 `pong` 不转发 |
 | `file.progress` | `{op, done, total, finished?}`（§7） |
 | `service.state` | 与 `service.get` 的返回相同（§5.2） |
 | `core.log` | `{at, level, text}`（只在界面打开诊断面板时发，见 `core.logs`） |
 | `core.fatal` | `{code, message}`：核心无法继续运行、即将退出（目前只有 `locked`，§2.1） |
 
-`server.state`：`stage`、`error_code`、`error_extra` 的含义见 §3，`user` 只在 `connected` 时带（字段同 Server.user）。只在状态有变化时发。
+`server.state`：`stage`、`error_code`、`error_extra` 的含义见 §3，`user` 只在 `connected` 时带（字段同 Server.user）。只在状态有变化时发。`seq` 同 Server.seq（§4.4）：核心把每台服务器的「改状态」与「发事件」串行在一起，同一台服务器的事件按 `seq` 严格递增的顺序发出，最后一个事件就是核心当前的状态；与快照之间按 `seq` 取新（§4.4「事件与快照按 seq 取新」）。主动断开实时通道（退出登录、重新登录等，§3）不会发 `offline`。
 
 - 核心对每台已登录的服务器保持一条 WebSocket（本机是进程内订阅），断开后 1、2、4…最长 30 秒退避重连，重连成功发 `server.state`。
 - 浏览器端工具：服务器发来的 `client_call`（spec §16.5、§24.6）经 `server.event` 交给界面执行，界面执行完调用 `client_result {server, id, result? , error?}` 回传。界面实现与网页版相同的四个 `workspace_*` 工具（打开表格、在控制台执行、改视图、读视图），语义与字段完全照 spec §16.5.1。
@@ -306,7 +312,8 @@ Go 的参考客户端：`lemi-service/internal/desktop/rpctest`（发请求、�
 - 实现细节：
   - 登录请求体：`{username, password, client: {kind: "desktop", name: <主机名，macOS 去掉 .local>, platform: <hello 的 ui>, version: <核心版本>}}`。每台服务器一个 Cookie 罐；请求带 `Origin: <服务器地址>`、`User-Agent: Lemi-Desktop/<版本> (<os_version>)`、`X-Requested-With: lemi`，改动类请求带 `X-Lemi-CSRF`（来自 bootstrap）。
   - 各步的返回 `stage`：`servers.login` → `totp` / `totp_setup` / `must_change_password` / `done`；`servers.totp` 与 `servers.totp_confirm`、`servers.change_password` 之后同样按服务端会话的阶段给出下一步。口令或验证码错误原样回服务端的错误码（`bad_credentials`、`bad_code`、`too_many_attempts` 带 `extra.retry_after` 秒），不会把状态改成会话失效。
-  - 阶段到 `done`（或只差改口令）时才把会话令牌加密存进 `secrets.db`，然后建实时通道；登录做到一半（两步验证前）的会话不保存，客户端重启后重新登录。
+  - 阶段到 `done`（或只差改口令）时才把会话令牌加密存进 `secrets.db`，然后建实时通道；登录做到一半（两步验证前）的会话不保存，客户端重启后重新登录。已登录时重新绑定两步验证（`servers.totp_setup` / `servers.totp_confirm`）不断开实时通道，状态保持 `connected`。
+  - `servers.login` 一开始就丢掉旧会话；没登录成功（口令错误、连不上等）时状态改为 `auth_required`（stage 为空），证书、版本问题照旧是 `error`。
   - 客户端会话的服务端规则见 spec §5.1：空闲 14 天失效、最长 30 天；两步验证、限速、锁定、二次验证、改口令吊销其他会话等其余规则与浏览器会话相同。登录设备列表（`GET /me/sessions`）的每项多了 `client`（`{kind, name, platform, version}`，浏览器会话为 null）与 `expires_at`，网页版显示为「Lemi 客户端 · <名称>」。
 
 ## 7. 文件操作

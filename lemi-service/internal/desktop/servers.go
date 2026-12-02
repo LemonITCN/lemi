@@ -43,10 +43,16 @@ func (c *Core) startRemotes() {
 	}
 }
 
+// 本机的 Server.seq：本机不发 server.state，状态只在内核启动结束时变一次（connecting → connected / error）。
+const (
+	localSeqStarting = 1
+	localSeqReady    = 2
+)
+
 // localView 本机的 Server 对象。
 func (c *Core) localView(ctx context.Context) map[string]any {
 	v := map[string]any{"id": LocalID, "kind": "local", "name": c.text("server.local", "本机"), "url": "", "color": "",
-		"state": stateConnected, "stage": "", "error": "", "version": version.Version, "user": nil, "bootstrap": nil, "service": nil}
+		"seq": localSeqReady, "state": stateConnected, "stage": "", "error": "", "version": version.Version, "user": nil, "bootstrap": nil, "service": nil}
 	select {
 	case <-c.ready:
 		if c.readyErr != nil {
@@ -54,7 +60,7 @@ func (c *Core) localView(ctx context.Context) map[string]any {
 			return v
 		}
 	default:
-		v["state"] = stateConnecting
+		v["seq"], v["state"] = localSeqStarting, stateConnecting
 		return v
 	}
 	k := c.kernel
@@ -233,12 +239,7 @@ func (c *Core) mServersTrust(ctx context.Context, p json.RawMessage) (any, error
 	c.srvMu.Unlock()
 	for _, x := range same {
 		x.tr.CloseIdleConnections()
-		x.mu.Lock()
-		st := x.state
-		x.mu.Unlock()
-		if st == stateError {
-			x.setState(stateConnecting, stageNone, "", "", nil)
-		}
+		x.change(func() bool { return x.state == stateError }, false, false, stateValue{state: stateConnecting})
 		x.wakeUp()
 	}
 	if r != nil {
@@ -306,9 +307,9 @@ func (c *Core) mServersUpdate(ctx context.Context, p json.RawMessage) (any, erro
 		r.mu.Unlock()
 		return map[string]any{"server": r.view()}, nil
 	}
-	// 换地址：先注销旧地址上的会话，丢掉本地会话与旧地址的受信指纹，重新建连接
-	c.remoteLogout(r)
+	// 换地址：先停掉旧连接（之后它不再改状态、不再发事件），注销旧地址上的会话，丢掉本地会话与旧地址的受信指纹，重新建连接
 	r.stop()
+	c.remoteLogout(r)
 	r.clearSession()
 	c.dropPinIfUnused(r.origin, r.id)
 	cfg.URL = newOrigin
@@ -330,6 +331,8 @@ func (c *Core) mServersUpdate(ctx context.Context, p json.RawMessage) (any, erro
 	c.remotes[cfg.ID] = nr
 	c.srvMu.Unlock()
 	c.invalidateServer(cfg.ID)
+	// 新连接的初始状态也发一次 server.state（seq 比旧连接的都大），界面只看事件也能跟上
+	nr.announce()
 	nr.start()
 	return map[string]any{"server": nr.view()}, nil
 }
@@ -373,8 +376,8 @@ func (c *Core) mServersRemove(ctx context.Context, p json.RawMessage) (any, erro
 	if r == nil {
 		return nil, Errf(CodeServerUnknown, "没有这台服务器")
 	}
+	r.stop() // 先停掉连接循环：之后不再改状态、不再发事件
 	c.remoteLogout(r)
-	r.stop()
 	r.clearSession()
 	c.srvMu.Lock()
 	delete(c.remotes, in.ID)
@@ -456,18 +459,20 @@ func (c *Core) mServersLogin(ctx context.Context, p json.RawMessage) (any, error
 	if err != nil {
 		return nil, err
 	}
-	r.loginMu.Lock()
-	defer r.loginMu.Unlock()
+	defer r.lockLogin()()
+	// 重新登录：先作废实时通道（读协程不会因此改成 offline），丢掉旧会话
 	r.closeWS()
 	r.clearSession()
 	body := map[string]any{"username": in.Username, "password": in.Password,
 		"client": map[string]any{"kind": "desktop", "name": c.hostname(), "platform": c.platform(), "version": version.Version}}
 	data, err := c.doJSON(ctx, r.endpoint(), http.MethodPost, "/api/v1/auth/login", nil, body, true)
 	if err != nil {
+		r.loginFailed()
 		return nil, err
 	}
 	stage, err := r.applyBoot(data)
 	if err != nil {
+		r.loginFailed()
 		return nil, err
 	}
 	if u := strings.TrimSpace(in.Username); u != "" {
@@ -500,8 +505,7 @@ func (c *Core) mServersTOTP(ctx context.Context, p json.RawMessage) (any, error)
 	if err != nil {
 		return nil, err
 	}
-	r.loginMu.Lock()
-	defer r.loginMu.Unlock()
+	defer r.lockLogin()()
 	data, err := c.doJSON(ctx, r.endpoint(), http.MethodPost, "/api/v1/auth/mfa", nil, map[string]any{"code": strings.TrimSpace(in.Code)}, true)
 	if err != nil {
 		return nil, err
@@ -526,8 +530,7 @@ func (c *Core) mServersTOTPSetup(ctx context.Context, p json.RawMessage) (any, e
 	if err != nil {
 		return nil, err
 	}
-	r.loginMu.Lock()
-	defer r.loginMu.Unlock()
+	defer r.lockLogin()()
 	data, err := c.doJSON(ctx, r.endpoint(), http.MethodPost, "/api/v1/auth/totp/begin", nil, nil, true)
 	if err != nil {
 		return nil, err
@@ -559,8 +562,7 @@ func (c *Core) mServersTOTPConfirm(ctx context.Context, p json.RawMessage) (any,
 	if err != nil {
 		return nil, err
 	}
-	r.loginMu.Lock()
-	defer r.loginMu.Unlock()
+	defer r.lockLogin()()
 	data, err := c.doJSON(ctx, r.endpoint(), http.MethodPost, "/api/v1/auth/totp/confirm", nil, map[string]any{"code": strings.TrimSpace(in.Code)}, true)
 	if err != nil {
 		return nil, err
@@ -594,8 +596,7 @@ func (c *Core) mServersChangePassword(ctx context.Context, p json.RawMessage) (a
 	if err != nil {
 		return nil, err
 	}
-	r.loginMu.Lock()
-	defer r.loginMu.Unlock()
+	defer r.lockLogin()()
 	if _, err := c.doJSON(ctx, r.endpoint(), http.MethodPost, "/api/v1/me/password", nil, map[string]any{"current": in.Old, "new": in.New}, true); err != nil {
 		return nil, err
 	}
@@ -623,11 +624,11 @@ func (c *Core) mServersLogout(ctx context.Context, p json.RawMessage) (any, erro
 	if err != nil {
 		return nil, err
 	}
-	r.loginMu.Lock()
-	defer r.loginMu.Unlock()
+	defer r.lockLogin()()
+	// 先作废实时通道：读协程看到是主动断开，不会再改成 offline（否则它的事件可能晚于 auth_required 到达界面）
+	r.closeWS()
 	c.remoteLogout(r)
 	r.clearSession()
-	r.closeWS()
 	r.setState(stateAuth, stageNone, "", "", nil)
 	c.invalidateServer(r.id)
 	return map[string]any{}, nil
