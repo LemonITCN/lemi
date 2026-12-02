@@ -1,0 +1,231 @@
+import Foundation
+
+/// 调用服务端接口（docs/desktop.md §4.5）：本机与远程在界面代码里没有区别，都是「对某台服务器发请求」。
+public enum API {
+    /// path 不以 /api/ 开头时补上 /api/v1。返回响应体（JSON；非 JSON 为 {"$text": …}）。
+    public static func call(_ server: String, _ method: String, _ path: String, query: [String: String] = [:],
+                            body: JSON? = nil, timeoutMs: Int? = nil) async throws -> JSON {
+        var p: JSON = ["server": JSON(server), "method": JSON(method), "path": JSON(fullPath(path))]
+        if !query.isEmpty { p["query"] = JSON(query.mapValues { JSON($0) }) }
+        if let body { p["body"] = body }
+        if let timeoutMs { p["timeout_ms"] = JSON(timeoutMs) }
+        let r = try await Core.shared.call("api", p)
+        return r["body"]
+    }
+
+    public static func fullPath(_ path: String) -> String {
+        path.hasPrefix("/api/") ? path : "/api/v1" + (path.hasPrefix("/") ? path : "/" + path)
+    }
+
+    public static func get(_ s: String, _ path: String, _ query: [String: String] = [:]) async throws -> JSON {
+        try await call(s, "GET", path, query: query)
+    }
+    public static func post(_ s: String, _ path: String, _ body: JSON = [:]) async throws -> JSON {
+        try await call(s, "POST", path, body: body)
+    }
+    public static func put(_ s: String, _ path: String, _ body: JSON = [:]) async throws -> JSON {
+        try await call(s, "PUT", path, body: body)
+    }
+    public static func patch(_ s: String, _ path: String, _ body: JSON = [:]) async throws -> JSON {
+        try await call(s, "PATCH", path, body: body)
+    }
+    public static func del(_ s: String, _ path: String, _ body: JSON? = nil) async throws -> JSON {
+        try await call(s, "DELETE", path, body: body)
+    }
+
+    /// 路径段转义（库名、表名可能含特殊字符）。
+    public static func seg(_ s: String) -> String {
+        s.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~"))) ?? s
+    }
+}
+
+/// 一台服务器（本机或远程 Lemi 服务器，docs/desktop.md §3、§4.4）。
+public final class ServerInfo {
+    public let id: String
+    public private(set) var raw: JSON
+    public var drivers: [DriverInfo] = []
+    public var conns: [String: [Conn]] = [:]
+    public var folders: [String: [String]] = [:]
+    /// 工作空间 → 连接 → 健康状态 {status, latency_ms, error}
+    public var health: [String: [String: JSON]] = [:]
+
+    init(_ j: JSON) { id = j["id"].str; raw = j }
+
+    func apply(_ j: JSON) {
+        var r = raw
+        for (k, v) in j.object?.pairs ?? [] { r[k] = v }
+        raw = r
+    }
+
+    public var kind: String { raw["kind"].str }
+    public var isLocal: Bool { id == "local" || kind == "local" }
+    public var name: String { raw["name"].str.isEmpty ? (isLocal ? tr("mac.server.local") : raw["url"].str) : raw["name"].str }
+    public var url: String { raw["url"].str }
+    public var color: String { raw["color"].str }
+    /// connecting / connected / auth_required / offline / error
+    public var state: String { raw["state"].str }
+    public var isConnected: Bool { state == "connected" }
+    public var error: String { raw["error"].str }
+    public var version: String { raw["version"].str }
+    public var user: JSON { raw["user"].isNull ? raw["bootstrap"]["user"] : raw["user"] }
+    public var bootstrap: JSON { raw["bootstrap"] }
+    public var service: JSON { raw["service"] }
+    public var isAdmin: Bool { user["is_admin"].bool ?? (user["role"].str == "admin") }
+    public var workspaces: [Workspace] { bootstrap["workspaces"].arrayValue.map(Workspace.init) }
+    public func workspace(_ id: String) -> Workspace? { workspaces.first { $0.id == id } }
+    public func driver(_ id: String) -> DriverInfo? { drivers.first { $0.id == id } }
+    public func conn(_ id: String) -> Conn? {
+        for (_, list) in conns { if let c = list.first(where: { $0.id == id }) { return c } }
+        return nil
+    }
+    public func language(of c: Conn) -> String { driver(c.driver)?.queryLanguage ?? ("sql:" + c.driver) }
+}
+
+/// 全局状态：服务器、工作空间、连接、驱动、健康状态，以及核心推来的实时事件。
+public final class Store {
+    public static let shared = Store()
+
+    public private(set) var servers: [ServerInfo] = []
+    public let serversChanged = Signal<Void>()
+    /// (服务器, 工作空间) 的连接列表变了
+    public let connsChanged = Signal<(String, String)>()
+    public let healthChanged = Signal<(String, String)>()
+    /// server.event：服务器 WebSocket 上的每条消息 (服务器, t, d)
+    public let serverEvent = Signal<(String, String, JSON)>()
+    public let serviceChanged = Signal<JSON>()
+    public let fileProgress = Signal<JSON>()
+    /// 当前上下文（AI 面板、新建控制台跟随它）：选中的树节点或当前标签所在的服务器与空间
+    public private(set) var context: (server: String, ws: String)?
+    public let contextChanged = Signal<Void>()
+    /// 本机对外服务状态（service.get / service.state）
+    public private(set) var service: JSON = [:]
+
+    private init() {}
+
+    public func server(_ id: String) -> ServerInfo? { servers.first { $0.id == id } }
+    public var local: ServerInfo? { servers.first { $0.isLocal } }
+
+    /// 订阅核心事件（核心每次启动后调用一次）。
+    public func attach() {
+        let core = Core.shared
+        core.on("server.state", owner: self) { [weak self] p in self?.onServerState(p) }
+        core.on("server.event", owner: self) { [weak self] p in self?.onServerEvent(p) }
+        core.on("service.state", owner: self) { [weak self] p in
+            guard let self else { return }
+            var s = self.service
+            for (k, v) in p.object?.pairs ?? [] { s[k] = v }
+            self.service = s
+            self.serviceChanged.emit(s)
+        }
+        core.on("file.progress", owner: self) { [weak self] p in self?.fileProgress.emit(p) }
+    }
+
+    public func load(servers list: JSON) {
+        let old = Dictionary(uniqueKeysWithValues: servers.map { ($0.id, $0) })
+        servers = list.arrayValue.map { j in
+            if let s = old[j["id"].str] { s.apply(j); return s }
+            return ServerInfo(j)
+        }
+        serversChanged.emit()
+    }
+
+    public func reloadServers() async {
+        if let r = try? await Core.shared.call("servers.list") { load(servers: r["servers"]) }
+    }
+
+    public func reloadService() async {
+        if let r = try? await Core.shared.call("service.get") {
+            service = r
+            serviceChanged.emit(r)
+        }
+    }
+
+    private func onServerState(_ p: JSON) {
+        guard let s = server(p["server"].str) else {
+            Task { await reloadServers() }
+            return
+        }
+        var patch: JSON = ["state": p["state"], "error": p["error"]]
+        if !p["user"].isNull { patch["user"] = p["user"] }
+        let wasConnected = s.isConnected
+        s.apply(patch)
+        serversChanged.emit()
+        if s.isConnected && !wasConnected {
+            // 刚连上（重连或登录完成）：重新取服务器信息（bootstrap 里的工作空间）
+            Task { await reloadServers() }
+        }
+    }
+
+    private func onServerEvent(_ p: JSON) {
+        let sid = p["server"].str
+        let t = p["t"].str
+        let d = p["d"]
+        if t == "health", let s = server(sid) {
+            let ws = d["workspace_id"].str, cid = d["connection_id"].str
+            if !ws.isEmpty, !cid.isEmpty {
+                s.health[ws, default: [:]][cid] = ["status": d["status"], "latency_ms": d["latency_ms"], "error": d["error"]]
+                healthChanged.emit((sid, ws))
+            }
+        }
+        serverEvent.emit((sid, t, d))
+    }
+
+    public func setContext(server: String, ws: String) {
+        if context?.server == server && context?.ws == ws { return }
+        context = (server, ws)
+        contextChanged.emit()
+    }
+
+    // MARK: 数据加载
+
+    @discardableResult
+    public func loadDrivers(_ server: String, force: Bool = false) async throws -> [DriverInfo] {
+        guard let s = self.server(server) else { return [] }
+        if !s.drivers.isEmpty && !force { return s.drivers }
+        let r = try await API.get(server, "/drivers")
+        s.drivers = r["drivers"].arrayValue.map(DriverInfo.init)
+        return s.drivers
+    }
+
+    @discardableResult
+    public func loadConns(_ server: String, _ ws: String, force: Bool = false) async throws -> [Conn] {
+        guard let s = self.server(server) else { return [] }
+        if let c = s.conns[ws], !force { return c }
+        _ = try? await loadDrivers(server)
+        let r = try await API.get(server, "/workspaces/\(ws)/connections")
+        let list = r["connections"].arrayValue.map(Conn.init)
+        s.conns[ws] = list
+        s.folders[ws] = r["folders"].stringArray
+        connsChanged.emit((server, ws))
+        return list
+    }
+
+    /// 找连接：先查缓存，没有就加载该空间（或该服务器全部空间）的连接。
+    public func findConn(_ server: String, _ id: String) async -> Conn? {
+        guard let s = self.server(server) else { return nil }
+        if let c = s.conn(id) { return c }
+        for w in s.workspaces where s.conns[w.id] == nil {
+            _ = try? await loadConns(server, w.id)
+            if let c = s.conn(id) { return c }
+        }
+        return nil
+    }
+
+    public func loadHealth(_ server: String, _ ws: String) async {
+        guard let s = self.server(server) else { return }
+        guard let r = try? await API.get(server, "/workspaces/\(ws)/health") else { return }
+        var out: [String: JSON] = [:]
+        for it in r["connections"].arrayValue where it["enabled"].boolValue {
+            out[it["connection_id"].str] = ["status": it["status"], "latency_ms": it["last_latency_ms"], "error": it["last_error"]]
+        }
+        s.health[ws] = out
+        healthChanged.emit((server, ws))
+    }
+
+    /// 重新取服务器的 bootstrap（建、删工作空间之后）。
+    public func refreshBootstrap(_ server: String) async {
+        guard let s = self.server(server), let b = try? await API.get(server, "/bootstrap") else { return }
+        s.apply(["bootstrap": b])
+        serversChanged.emit()
+    }
+}
