@@ -92,8 +92,9 @@ type Core struct {
 	kernel   *localKernel
 	secrets  *secretStore
 
-	srvMu   sync.Mutex
-	remotes map[string]*remote
+	srvMu    sync.Mutex
+	remotes  map[string]*remote
+	stateSeq atomic.Int64 // 远程服务器状态序号（Server.seq）的计数器，见 nextStateSeq
 
 	watchMu sync.Mutex
 	watches map[string]*runWatch
