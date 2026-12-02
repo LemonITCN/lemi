@@ -7,6 +7,15 @@ namespace Lemi;
 internal sealed class ServerInfo
 {
     public string Id = "", Kind = "", Name = "", Url = "", Color = "", State = "", Error = "", Version = "";
+    /// <summary>auth_required 时登录进行到哪一步："" / totp / totp_setup / must_change_password（§3）</summary>
+    public string Stage = "";
+    /// <summary>error / offline 时的错误码（tls_untrusted、version_unsupported、bad_request、server_offline）与附加信息</summary>
+    public string ErrorCode = "";
+    public JObj ErrorExtra = new();
+    /// <summary>最近登录用的用户名（登录框预填）</summary>
+    public string RecentUsername = "";
+    /// <summary>明文 http 且不是本机 / 内网地址</summary>
+    public bool Insecure;
     public JObj User = new(), Bootstrap = new(), Service = new(), Raw = new();
 
     public bool IsLocal => Kind == "local" || Id == "local";
@@ -37,7 +46,12 @@ internal sealed class ServerInfo
         Url = o.Str("url");
         Color = o.Str("color");
         State = o.Str("state");
+        Stage = o.Str("stage");
         Error = o.Str("error");
+        ErrorCode = o.Str("error_code");
+        ErrorExtra = o.ObjOrEmpty("error_extra");
+        RecentUsername = o.Str("username");
+        Insecure = o.Bool("insecure");
         Version = o.Str("version");
         User = o.ObjOrEmpty("user");
         Bootstrap = o.ObjOrEmpty("bootstrap");
@@ -56,7 +70,7 @@ internal sealed class ServerInfo
         Workspaces = list;
     }
 
-    public string DisplayLabel => Name.Length > 0 ? Name : IsLocal ? L.T("win.server.local") : Url;
+    public string DisplayLabel => Name.Length > 0 ? Name : IsLocal ? L.T("server.local") : Url;
 }
 
 /// <summary>工作空间（spec §4.2）</summary>
@@ -169,7 +183,6 @@ internal sealed class WsConns
 {
     public List<ConnInfo> List = new();
     public List<string> Folders = new();
-    public string? Error;
 }
 
 /// <summary>
@@ -223,7 +236,10 @@ internal static class AppState
         SetServers(r.ArrOrEmpty("servers"));
     }
 
-    /// <summary>server.state 事件：更新状态；状态变了重新取一遍清单（拿到新的 bootstrap）</summary>
+    /// <summary>
+    /// server.state 事件（§4.6）：{server, state, stage, error, error_code?, error_extra?, user?}。
+    /// 变成需要登录时弹登录框（按 stage 接着显示对应的一步）；证书变了时弹确认；状态变了重新取清单（拿到新的 bootstrap）。
+    /// </summary>
     public static void OnServerState(JObj p)
     {
         var s = Server(p.Str("server"));
@@ -232,13 +248,24 @@ internal static class AppState
             Ui.Run(RefreshServers);
             return;
         }
-        var changed = s.State != p.Str("state");
+        var oldState = s.State;
+        var oldStage = s.Stage;
         s.State = p.Str("state", s.State);
+        s.Stage = p.Str("stage");
         s.Error = p.Str("error");
+        s.ErrorCode = p.Str("error_code");
+        s.ErrorExtra = p.ObjOrEmpty("error_extra");
         if (p.Obj("user") is { } u) s.User = u;
         ServersChanged.Notify();
-        if (changed) Ui.Run(RefreshServers);
+        var changed = oldState != s.State;
+        if (changed || oldStage != s.Stage) Ui.Run(RefreshServers);
         if (changed && s.State == "connected") InvalidateServer(s.Id);
+        // 主窗口已经出来、而且是从别的状态变成需要登录时才弹（启动时一串状态不打扰；网络错误就地显示）
+        if (MainWindow.Instance is { IsVisible: true } && (changed || oldStage != s.Stage))
+        {
+            if (s.State == "auth_required") Ui.Post(() => ServerDialogs.Login(s));
+            else if (s.State == "error" && s.ErrorCode == "tls_untrusted" && s.ErrorExtra.Bool("changed")) Ui.Post(() => ServerDialogs.CertChanged(s));
+        }
     }
 
     // ---------- 驱动 ----------
@@ -403,11 +430,11 @@ internal static class Settings
 
     public static double EditorFontSize => Editor.Num("font_size", 13);
     public static string EditorFont => Editor.Str("font");
-    public static int TabSize => Editor.Int("tab_size", 4);
+    public static int TabSize => Editor.Int("tab_size", 2);
     public static bool WordWrap => Editor.Bool("word_wrap");
     public static bool LineNumbers => Editor.Bool("line_numbers", true);
-    public static double GridFontSize => Grid.Num("font_size", 12);
-    public static double RowHeight => Math.Max(18, Grid.Num("row_height", 23));
+    public static double GridFontSize => Math.Max(9, Math.Min(24, Grid.Num("font_size", 13)));
+    public static double RowHeight => Math.Max(18, Grid.Num("row_height", 24));
     public static int PageSize => Grid.Int("page_size", 500) is var n && n > 0 ? n : 500;
     public static string NullText => Grid.Str("null_text", "NULL");
 
@@ -429,6 +456,13 @@ internal static class Settings
         }
     }
 
+    /// <summary>保存界面状态一类的字段：不触发 Changed（不需要重画界面）</summary>
+    public static async Task SaveQuiet(JObj patch)
+    {
+        try { await Core.Obj("core.settings.set", patch); }
+        catch (Exception e) { Log.Error("保存界面状态失败：" + e.Message); }
+    }
+
     private static void Merge(JObj target, JObj patch)
     {
         foreach (var kv in patch)
@@ -440,52 +474,76 @@ internal static class Settings
 }
 
 /// <summary>
-/// 只与 Windows 界面有关的状态（窗口位置、面板宽度、ER 图布局、各服务器与空间打开的标签）：
-/// 存在数据目录的 ui-windows.json，核心不读它；删掉它只会让界面回到默认布局。
+/// 只与 Windows 界面有关的状态（窗口位置、面板宽度、树的展开、ER 图布局、打开的标签）：
+/// 存在客户端设置的自由字段里（§9.6：ui、layouts、tabs，只合并第一层），合并后约 1 秒写一次，核心保存在 client.json。
 /// </summary>
 internal static class UiState
 {
-    public static JObj Data = new();
-    private static string? path;
-    private static bool dirty;
+    private static bool pending;
+    private static readonly HashSet<string> DirtyTop = new();
 
-    public static void Load(string dataDir)
+    private static JObj Top(string key)
     {
-        try
-        {
-            Directory.CreateDirectory(dataDir);
-            path = IOPath.Combine(dataDir, "ui-windows.json");
-            if (File.Exists(path) && Json.Parse(File.ReadAllText(path, Encoding.UTF8)) is JObj o) Data = o;
-        }
-        catch (Exception e) { Log.Error("读取界面状态失败：" + e.Message); }
+        if (Settings.Data.Obj(key) is { } o) return o;
+        var n = new JObj();
+        Settings.Data[key] = n;
+        return n;
     }
 
+    /// <summary>ui 下的一节（window、layout、tree、agent、export …）</summary>
     public static JObj Section(string name)
     {
-        if (Data.Obj(name) is { } o) return o;
+        var ui = Top("ui");
+        if (ui.Obj(name) is { } o) return o;
         var n = new JObj();
-        Data[name] = n;
+        ui[name] = n;
         return n;
+    }
+
+    /// <summary>ER 图等的布局（按「服务器/连接/catalog/库」）</summary>
+    public static JObj Layout(string key) => Top("layouts").Obj(key) ?? new JObj();
+
+    public static void SetLayout(string key, JObj? value)
+    {
+        Top("layouts")[key] = value;
+        DirtyTop.Add("layouts");
+        Changed();
+    }
+
+    /// <summary>打开的标签（按「服务器/工作空间」分组，每项带全局顺序 pos）</summary>
+    public static JObj Tabs => Top("tabs");
+
+    public static void SetTabs(Dictionary<string, JArr> groups)
+    {
+        var tabs = Top("tabs");
+        foreach (var k in tabs.Keys.ToList())
+            if (!groups.ContainsKey(k)) tabs[k] = null;
+        foreach (var kv in groups) tabs[kv.Key] = kv.Value;
+        DirtyTop.Add("tabs");
+        Changed();
     }
 
     public static void Changed()
     {
-        if (dirty) return;
-        dirty = true;
-        Ui.After(800, Save);
+        DirtyTop.Add("ui");
+        if (pending) return;
+        pending = true;
+        Ui.After(1000, Flush);
     }
 
-    public static void Save()
+    public static void Flush()
     {
-        dirty = false;
-        if (path == null) return;
-        try
+        pending = false;
+        if (DirtyTop.Count == 0 || Core.State != Core.Phase.Ready) return;
+        var patch = new JObj();
+        foreach (var k in DirtyTop) patch[k] = Json.Clone(Top(k));
+        DirtyTop.Clear();
+        // 值为 null 的键在核心那边删除；本地也去掉
+        foreach (var k in new[] { "tabs", "layouts" })
         {
-            var tmp = path + ".tmp";
-            File.WriteAllText(tmp, Json.Pretty(Data), new UTF8Encoding(false));
-            if (File.Exists(path)) File.Replace(tmp, path, null);
-            else File.Move(tmp, path);
+            var t = Top(k);
+            foreach (var key in t.Keys.Where(x => t[x] == null).ToList()) t.Remove(key);
         }
-        catch (Exception e) { Log.Error("保存界面状态失败：" + e.Message); }
+        Ui.Run(() => Settings.SaveQuiet(patch));
     }
 }

@@ -108,7 +108,15 @@ internal static class Core
         }
         catch (Exception e)
         {
-            var detail = proc?.StderrText(12);
+            // 本机内核启动失败时 core.hello 回 core_not_ready，核心不退出：取最近的日志一起显示（§2.1）
+            var detail = "";
+            try
+            {
+                var logs = await WithTimeout(rpc?.Call("core.logs", Json.O("tail", 40)) ?? Task.FromResult<object?>(null), 3000, "core.logs") as JObj;
+                detail = string.Join("\n", (logs?.ArrOrEmpty("lines") ?? new JArr()).Objs().Select(l => l.Str("text")));
+            }
+            catch { }
+            if (detail.Length == 0) detail = proc?.StderrText(12) ?? "";
             Fail(e.Message + (string.IsNullOrWhiteSpace(detail) ? "" : "\n\n" + detail));
             try { proc?.Dispose(); }
             catch { }

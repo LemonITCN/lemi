@@ -31,7 +31,7 @@ internal sealed class SqlEditor : Grid
     private int version;
     private CompletionWindow? completion;
 
-    public string Language = "sql:mysql";
+    public string QueryLanguage = "sql:mysql";
     public string Server = "local";
     public string ConnectionId = "";
     public string Db = "";
@@ -153,7 +153,7 @@ internal sealed class SqlEditor : Grid
         if (Core.State != Core.Phase.Ready) return;
         var v = version;
         var text = Editor.Document.Text;
-        var p = Json.O("language", Language, "text", text);
+        var p = Json.O("language", QueryLanguage, "text", text);
         if (text.Length > 200_000)
         {
             // 大文档只请求可见区域上下各 200 行
@@ -188,15 +188,17 @@ internal sealed class SqlEditor : Grid
         if (all) return (doc.Text, 0, doc.TextLength);
         try
         {
-            var r = await Core.Obj("lang.statement_at", Json.O("language", Language, "text", doc.Text, "pos", Editor.CaretOffset));
+            var r = await Core.Obj("lang.statement_at", Json.O("language", QueryLanguage, "text", doc.Text, "pos", Editor.CaretOffset));
             var s = Math.Max(0, Math.Min(doc.TextLength, r.Int("start")));
             var e = Math.Max(s, Math.Min(doc.TextLength, r.Int("end", doc.TextLength)));
             return (doc.GetText(s, e - s), s, e);
         }
         catch (Exception ex)
         {
+            // 认不出当前语句时不执行（绝不退回成执行整个文档）
             Log.Error("lang.statement_at 失败：" + ex.Message);
-            return (doc.Text, 0, doc.TextLength);
+            Toast.Error(L.T("win.console.noStatement") + " · " + Errors.Text(ex));
+            return ("", 0, 0);
         }
     }
 
@@ -220,7 +222,7 @@ internal sealed class SqlEditor : Grid
         var src = doc.GetText(start, len);
         if (src.Trim().Length == 0) return;
         var v = version;
-        var r = await Core.Obj("lang.format", Json.O("language", Language, "text", src));
+        var r = await Core.Obj("lang.format", Json.O("language", QueryLanguage, "text", src));
         if (v != version) return;
         var outText = r.Str("text", src);
         if (outText == src) return;
@@ -228,7 +230,7 @@ internal sealed class SqlEditor : Grid
         if (hasSel) Editor.Select(start, outText.Length);
     }
 
-    private string CommentPrefix => Language.StartsWith("sql", StringComparison.Ordinal) ? "-- " : Language == "redis" ? "# " : "// ";
+    private string CommentPrefix => QueryLanguage.StartsWith("sql", StringComparison.Ordinal) ? "-- " : QueryLanguage == "redis" ? "# " : "// ";
 
     public void ToggleComment()
     {
@@ -286,7 +288,7 @@ internal sealed class SqlEditor : Grid
         JObj r;
         try
         {
-            var p = Json.O("server", Server, "connection_id", ConnectionId, "db", Db, "language", Language, "text", Editor.Document.Text, "pos", caret, "explicit", explicitly);
+            var p = Json.O("server", Server, "connection_id", ConnectionId, "db", Db, "language", QueryLanguage, "text", Editor.Document.Text, "pos", caret, "explicit", explicitly);
             if (Catalog.Length > 0) p["catalog"] = Catalog;
             r = await Core.Obj("lang.complete", p);
         }
