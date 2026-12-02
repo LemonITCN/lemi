@@ -296,7 +296,7 @@ Act：`{"kind": "toggle_series", "index": 2}`、`{"kind": "toggle_node", "id": "
 - `chart` 是服务端 `GET /charts/{id}` 返回的 `chart` 对象原样（`kind: "echarts"`，`option` + 数据），或报告快照里的图表对象。核心实现 ECharts option 的常用子集，覆盖 spec §16.6 的全部类型：柱、条形（含堆叠、横向）、折线、面积（含堆叠、平滑）、饼/环/玫瑰、散点、气泡、热力（直角坐标与日历以外）、漏斗、雷达、桑基、树图（treemap）、旭日、箱线、K 线、仪表盘、3D 柱、3D 散点、3D 曲面。另支持 `title`、`legend`（可点开关）、`tooltip`（转为 tips）、`grid`、`xAxis/yAxis`（category / value / time / log）、`dataZoom`（只做初始范围，不做拖条）、`visualMap`（连续/分段的颜色映射）、`dataset` + `encode`、`series.label`、`markLine`/`markPoint` 的平均值与最值。
 - 不支持的配置项忽略，不报错；遇到完全不认识的系列类型，在该系列位置画一行「不支持的图表类型：<类型>」。
 - 3D：核心按 `camera` 做正交/透视投影，面片按深度排序后输出 2D path；界面拖动时以每秒不超过 30 次的频率带新 `camera` 重新请求（核心缓存数据，只重算投影）。
-- 导出：`render.chart_svg {chart, width, height, theme}` → `{svg}`、`render.chart_png {…, scale, dest}` → 写 PNG 文件（核心用纯 Go 栅格化，供「导出 PNG」与报告导出 HTML 使用）。
+- 导出：`render.chart_svg {chart, width, height, theme}` → `{svg}`（报告导出 HTML 内嵌用）。导出 PNG 由界面把同一份绘制指令画到位图后保存（核心不带字体、不做栅格化）。
 
 ### 8.6 Mermaid 与 ER 图
 
@@ -307,7 +307,8 @@ Act：`{"kind": "toggle_series", "index": 2}`、`{"kind": "toggle_node", "id": "
 | `render.erd_edges` | `{nodes, fks, theme}` | `{scene}`：只重算连线（界面拖动表格时用，拖动中每帧可调） |
 
 - Mermaid 支持：`flowchart`/`graph`（TB/TD/BT/LR/RL，节点形状：矩形、圆角、体育场、圆、菱形、六边形、平行四边形、子图 subgraph、连线样式与文字）、`sequenceDiagram`（参与者、消息、激活、注释、loop/alt/opt/par 块）、`erDiagram`、`classDiagram`、`stateDiagram-v2`、`pie`、`gantt`（按天）。分层布局（Sugiyama：去环、分层、交叉最小化、坐标分配），连线正交或折线。智能体的 `create_diagram`/`er_diagram`、报告里的 ```` ```mermaid ```` 都走这里。
-- ER 图标签页（spec §10）是原生交互：拖动表格、缩放、平移、导出 SVG/PNG（`render.erd_svg`、`render.erd_png`）、布局保存在客户端设置里（按服务器 + 连接 + 库）。
+- ER 图标签页（spec §10）是原生交互：拖动表格、缩放、平移、导出 SVG（`render.erd_svg`）/ PNG（界面画到位图），布局保存在客户端设置里（按服务器 + 连接 + 库）。
+- `render.scene_svg {scene}` → `{svg}`：任意绘制指令转 SVG（导出、金样测试用）。
 
 ### 8.7 Markdown
 
@@ -359,6 +360,14 @@ Act：`{"kind": "toggle_series", "index": 2}`、`{"kind": "toggle_node", "id": "
 | `grid.cell_text` | `{value, kind}` | `{text, display}`：把编码后的单元格（spec §8.5 与 docs/drivers.md 的扩展类型）转成编辑文本与显示文本 |
 | `grid.parse_value` | `{text, kind, nullable}` | `{value}` 或 `e`：编辑完成时把文本转成提交用的值（十六进制 → 二进制、空串与 NULL 区分、JSON 校验） |
 | `grid.changeset` | `{db, table, key, columns, edits}` | 组装 spec §9.2 的变更集（三端的编辑状态只记录 `edits`，提交格式由核心统一生成） |
+
+### 8.10 报告导出
+
+| 方法 | 参数 | 返回 |
+|---|---|---|
+| `render.report_html` | `{report, theme}` | `{html}`：单文件 HTML（图表与图为内嵌 SVG、结果表为 HTML 表格），与网页版导出一致；界面用 `file.write_text` 保存 |
+
+PDF 由界面调用系统打印（打印到 PDF）输出原生渲染的报告视图。
 
 ## 9. 三端界面
 
