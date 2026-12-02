@@ -309,15 +309,16 @@
 tar 包，按顺序：
 
 ```
-<库>/<集合>.meta.json     集合元数据：{"format": "lemimongo/1", "db", "name", "type", "options", "indexes", "uuid"?}，canonical Extended JSON
-<库>/<集合>.ndjson        每行一篇文档，Extended JSON v2 canonical，按 _id 升序
-…（每个集合先 meta 再数据，视图只有 meta）
-lemimongo.json            包清单：格式、工具、服务器版本、时间、每个库每个集合的文档数与内容哈希
+<库>/<集合>/meta.json       集合元数据：{"format": "lemimongo/1", "db", "name", "type", "options", "indexes"}，canonical Extended JSON
+<库>/<集合>/000001.ndjson   每行一篇文档，Extended JSON v2 canonical，按 _id 升序；每段不超过 16 MB，依次编号
+…（每个集合先 meta 再各段数据，视图只有 meta）
+lemimongo.json              包清单（最后一项）：格式、工具、服务器版本、时间、每个库每个集合的类型、文档数、索引数与内容哈希
 ```
 
 - 路径里的库名、集合名用 URL 路径转义（`url.PathEscape`），读包时只把路径当作标识，真正的名字取 meta 里的 `db`、`name`。
 - 往返要求逐值一致：canonical Extended JSON 精确表达全部 BSON 类型（int32 / int64 / double 区分、`-0`、`NaN`、`±Infinity`、decimal128 的指数、日期毫秒、binary 子类型、正则选项），导入后每篇文档的 BSON 字节与原文档相同（测试逐篇比对）。已知例外：带非标准载荷的 NaN 会规范成标准 NaN。
 - 内容哈希（`hash_algorithm = sha256-bson-sum`）：每篇文档原始 BSON 字节的 SHA-256 视为 256 位无符号整数，全部相加取模 2^256，十六进制。与文档顺序无关，所以同样能用于 mongodump 归档（归档里是自然顺序）。文档数一并比对。
+- 时序集合按普通查询导出测量值（不是内部的桶），导入时按原选项建时序集合再插入；服务器返回测量值时会调整字段顺序，所以时序集合只记文档数、不算内容哈希，校验时只比对文档数。
 - 导出按 `_id` 升序读（`hint: {_id: 1}`），视图只导定义，GridFS 的 files / chunks 按普通集合导出，`system.*` 集合不导出（`system.views`、`system.users` 等由定义重建或不属于库数据）。导出不是单一时间点的快照：导出期间被修改的文档可能处于修改前或修改后（与 mongodump 不带 `--oplog` 相同）。
 - 导入：先建集合（带选项与校验规则；时序、固定、聚簇集合按原选项），再按批插入（每批最多 1000 篇或 16 MB），最后建索引；目标集合已存在时先删除（还原前的预检要求输入库名确认）。视图在该库全部集合之后创建。
 - datadump 另提供 mongoexport JSON 的导入函数（NDJSON 或 `--jsonArray`，relaxed 与 canonical 都认，字段顺序保留），供以后的整库导入界面使用。
@@ -327,10 +328,10 @@ lemimongo.json            包清单：格式、工具、服务器版本、时间
 - 工具族 `mongo`：MongoDB Database Tools（`mongodump`、`mongorestore`），一个版本通用于全部服务器版本（取清单里最新的）。当前 100.20.1，五个平台：linux-amd64（官方 rhel70 构建，glibc 2.17 起）、linux-arm64（官方 amazon2 构建，glibc 2.26 起）、darwin-amd64、darwin-arm64、windows-amd64。
 - 官方的 Linux 程序**不是**完全静态的：除 glibc 外还动态链接 Kerberos 库（`libgssapi_krb5.so.2`、`libkrb5.so.3`）。服务器上要有它们（Debian / Ubuntu：`apt install libgssapi-krb5-2`；RHEL / Rocky / Alma：`dnf install krb5-libs`）；缺少时 mongodump 启动失败，错误信息里给出这条提示，界面上照样可以改用 `lemi` 方式。Lemi 的 Docker 运行镜像需要在 `apt-get install` 里加上 `libgssapi-krb5-2`（属于 docker/Dockerfile，留给镜像负责人）。
 - 发布：`.github/workflows/mongo-tools.yml` 手动触发 → 从官方 `https://downloads.mongodb.org/tools/db/release.json` 取下载地址与官方 SHA-256 → 下载并校验 → `scripts/extract-mongo-tools.sh` 只取 `bin/mongodump`、`bin/mongorestore` 与 `LICENSE.md`、`THIRD-PARTY-NOTICES`，可复现地打包成 `mongo-tools-<版本>-<平台>.tar.gz`（固定时间戳与属主、`gzip -n`，同样的输入在 ubuntu-24.04 上总是得到同样的字节）→ 与仓库清单里已有的 SHA-256 比对（不一致就失败，不发布）→ 发布到 `tools-mongo-<版本>` Release，并汇总出 `families.mongo` 清单片段。仓库里的清单条目是在同样的环境（`ubuntu:24.04` 容器）里用同一个脚本生成的。
-- 备份：`mongodump --config=<临时文件> --archive --gzip [--nsInclude=<库>.*]… --readPreference=<连接设置>`。配置文件（0600，用完删除）只写 `uri`（含口令）；CA、客户端证书私钥写成同目录的临时文件。连接经 `env.Forward` 开 127.0.0.1 随机端口转发到当前主节点（读偏好是 secondary 类时转发到一个从节点），连接串带 `directConnection=true`。经转发时 TLS 只校验 CA、不校验主机名（`--tlsAllowInvalidHostnames`），可用性里给出这条提示。
+- 备份：`mongodump --config=<临时文件> --archive --gzip --readPreference=primaryPreferred [--db=<库>]`。mongodump 一次只能导出一个库（`--db`）或全部库（`--nsInclude` 只有 mongorestore 有）：计划只选了一个库时带 `--db`；选了多个库或不选时导出全部库（不含 `local`），备份记录里写一条警告，还原时用 `--nsInclude` 只还原选中的库。时序集合在归档里是内部的桶格式，清单里不列（不比对文档数与哈希），备份时写一条警告；mongorestore 能原样还原它们，Lemi 自研的归档还原跳过它们并给出警告。配置文件（0600，用完删除）只写 `uri`（含口令）；CA、客户端证书私钥写成同目录的临时文件。连接经 `env.Forward` 开 127.0.0.1 随机端口转发到当前主节点（读偏好是 secondary 类时转发到一个从节点），连接串带 `directConnection=true`。经转发时 TLS 只校验 CA、不校验主机名（`--tlsAllowInvalidHostnames`），可用性里给出这条提示。
 - 写出归档的同时在后台解析归档流（gzip → mongodump 归档格式），得到每个集合的文档数与内容哈希写进清单；解析失败只记警告、不影响备份本身。
-- 还原：优先 `mongorestore --config=<临时文件> --archive --gzip --drop --stopOnError [--nsInclude] [--nsFrom/--nsTo 库名映射]`；本平台没有工具时用 Lemi 自研的归档还原（按归档里的元数据建集合与索引、插入文档）。
-- 校验：还原到校验连接上的 `lemi_verify_<随机>_<序号>` 临时库，逐集合比对文档数与内容哈希，结束时一定删除临时库（即使已取消）。
+- 还原：优先 `mongorestore --config=<临时文件> --archive --gzip --drop --stopOnError --bypassDocumentValidation --nsInclude=<库>.* [--nsFrom/--nsTo 库名映射]`（跳过文档校验：备份里的文档在源库里本来就存在，校验规则可能是后来加的）；本平台没有工具时用 Lemi 自研的归档还原（按归档里的元数据建集合与索引、插入文档）；还原对话框也可以直接选 Lemi 自研的归档还原。
+- 校验（两种方式相同）：还原到校验连接上的 `lemi_verify_<随机>_<序号>` 临时库（校验连接不能设为只读），逐集合比对文档数与内容哈希（清单里没有哈希的只比文档数），还原后缺少的集合与多出来的集合都算不一致（mongodump 方式下多出来的时序集合除外，见上），结束时一定删除临时库（即使已取消或失败），删除失败写进校验结果。
 
 ### 11.4 备份范围、映射与预检
 
@@ -347,5 +348,5 @@ lemimongo.json            包清单：格式、工具、服务器版本、时间
 ## 13. 测试
 
 - `mshell`：切分（与前端共用用例文件）、解析、字面量与构造器、分类、恶意输入（`$where`、函数、模板替换、原型链与全局对象、深层嵌套、超长输入）全部不执行任何 JavaScript。
-- 集成测试连真实服务器（Docker：`docker.1panel.live/library/mongo:6`、`:7`、`:8`，单机与单节点副本集，容器名 `lemi-mongo-*`），环境变量 `LEMI_TEST_MONGO_URIS` 指定（逗号分隔，`standalone=…`、`rs=…`）；没有设置时跳过。覆盖全部 BSON 类型往返、控制台、只读拒绝、编辑的乐观并发与事务、设计器、对象动作、监控、账号、经 HTTP 的端到端、`.lemimongo` 导出导入往返（随机文档 + 大集合）、mongodump / mongorestore 交叉与归档解析、备份还原与校验。
+- 集成测试连真实服务器（Docker：`docker.1panel.live/library/mongo:6`、`:7`、`:8`，单机与单节点副本集，容器名 `lemi-mongo-*`），环境变量指定，没有设置时跳过：`LEMI_TEST_MONGO`（单机，带认证的连接串，测试用户要有 root 权限）、`LEMI_TEST_MONGO_RS`（单节点副本集的连接串，事务、副本集监控与 BSON 往返的副本集一遍）、`LEMI_TEST_MONGO_TOOLS`（官方 Database Tools 解压后的目录，里面有 `bin/mongodump`；设置了才跑 mongodump 备份还原与归档交叉测试）。覆盖全部 BSON 类型往返、控制台、只读拒绝、编辑的乐观并发与事务、设计器、对象动作、监控、账号、经 HTTP 的端到端、`.lemimongo` 导出导入往返（随机文档 + 大集合）、mongodump / mongorestore 交叉与归档解析、备份还原与校验。
 - CI：`.github/workflows/build.yml` 的 `mongo` 任务用 6 / 7 / 8 服务容器各跑一遍（副本集另起容器并 `rs.initiate`）。

@@ -7,7 +7,7 @@
 # 这里重新打包后逐个核对，不一致就失败、不发布（以免已经发布的 Lemi 清单与 Release 里的文件对不上）。
 # 已发布的包视为不可变：Release 里已有同名文件时默认沿用旧文件；确实要换文件时勾选 replace_assets。
 #
-# 平台与官方构建的对应（官方的 Linux 程序是静态链接的 Go 程序，选 glibc 最老的构建以兼容旧系统）：
+# 平台与官方构建的对应（选 glibc 要求最低的官方构建以兼容旧系统；官方 Linux 程序动态链接 glibc 与 Kerberos 库，见 §11.3）：
 #   linux-amd64 → rhel70-x86_64   linux-arm64 → amazon2-aarch64   darwin-arm64 → macos-arm64
 #   darwin-amd64 → macos-x86_64   windows-amd64 → windows-x86_64
 

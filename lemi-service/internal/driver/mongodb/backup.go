@@ -190,13 +190,15 @@ func verifyInto(ctx context.Context, env *backup.VerifyEnv, res *backup.VerifyRe
 			continue
 		}
 		got := map[string]bool{}
-		names, err := c.db(tmp).ListCollectionNames(ctx, bson.D{{Key: "type", Value: "collection"}})
+		timeseries := map[string]bool{}
+		list, err := c.listColls(ctx, tmp, bson.D{{Key: "type", Value: bson.D{{Key: "$in", Value: bson.A{"collection", "timeseries"}}}}})
 		if err != nil {
-			return c.clean(err)
+			return err
 		}
-		for _, n := range names {
-			if !strings.HasPrefix(n, "system.") {
-				got[n] = true
+		for _, e := range list {
+			if !strings.HasPrefix(e.name, "system.") {
+				got[e.name] = true
+				timeseries[e.name] = e.typ == "timeseries"
 			}
 		}
 		for _, t := range dbm.Tables {
@@ -227,6 +229,9 @@ func verifyInto(ctx context.Context, env *backup.VerifyEnv, res *backup.VerifyRe
 			}
 		}
 		for n := range got {
+			if timeseries[n] {
+				continue // mongodump 备份的清单里不含时序集合（归档里是内部的桶格式）
+			}
 			res.Mismatches = append(res.Mismatches, backup.Mismatch{Database: dbm.Name, Table: n, Error: "还原后多出了清单里没有的集合"})
 		}
 	}
@@ -605,7 +610,12 @@ func (mongodumpMethod) Backup(ctx context.Context, env *backup.Env, w io.Writer,
 		if err := mshell.ValidDBName(db); err != nil {
 			return err
 		}
-		args = append(args, "--nsInclude="+db+".*")
+	}
+	// mongodump 一次只能导出一个库（--db）或全部库：选了多个库时导出全部，还原时只还原选中的库
+	if len(env.Databases) == 1 {
+		args = append(args, "--db="+env.Databases[0])
+	} else {
+		env.Warn("mongodump 一次只能导出一个库或全部库：这份备份包含服务器上的全部库（不含 local），还原时只还原选中的库")
 	}
 	env.Progress.Phase("running")
 	cmd := exec.CommandContext(ctx, dumpBin, args...)

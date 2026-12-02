@@ -401,10 +401,13 @@ func (c *Conn) planChange(coll *mongo.Collection, name string, i int, ch driver.
 			if f.skip {
 				continue
 			}
-			if f.unset {
+			switch {
+			case f.unset:
 				filterText = append(filterText, bson.E{Key: f.name, Value: bson.D{{Key: "$exists", Value: false}}})
-			} else {
-				filterText = append(filterText, bson.E{Key: f.name, Value: f.val})
+			case f.val == nil:
+				filterText = append(filterText, bson.E{Key: f.name, Value: bson.D{{Key: "$type", Value: "null"}}})
+			default:
+				filterText = append(filterText, bson.E{Key: f.name, Value: bson.D{{Key: "$eq", Value: f.val}}})
 			}
 		}
 		if why := mshell.ForbiddenIn(upd); why != "" {
@@ -444,10 +447,16 @@ func (c *Conn) planChange(coll *mongo.Collection, name string, i int, ch driver.
 					filter = append(filter, bson.E{Key: f.name, Value: bson.D{{Key: "$type", Value: "null"}}})
 				default:
 					v := reorderLike(f.val, stored)
-					if special {
+					_, isUndef := v.(bson.Undefined)
+					switch {
+					case isUndef && !special:
+						// 服务器不能拿 undefined 做比较：按类型匹配
+						filter = append(filter, bson.E{Key: f.name, Value: bson.D{{Key: "$type", Value: "undefined"}}})
+					case special || hasUndefined(v):
 						exprs = append(exprs, bson.D{{Key: "$eq", Value: bson.A{getField(f.name), bson.D{{Key: "$literal", Value: v}}}}})
-					} else {
-						filter = append(filter, bson.E{Key: f.name, Value: v})
+					default:
+						// 显式 $eq：值是正则时按「同一个正则」比较，而不是拿它去匹配字符串
+						filter = append(filter, bson.E{Key: f.name, Value: bson.D{{Key: "$eq", Value: v}}})
 					}
 				}
 			}
@@ -623,6 +632,27 @@ func without2(list []string, x string) []string {
 		}
 	}
 	return out
+}
+
+// hasUndefined 值里（含嵌套）有没有 undefined（服务器的查询不能拿它比较）。
+func hasUndefined(v any) bool {
+	switch x := v.(type) {
+	case bson.Undefined:
+		return true
+	case bson.D:
+		for _, e := range x {
+			if hasUndefined(e.Value) {
+				return true
+			}
+		}
+	case bson.A:
+		for _, e := range x {
+			if hasUndefined(e) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func getField(name string) bson.D {

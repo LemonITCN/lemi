@@ -92,7 +92,11 @@ func (ix designIndex) spec() (bson.D, error) {
 		d = append(d, bson.E{Key: "sparse", Value: true})
 	}
 	if ix.TTL != nil {
-		d = append(d, bson.E{Key: "expireAfterSeconds", Value: *ix.TTL})
+		var ttl any = *ix.TTL
+		if *ix.TTL >= 0 && *ix.TTL <= 2147483647 {
+			ttl = int32(*ix.TTL)
+		}
+		d = append(d, bson.E{Key: "expireAfterSeconds", Value: ttl})
 	}
 	if p, err := jsonDoc(ix.Partial, "部分索引条件"); err != nil {
 		return nil, err
@@ -116,28 +120,90 @@ func (ix designIndex) spec() (bson.D, error) {
 	return d, nil
 }
 
-// canonIndex 比较用的索引定义（去掉 v、ns 与默认值，键排序以外的字段按名称排序）。
-func canonIndex(d bson.D) string {
-	var keys any
-	rest := bson.D{}
-	for _, e := range d {
-		switch e.Key {
-		case "v", "ns", "name":
+// 服务器自己加的索引字段：期望的定义里没写时不算变化。
+var serverIndexFields = map[string]bool{"v": true, "ns": true, "background": true, "textIndexVersion": true, "2dsphereIndexVersion": true,
+	"collation": true, "weights": true, "default_language": true, "language_override": true}
+
+// 布尔型的索引选项：false 与不写相同。
+var boolIndexFields = map[string]bool{"unique": true, "sparse": true, "hidden": true}
+
+// sameIndex 现有索引与期望的定义是否相同：键（有序）相同；期望里写了的选项与现有的一致（子文档只比较写了的字段，
+// 服务器会补全 collation 等）；现有的选项期望里没写的，只允许是服务器自己加的或为 false 的布尔选项。
+func sameIndex(existing, desired bson.D) bool {
+	ek, _ := get(existing, "key")
+	dk, _ := get(desired, "key")
+	if canonValue(ek) != canonValue(dk) {
+		return false
+	}
+	for _, e := range desired {
+		if e.Key == "key" || e.Key == "name" {
 			continue
-		case "key":
-			keys = e.Value
-		case "unique", "sparse", "hidden", "background":
-			if !truthy(e.Value) || e.Key == "background" {
-				continue
+		}
+		old, has := get(existing, e.Key)
+		if boolIndexFields[e.Key] {
+			if truthy(old) != truthy(e.Value) {
+				return false
 			}
-			rest = append(rest, bson.E{Key: e.Key, Value: true})
-		default:
-			rest = append(rest, e)
+			continue
+		}
+		if !has || !subsetEqual(e.Value, old) {
+			return false
 		}
 	}
-	sort.Slice(rest, func(i, j int) bool { return rest[i].Key < rest[j].Key })
-	b, _ := bson.MarshalExtJSON(bson.D{{Key: "key", Value: normNums(keys)}, {Key: "rest", Value: normNums(rest)}}, false, false)
-	return string(b)
+	for _, e := range existing {
+		if e.Key == "key" || e.Key == "name" || serverIndexFields[e.Key] {
+			continue
+		}
+		if _, has := get(desired, e.Key); has {
+			continue
+		}
+		if boolIndexFields[e.Key] && !truthy(e.Value) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// subsetEqual 期望的值是否与现有的一致：子文档只比较期望里写了的字段，数组逐个比较，数字不分类型。
+func subsetEqual(want, have any) bool {
+	switch w := want.(type) {
+	case bson.D:
+		h, ok := asD(have)
+		if !ok {
+			return false
+		}
+		for _, e := range w {
+			v, has := get(h, e.Key)
+			if !has || !subsetEqual(e.Value, v) {
+				return false
+			}
+		}
+		return true
+	case bson.A:
+		h, ok := have.(bson.A)
+		if !ok || len(h) != len(w) {
+			return false
+		}
+		for i := range w {
+			if !subsetEqual(w[i], h[i]) {
+				return false
+			}
+		}
+		return true
+	}
+	return canonValue(want) == canonValue(have)
+}
+
+func asD(v any) (bson.D, bool) {
+	switch x := v.(type) {
+	case bson.D:
+		return x, true
+	case bson.Raw:
+		var d bson.D
+		return d, bson.Unmarshal(x, &d) == nil
+	}
+	return nil, false
 }
 
 // normNums 把数字统一成 double，避免 1 与 1.0、int32 与 int64 被当成不同的索引定义。
@@ -314,8 +380,7 @@ func (c *Conn) PlanDesign(ctx context.Context, req driver.DesignRequest) (*drive
 		}
 		for _, e := range opts {
 			old, has := get(cur, e.Key)
-			same := has && canonValue(old) == canonValue(e.Value)
-			if same {
+			if has && subsetEqual(e.Value, old) {
 				continue
 			}
 			if createOnly[e.Key] {
@@ -388,14 +453,14 @@ func (c *Conn) PlanDesign(ctx context.Context, req driver.DesignRequest) (*drive
 				creates = append(creates, sp)
 				continue
 			}
-			if canonIndex(old) == canonIndex(sp) {
+			if sameIndex(old, sp) {
 				continue
 			}
 			// 只改了 hidden 或 TTL：collMod
 			oldNoHide, newNoHide := without(old, "hidden", "expireAfterSeconds"), without(sp, "hidden", "expireAfterSeconds")
 			oldTTL, oldHasTTL := get(old, "expireAfterSeconds")
 			newTTL, newHasTTL := get(sp, "expireAfterSeconds")
-			if canonIndex(oldNoHide) == canonIndex(newNoHide) && oldHasTTL == newHasTTL {
+			if sameIndex(oldNoHide, newNoHide) && oldHasTTL == newHasTTL {
 				ixMod := bson.D{{Key: "name", Value: n}}
 				oh, _ := get(old, "hidden")
 				nh, _ := get(sp, "hidden")
