@@ -3,7 +3,8 @@ import AppKit
 /// 图标：核心 core.icons 下发的路径命令（与网页版同一套 24×24 描边图标，docs/desktop.md §8.2），
 /// 用 CGPath 画成任意尺寸的 NSImage。不用 SF Symbols、不用 emoji。
 public enum Icons {
-    nonisolated struct Part { let path: CGPath; let stroke: Bool; let fill: Bool }
+    /// 一个部件：描边 / 填充，可带透明度、虚线（24 视窗下的长度）与自己的颜色（优先于图标颜色与当前文字色）
+    nonisolated struct Part { let path: CGPath; let stroke: Bool; let fill: Bool; let opacity: CGFloat; let dash: [CGFloat]; let color: NSColor? }
     nonisolated struct Def { let w: CGFloat; let h: CGFloat; let parts: [Part]; let color: NSColor? }
 
     // 只在启动时（主线程）写一次，绘制时可能在任意线程读
@@ -16,7 +17,10 @@ public enum Icons {
         for (name, v) in root.object?.pairs ?? [] {
             var parts: [Part] = []
             for p in v["parts"].arrayValue {
-                parts.append(Part(path: path(from: p["d"]), stroke: p["stroke"].bool ?? true, fill: p["fill"].boolValue))
+                let op = CGFloat(p["opacity"].double ?? 1)
+                parts.append(Part(path: path(from: p["d"]), stroke: p["stroke"].bool ?? true, fill: p["fill"].boolValue,
+                                  opacity: op > 0 && op < 1 ? op : 1, dash: p["dash"].arrayValue.compactMap { $0.double.map { CGFloat($0) } },
+                                  color: p["color"].string.flatMap { NSColor(hex: $0) }))
             }
             let c = v["color"].string.flatMap { NSColor(hex: $0) }
             out[name] = Def(w: CGFloat(v["w"].double ?? 24), h: CGFloat(v["h"].double ?? 24), parts: parts, color: c)
@@ -52,22 +56,26 @@ public enum Icons {
         return p
     }
 
-    /// 在给定矩形里画图标（y 向下的坐标系，例如 isFlipped 的视图）。
+    /// 在给定矩形里画图标（y 向下的坐标系，例如 isFlipped 的视图）。不认识的名字画 page-empty（同网页版 Icon.vue）。
     nonisolated public static func draw(_ name: String, in rect: CGRect, color: NSColor, ctx: CGContext, lineWidth: CGFloat = 1.6) {
-        guard let d = defs[name] else { return }
+        guard let d = defs[name] ?? defs["page-empty"] else { return }
         ctx.saveGState()
         let s = min(rect.width / d.w, rect.height / d.h)
         ctx.translateBy(x: rect.minX + (rect.width - d.w * s) / 2, y: rect.minY + (rect.height - d.h * s) / 2)
         ctx.scaleBy(x: s, y: s)
-        let c = (d.color ?? color).cgColor
-        ctx.setStrokeColor(c)
-        ctx.setFillColor(c)
         ctx.setLineWidth(lineWidth * 24 / max(d.w, 1))
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
         for p in d.parts {
+            ctx.saveGState()
+            let c = (p.color ?? d.color ?? color).cgColor
+            ctx.setStrokeColor(c)
+            ctx.setFillColor(c)
+            if p.opacity < 1 { ctx.setAlpha(p.opacity) }
+            if !p.dash.isEmpty { ctx.setLineDash(phase: 0, lengths: p.dash) }
             if p.fill { ctx.addPath(p.path); ctx.fillPath() }
             if p.stroke { ctx.addPath(p.path); ctx.strokePath() }
+            ctx.restoreGState()
         }
         ctx.restoreGState()
     }
@@ -77,7 +85,8 @@ public enum Icons {
         let key = "\(name)|\(size)|\(color.map { $0.description } ?? "t")"
         if let im = cache[key] { return im }
         let def = defs[name]
-        let template = color == nil && def?.color == nil
+        // 有自己颜色的图标（数据库类型、部件带色）不能当模板图，否则会被控件统一着色
+        let template = color == nil && def?.color == nil && !(def?.parts.contains { $0.color != nil } ?? false)
         let im = NSImage(size: NSSize(width: size, height: size), flipped: true) { rect in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
             Icons.draw(name, in: rect, color: color ?? .black, ctx: ctx)

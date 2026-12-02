@@ -126,17 +126,20 @@ public final class GridModel {
 
     /// 交给 grid.changeset 的改动描述：
     /// {updates: [{row: <原始整行>, set: {"<列序号>": 新值}}], inserts: [<整行，$default 表示用默认值>], deletes: [<原始整行>]}
+    /// grid.changeset 的 edits（docs/desktop.md §8.9；三端只记录改动，变更集由核心统一生成），顺序同网页版：
+    ///   {"op": "update", "orig": [原始行], "set": [[列下标, 新值], ...]}
+    ///   {"op": "insert", "values": [每列的值；{"$default": true} 表示不写该列]}
+    ///   {"op": "delete", "orig": [原始行]}
     public func editsPayload() -> JSON {
-        var updates: [JSON] = []
+        var out: [JSON] = []
         for r in edits.keys.sorted() where !deleted.contains(r) {
             guard let m = edits[r], !m.isEmpty else { continue }
-            var set = JSONObject()
-            for c in m.keys.sorted() { set[String(c)] = m[c] }
-            updates.append(["row": .array(rows[r]), "set": .object(set)])
+            let set: [JSON] = m.keys.sorted().map { c in [JSON(c), m[c] ?? .null] }
+            out.append(["op": "update", "orig": .array(rows[r]), "set": .array(set)])
         }
-        let inserts: [JSON] = added.map { .array($0) }
-        let deletes: [JSON] = deleted.sorted().map { .array(rows[$0]) }
-        return ["updates": .array(updates), "inserts": .array(inserts), "deletes": .array(deletes)]
+        for a in added { out.append(["op": "insert", "values": .array(a)]) }
+        for r in deleted.sorted() { out.append(["op": "delete", "orig": .array(rows[r])]) }
+        return .array(out)
     }
 }
 
