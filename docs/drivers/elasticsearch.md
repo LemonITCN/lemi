@@ -17,7 +17,7 @@
 
 | 服务器 | 支持程度 |
 |---|---|
-| Elasticsearch 8.x、9.x | 全部功能 |
+| Elasticsearch 8.x、9.x | 全部功能（本机实测 8.17、9.5；CI 跑 8.19、9.5） |
 | Elasticsearch 7.17 | 全部功能（7.12–7.16 同样可用，未单独测试） |
 | Elasticsearch 7.10–7.11 | 可用；没有 `_shard_doc`，深分页与导出改用 scroll |
 | Elasticsearch 7.9 及以下 | 拒绝连接（没有 PIT、`_resolve/index`、数据流） |
@@ -201,10 +201,10 @@ POST _sql
 ## 7. 结构与补全
 
 - `Collection(db="_", name)`：先 `_resolve/index/<name>` 判断是索引、别名还是数据流（模板按前缀判断）。
-  - 索引：`kind=index`；`mapping` 为 `mappings`，`settings` 为该索引的设置（嵌套形式，含 `index.*`），`aliases` 为别名名单，`fields` 为映射展开的字段（`address.city`、多字段 `title.keyword`，`types` 为 `{映射类型: 1}`），`stats` 为文档数、总大小、主分片大小；`key=["_id"]`；`extra` 为 `{health, status, uuid, primaries, replicas, creation_date, dynamic_settings: [可改的设置名]}`。
-  - 别名：`kind=alias`，映射与字段为各索引的并集，`extra.indices` 为 `[{index, is_write_index, filter, routing}]`。
+  - 索引：`kind=index`；`mapping` 为 `mappings`，`settings` 为该索引的设置（嵌套形式，含 `index.*`），`aliases` 为别名名单，`fields` 为映射展开的字段（`address.city`、多字段 `title.keyword`，`types` 为 `{映射类型: 1}`），`stats` 为文档数、总大小（`size`）、主分片大小（`storage_size`）；`key=["_id"]`；`extra` 为 `{health, status（open / close）, uuid, primaries, replicas, creation_date（毫秒）, docs_deleted, hidden?, dynamic_settings: [可改的设置名，精确名或「前缀*」], alias_defs: {别名: 定义（filter、routing、is_write_index…）}}`。
+  - 别名：`kind=alias`，映射与字段为各索引的并集，`extra.indices` 为 `[{index, is_write_index, filter?, index_routing?, search_routing?}]`。
   - 数据流：`kind=datastream`，映射取最新的后备索引，`extra` 为 `{template, timestamp_field, generation, backing_indices, status}`。
-  - 模板：`kind=template`，`extra.template` 为模板定义原文（组合式为 `PUT _index_template` 的请求体），`extra.template_kind` 为 `index_template` / `component_template` / `legacy_template`。
+  - 模板：`kind=template`，`extra.template` 为模板定义（组合式为 `PUT _index_template` 的请求体；ES 9 读出来附带的 `created_date`、`created_date_millis`、`modified_date`、`modified_date_millis` 是系统维护的属性，写回会被拒绝，读写时一律去掉），`extra.template_kind` 为 `index_template` / `component_template` / `legacy_template`，`extra.name` 为不带前缀的模板名。路径参数里带 `%2F` 时主干拿到的是未解码的 `_index_template%2F<名>`，驱动对带模板前缀的名字解码一次。
 - `Completion`：非隐藏的索引、别名、数据流 → 字段路径（取 `GET _mapping`，最多 1000 个对象、每个最多 2000 个字段）。网页版另外内置接口路径与查询 DSL 关键字。
 
 ## 8. 设计器与对象管理动作
@@ -287,24 +287,25 @@ POST _sql
 
 ## 10. 账号（AccountAdmin，开启安全功能时）
 
-- 是否开启：ES 请求 `GET _security/_authenticate`，OpenSearch 请求 `GET _plugins/_security/authinfo`。没有开启（ES 报 security 未开启，OpenSearch 没有安全插件）时账号接口如实返回「这个集群没有开启安全功能，没有用户、角色与 API Key」。
+- 是否开启：ES 请求 `GET _security/_authenticate`，OpenSearch 请求 `GET _plugins/_security/authinfo`。没有开启时（ES 8 对这个接口回 405，ES 7 回 `Security must be explicitly enabled`，OpenSearch 没有安全插件时回 404 / `no handler found`）账号接口如实返回「这个集群没有开启安全功能，没有用户、角色与 API Key」（400，界面显示这句话）。
 - 列表：一张表混排用户、角色、API Key，列 `type`（user / role / api_key）、`id`（用户名 / 角色名 / Key ID）、`name`、`roles`、`status`、`detail`，键为 `type` + `id`。内置用户与角色（`metadata._reserved`）标 `内置`，不能删。
 - 操作（全部先预览，口令打码，执行时逐步记审计 `dbuser.<op>`）：
 
 | op | 范围 | 参数 | ES | OpenSearch |
 |---|---|---|---|---|
-| `create_user` | 列表 | username、password、roles（逗号分隔）、full_name、email | `PUT _security/user/<名>` | `PUT _plugins/_security/api/internalusers/<名>` + 角色映射 |
+| `create_user` | 列表 | username、password、roles（逗号分隔）、full_name、email | `PUT _security/user/<名>` | `PUT _plugins/_security/api/internalusers/<名>`（角色写在 `opendistro_security_roles`，不改角色映射） |
 | `readonly` | 列表 | role（默认 `lemi_readonly`）、indices（默认 `*`）、monitor（是否附加集群 monitor）、可选 username + password 同时建用户、可选 api_key_name 同时建只读 Key | `PUT _security/role/<名>` {indices: read、view_index_metadata} | `PUT _plugins/_security/api/roles/<名>`（read + 映射与别名的读取动作） |
 | `create_role` | 列表 | name、body（角色定义 JSON） | `PUT _security/role/<名>` | `PUT _plugins/_security/api/roles/<名>` |
 | `create_api_key` | 列表 | name、body（`role_descriptors` 等，可选）、expiration | `POST _security/api_key`，密钥在 `result` 里只显示一次 | 不支持 |
-| `password` | 行（用户） | password | `POST _security/user/<名>/_password` | `PUT internalusers/<名>`（保留角色） |
-| `set_roles` | 行（用户） | roles | `PUT _security/user/<名>`（保留其他属性） | 角色映射 |
+| `password` | 行（用户） | password | `POST _security/user/<名>/_password` | `PATCH internalusers/<名>`（JSON Patch 只改口令） |
+| `set_roles` | 行（用户） | roles | `PUT _security/user/<名>`（保留全名、邮箱、元数据，不带口令即保持原口令） | `PATCH internalusers/<名>` 改 `opendistro_security_roles` |
 | `enable` / `disable` | 行（用户） | — | `PUT _security/user/<名>/_enable|_disable` | 不支持 |
 | `edit_role` | 行（角色） | body | `PUT _security/role/<名>` | `PUT roles/<名>` |
 | `drop` | 行（用户、角色） | — | `DELETE _security/user|role/<名>` | `DELETE internalusers|roles/<名>` |
 | `invalidate` | 行（API Key） | — | `DELETE _security/api_key {"ids": [id]}` | — |
 
 - 详情：用户 / 角色 / Key 的定义 JSON（格式化，口令哈希不显示）。
+- 行操作对不适用的类型（例如对角色改口令）报「这个操作只能用在用户上」；操作名带上适用的类型（「改口令（用户）」「作废（API Key）」）。
 
 ## 11. 导出导入与备份
 
@@ -316,34 +317,38 @@ POST _sql
 
 不需要选库（`db` 固定 `_`）。备份范围：全部非隐藏索引（`show_hidden` 时含隐藏索引；系统索引 `.security*` 等永远不备份）、全部数据流（作为整体，不单独备份 `.ds-*` 后备索引）、全部用户自建的模板（跳过 `_meta.managed=true` 与名称以 `.` 开头的内置模板）、别名（随索引）。
 
-包格式（tar，引擎再压缩加密）：
+包格式（tar，引擎再压缩加密；条目按下面的顺序写入，导入时按顺序流式处理，内存只与单段大小有关）：
 
 ```text
-lemies.json                          包头：{format: "lemies/1", tool, source: {product, version, cluster_name}, created_at,
-                                     hash: "lemies-sha256-sum/1", indices: [{name, docs, hash, data_stream}],
-                                     data_streams: [...], templates: {index: [...], component: [...], legacy: [...]}, warnings}
+lemies.json                          包头：{format: "lemies/1", tool: "lemi-esdump/1", source: {product, version, cluster_name, cluster_uuid},
+                                     created_at, hash_algorithm: "lemies-sha256-sum/1", indices: [名称], data_streams: [名称],
+                                     templates: {component: [...], index: [...], legacy: [...]}}
 templates/component/<名>.json         PUT _component_template 的请求体
 templates/index/<名>.json             PUT _index_template 的请求体
 templates/legacy/<名>.json            PUT _template 的请求体
-indices/<名>/index.json              {settings, mappings, aliases}（settings 去掉不可移植项，见下）
-indices/<名>/docs-000001.ndjson      每行 {"_id": "...", "_routing": "..."?, "_source": {...}}；每段不超过 32 MB
-datastreams/<名>/stream.json         {name, template, timestamp_field, mappings, settings}
+indices/<名>/index.json              {settings（扁平，去掉不可移植项）, mappings, aliases, deferred（导入后再设的阻塞与管道）, closed?, no_source?}
+indices/<名>/docs-000001.ndjson      每行 {"_id": "...", "_routing": "..."?, "_source": {...}}；每段不超过 32 MB（tar 条目要先知道大小，所以分段）
+datastreams/<名>/stream.json         {name, template, timestamp_field, mappings, settings}（映射与设置取最新的后备索引，还原校验用）
 datastreams/<名>/docs-000001.ndjson
+summary.json                         {indices: [{name, docs, hash}], data_streams: [...], warnings}（最后写；导入时没有它说明包被截断，报错）
 ```
 
-名称在路径里用 URL 编码；导入时校验（拒绝 `..`、`/` 与空名）。
+名称在路径里用 URL 编码；导入时校验（拒绝 `..`、`/`、反斜杠与空名），不认识的条目、文档出现在定义之前、包头不在开头都报错。备份清单（`Produced.Databases`）为一个库 `_`，每个索引与数据流一张「表」（文档数 + 内容哈希），哈希算法名 `lemies-sha256-sum/1`。
 
 - 读取：每个索引 / 数据流各开一个 PIT，按 `_shard_doc` 用 `search_after` 每批 1000 篇读完再关闭（每个索引自身一致，跨索引不是同一时刻，与 mongodump 相同）；没有 PIT 时用 scroll。读的时候顺便算文档数与内容哈希。
 - 内容哈希：每篇算 `SHA-256(_id ∥ 0 ∥ 路由 ∥ 0 ∥ 规范化的 _source)`（规范化 = 对象键排序、紧凑、字符串重新编码、数字保留原文），整个索引的哈希是全部单篇哈希按 256 位整数求和（模 2^256）。它与读取顺序无关，等价于「按 `_id` 排序后整体哈希」，但不需要把全部 `_id` 放进内存排序（ES 8 默认不允许按 `_id` 排序，大索引在客户端排序也放不下）。
 - 去掉的设置：`index.uuid`、`index.creation_date`、`index.version.*`、`index.provided_name`、`index.history.uuid`、`index.resize.*`、`index.routing.allocation.initial_recovery.*`、`index.routing.allocation.{require,include,exclude}.*`（`_tier_preference` 保留）、`index.store.snapshot.*`、`index.frozen`、`index.search.throttled`、`index.verified_before_close`、`index.shrink.*`、`index.downsample.*`。`index.blocks.*`、`index.default_pipeline`、`index.final_pipeline` 单独记下，导入完数据后再设回去。
-- 写不进去的情况会写进警告：关闭了 `_source` 的索引（只备份结构）、`_source` 有 includes / excludes（只能还原保存下来的部分）。
+- 写不进去的情况会写进警告：关闭了 `_source` 的索引（只备份结构）、`_source` 有 includes / excludes（只能还原保存下来的部分）、关闭的索引（只备份结构，还原后仍是关闭的）。
+- 列出之后、读取之前被删掉的索引或数据流（ILM 滚动删除、有人删除）跳过并记警告，不让整个备份失败。
+- 模板定义去掉 ES 9 的系统属性（§7）；内置模板（`_meta.managed=true`、名称以 `.` 开头）不备份。
 
 ### 11.3 还原（restorer `lemi`）
 
 顺序：组件模板 → 索引模板 → 旧版模板 → 每个索引（建索引，`index.default_pipeline` 与 `index.final_pipeline` 先设为 `_none`、不带写入阻塞；`_bulk` 用 `create` 带原 `_id` 与路由、`pipeline=_none`、`refresh=false` 写入；写完 `_refresh`，再设别名、管道与阻塞设置）→ 每个数据流（`PUT _data_stream/<名>`，要求模板已经还原；文档用 `create` 写入数据流，落到新的后备索引里，原来按后备索引的分布不保留）。
 
-- 批大小可调：每批最多 `batch_docs` 篇（默认 1000）且不超过 `batch_bytes`（默认 10 MB）。批里有失败的文档时逐条统计（成功数、失败数、前 50 条错误），整个还原报失败但不回滚已写入的部分。
-- 预检：备份里的索引、数据流、模板在目标上已经存在时需要确认（输入目标连接名），确认后还原会先删掉这些同名索引 / 数据流、覆盖同名模板。
+- 批大小可调：导入器的 `ImportOptions.BatchDocs`（默认 1000 篇）与 `BatchBytes`（默认 10 MB），每批不超过两者。批里有失败的文档时逐条统计（成功数、失败数、前 50 条错误），整个还原报失败但不回滚已写入的部分；建索引、模板等结构错误立即中断。界面导入（主干每 500 篇一批调 `ApplyData`）不受这个设置影响。
+- 预检：备份里的索引、数据流在目标上已经存在（同名的索引、别名或数据流）时需要确认（输入目标连接名），确认后还原会先删掉这些同名索引 / 数据流；同名模板直接覆盖。
+- 还原结果：`{indices, data_streams, templates, documents, failed, errors?}`。
 
 ### 11.4 还原校验
 
@@ -354,17 +359,34 @@ datastreams/<名>/docs-000001.ndjson
 - 控制台语言 `es`（`src/drivers/elasticsearch`）：方法、路径、查询串、JSON 体（键、字符串、数字、布尔、三引号字符串）、注释高亮；补全（行首方法；请求行里的接口路径与索引 / 别名 / 数据流名；请求体里的查询 DSL 关键字与当前请求索引的字段名）；切分与服务端一致；格式化（每条请求的 JSON 体缩进 2 格，NDJSON 体每行一个；有注释或三引号的体保持原样）；`browseTemplate`；`danger(语句)` 返回需要确认的原因（删除索引 / 数据流 / 模板、清空、关闭索引、集群设置、安全与快照写操作），控制台在任何环境都先弹确认。
 - 搜索结果默认表格视图，可切 JSON / 树（主干的文档结果视图）。
 - 文档编辑器：表格与控制台结果的右键菜单「编辑文档（JSON）」，整篇 `_source` 编辑后按 §6 提交。
-- 结构页：ES 连接的结构标签用驱动自己的页面，分区：概览（健康、状态、文档数、大小、分片）、映射（树形展示，追加字段）、设置（全部设置，动态设置可以直接改）、别名（增删改）；别名与数据流显示指向的索引；模板显示与编辑定义。所有修改都走设计器或 `/actions` 的先预览后执行。
-- 新建索引对话框（索引文件夹的「新建索引」）：名称、分片与副本、映射 JSON（可从已有索引复制）、别名；预览请求后执行。新建模板：模板文件夹的菜单项。
+- 结构页：ES 连接的结构标签用驱动自己的页面，分区：概览（健康、状态、文档数、大小、分片）、映射（树形展示，追加字段 → 设计器 `add_fields`）、设置（全部设置，`dynamic_settings` 里的可以直接改 → 设计器 `settings`）、别名（逐个增删 → `/actions` 的 `es_add_alias` / `es_remove_alias`，不用设计器的别名全集，免得冲掉已有别名的 filter 与路由）；别名与数据流显示指向的索引；模板显示与编辑定义。所有修改都先预览请求再执行。
+- 新建索引对话框（索引文件夹的「新建索引」，驱动接管动作 `new_index`）：名称、分片与副本、映射 JSON、别名 → 设计器新建索引。新建索引模板：模板文件夹的驱动菜单项。
+- 索引节点的驱动菜单：打开 / 关闭（按节点 badge 是否 `closed`）、刷新、强制合并、清缓存、重建到另一个索引、添加别名；数据流与有写索引的别名（badge 非空）：滚动。执行结果带 `result.task` 时提示任务在后台执行。
 - 监控与账号用通用元数据页面。
 
-前端接入用到的主干小改动（都是给所有驱动用的通用钩子）：`src/drivers/registry.ts` 增加驱动界面登记 `registerDriverUI(驱动 ID, {structure?, menu?, rowMenu?})` 与语言的 `danger?`；结构标签、对象树菜单、表格与控制台的行菜单、控制台执行前确认、通用账号页的执行结果按这些钩子调用。
+前端接入用到的主干小改动（都是给所有驱动用的通用钩子，`src/drivers/registry.ts`）：
+
+```ts
+interface LanguageSpec { /* …原有字段… */ danger?: (stmt: string) => string }   // 需要确认的原因，空串为不需要
+interface DriverNodeContext { conn: Conn; node: NavNode; level?: LevelRef; canWrite: boolean; canManage: boolean; refresh: () => void }
+interface DriverRowContext { conn: Conn; db: string; table: string; catalog?: string; row: Record<string, Cell>; keyCols: string[]; editable: boolean; reload: () => void }
+interface DriverUI {
+  structure?: () => Promise<{ default: Component }>            // 替换通用结构标签，props 同结构标签 { tab, active }
+  menu?: (ctx: DriverNodeContext) => MenuItem[]                  // 非关系库节点右键菜单的追加项（插在危险操作之前）
+  actions?: Record<string, (ctx: DriverNodeContext) => void>     // 接管动作词表里的动作
+  rowMenu?: (ctx: DriverRowContext) => MenuItem[]                // 表格与控制台结果行菜单的追加项
+}
+registerDriverUI(driverId: string, ui: DriverUI); driverUI(driverId); driverStructure(driverId)
+```
+
+结构标签、对象树（菜单与动作）、表格页与控制台的行菜单、控制台执行前确认、通用账号页的执行结果（`result` 弹窗只显示一次）按这些钩子调用。
 
 ## 13. 测试
 
-- 单元：Dev Tools 切分（与前端共用 `testdata/devtools_cases.json`）、解析与分类（大量用例，含路径注入：绝对 URL、`//host`、`..`、`%2e%2e`、反斜杠、控制字符）、单元格编码、游标、设置清理、规范化哈希。
-- 集成（Docker，`LEMI_TEST_ES` 指定地址列表）：ES 8.x 开安全与关安全、ES 7.17、OpenSearch 2.x（关安全；开安全时测账号）。覆盖：对象树、控制台各种结果、只读拒绝、文档编辑与乐观并发冲突、深分页（PIT）、设计器与对象动作、监控、安全 API、自研导出导入往返（随机文档 + 10 万篇大索引）、还原校验、经 HTTP 的端到端（照 `internal/conns/generic_test.go`）。
-- CI：`.github/workflows/build.yml` 的 `es-test` 任务用服务容器起 ES 8（安全开）、ES 7.17、OpenSearch 2（安全关）跑上述集成测试。
+- 单元：Dev Tools 切分（与前端共用 `testdata/devtools_cases.json`）、解析与分类（大量用例，含路径注入：绝对 URL、`//host`、`..`、`%2e%2e`、反斜杠、`%5c`、`%0d%0a`、`#`、控制字符；最终 URL 的主机与前缀不变）、单元格编码、旧值比较、游标、条件与排序解析、设置展开、规范化哈希与集合哈希（顺序无关、进位）、错误解析、坏的备份包。
+- 集成：`LEMI_TEST_ES` 列出要测的集群，分号分隔的「名称=地址」，地址里的用户名口令按 basic 认证，查询参数 `tls=insecure` 或 `tls=fingerprint:<指纹>`，例如 `es8=http://127.0.0.1:9200;es8sec=https://elastic:口令@127.0.0.1:9201?tls=fingerprint:01:ED:…`。没有设置时跳过。两个包串行跑（`go test -p 1 ./internal/driver/elasticsearch/... ./internal/datadump/elasticsearch/...`），同一集群上互不干扰。覆盖：连接与探测、对象树、控制台各种结果与续取、只读与禁止、文档编辑与乐观并发冲突、_bulk 中途失败的撤销、超过 1 万篇的 PIT 深分页、设计器与对象动作、数据流与模板、监控与取消、账号（只读角色 + 用户 + 只读 API Key，只读 Key 写入被服务器拒绝）、经 HTTP 的端到端（照 `internal/conns/generic_test.go`）、智能体工具（白名单、删除索引必须确认、远程 reindex 禁止）、自研导出导入往返（随机文档、映射设置别名、管道与写入阻塞、组件与索引模板、数据流、关闭的索引、10 万篇大索引）、备份引擎的备份 / 下载 / 还原校验 / 预检 / 还原。
+- 本机实测通过：Elasticsearch 8.17.4（关闭安全；开启安全 + TLS 按 CA 指纹校验）、7.17.28、9.5.7。
+- CI：`.github/workflows/build.yml` 的 `es-test` 任务用容器起 Elasticsearch 8.19（开启安全，按 CA 指纹校验证书）、8.19、9.5、7.17 与 OpenSearch 2（关闭安全插件），跑上述测试；Docker 镜像与发布任务等它通过。
 
 ## 14. 已知限制
 
@@ -372,3 +394,5 @@ datastreams/<名>/docs-000001.ndjson
 - Kibana 控制台变量 `${…}`、`GET _search?pretty` 之外的输出格式化选项不支持。
 - 备份跨索引不是同一时刻的快照；数据流还原后后备索引的划分与原来不同；搜索慢日志只能看设置，日志本身在节点的日志文件里。
 - OpenSearch 没有 API Key；OpenSearch 的安全插件需要管理员证书或 `security_rest_api_access` 角色才能管理账号。
+- 表格浏览的 PIT 游标保活 5 分钟：超过 5 分钟不翻页要从第一页重新查询；用户中途离开时 PIT 由服务器到期回收（最后一页读完会立即关闭）。
+- 模板节点的「复制名称」复制的是带前缀的引用（`_index_template/<名>`）。
