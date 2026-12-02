@@ -134,8 +134,16 @@ type Service struct {
 	log      *slog.Logger
 	sqlite   driver.SQLiteEnv
 	mu       sync.Mutex
-	pools    map[string]*poolEntry
+	pools    map[PoolKey]*poolEntry
 	sessions *registry
+}
+
+// PoolKey 是连接池的键：连接 × catalog × 会话类型（docs/drivers.md §2）。
+// Catalog 只对有 catalog 层的驱动有意义（PostgreSQL），默认 catalog 归一为空；ReadOnly 只在驱动要求为只读会话单独建池时为真。
+type PoolKey struct {
+	Conn     string
+	Catalog  string
+	ReadOnly bool
 }
 
 type poolEntry struct {
@@ -147,7 +155,7 @@ type poolEntry struct {
 
 // New 创建连接服务。
 func New(st *store.Store, acc *accounts.Service, set *settings.Service, box *crypt.Box, au *audit.Log, log *slog.Logger, sqlite driver.SQLiteEnv) *Service {
-	s := &Service{st: st, acc: acc, set: set, box: box, audit: au, log: log, sqlite: sqlite, pools: map[string]*poolEntry{}}
+	s := &Service{st: st, acc: acc, set: set, box: box, audit: au, log: log, sqlite: sqlite, pools: map[PoolKey]*poolEntry{}}
 	s.sessions = newRegistry()
 	return s
 }
@@ -570,40 +578,100 @@ func (s *Service) Limits(ctx context.Context, connID string) (map[string]string,
 
 // ---------- 连接池 ----------
 
-// Open 取连接的数据源（按需打开，配置变化后自动重开）。
+// Info 连接所用驱动的描述（补全了默认值）。驱动不存在时返回 false。
+func (s *Service) Info(c *Connection) (driver.Info, bool) {
+	d, ok := driver.Get(c.Driver)
+	if !ok {
+		return driver.Info{}, false
+	}
+	return driver.Describe(d), true
+}
+
+// rawParams 连接参数的明文部分（密钥字段仍是密文，只用来读非密钥字段，例如默认 catalog）。
+func rawParams(c *Connection) map[string]any {
+	m := map[string]any{}
+	_ = json.Unmarshal([]byte(c.Params), &m)
+	return m
+}
+
+// DefaultCatalog 连接的默认 catalog（有 catalog 层的驱动实现 driver.CatalogDriver；没有时取参数 database）。没有 catalog 层返回空。
+func (s *Service) DefaultCatalog(c *Connection) string {
+	d, ok := driver.Get(c.Driver)
+	if !ok || !driver.Describe(d).HasCatalogs() {
+		return ""
+	}
+	p := rawParams(c)
+	if cd, ok := d.(driver.CatalogDriver); ok {
+		return cd.DefaultCatalog(p)
+	}
+	v, _ := p["database"].(string)
+	return v
+}
+
+// KeyFor 计算连接池的键：没有 catalog 层的驱动忽略 catalog；默认 catalog 归一为空；
+// 只有驱动要求（driver.ReadOnlyPooler）时只读会话才单独建池。
+func (s *Service) KeyFor(c *Connection, catalog string, readOnly bool) PoolKey {
+	k := PoolKey{Conn: c.ID}
+	d, ok := driver.Get(c.Driver)
+	if !ok {
+		return k
+	}
+	if driver.Describe(d).HasCatalogs() {
+		catalog = strings.TrimSpace(catalog)
+		if catalog != "" && catalog != s.DefaultCatalog(c) {
+			k.Catalog = catalog
+		}
+	}
+	if readOnly {
+		if rp, ok := d.(driver.ReadOnlyPooler); ok && rp.SeparateReadOnlyPool(rawParams(c)) {
+			k.ReadOnly = true
+		}
+	}
+	return k
+}
+
+// Open 取连接的数据源（默认 catalog、读写池；按需打开，配置变化后自动重开）。
 func (s *Service) Open(ctx context.Context, c *Connection) (driver.Conn, error) {
+	conn, _, err := s.OpenAt(ctx, c, "", false)
+	return conn, err
+}
+
+// OpenAt 取连接在某个 catalog 上的数据源；readOnly 表示给只读会话用（驱动要求时用只读凭据的另一组池）。返回实际用的池键。
+func (s *Service) OpenAt(ctx context.Context, c *Connection, catalog string, readOnly bool) (driver.Conn, PoolKey, error) {
+	key := s.KeyFor(c, catalog, readOnly)
 	s.mu.Lock()
-	e := s.pools[c.ID]
+	e := s.pools[key]
 	if e != nil && e.version == c.UpdatedAt {
 		e.lastUsed = time.Now()
 		s.mu.Unlock()
-		return e.conn, nil
+		return e.conn, key, nil
 	}
 	s.mu.Unlock()
 	if e != nil {
+		// 配置改过：这个连接的全部池作废
 		s.closePool(c.ID)
 	}
-	conn, dialer, err := s.openFresh(ctx, c)
+	conn, dialer, err := s.openFresh(ctx, c, key)
 	if err != nil {
-		return nil, err
+		return nil, key, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if cur := s.pools[c.ID]; cur != nil && cur.version == c.UpdatedAt {
+	if cur := s.pools[key]; cur != nil && cur.version == c.UpdatedAt {
 		// 并发打开：用先打开的那个
 		conn.Close()
 		if dialer != nil {
 			dialer.Close()
 		}
 		cur.lastUsed = time.Now()
-		return cur.conn, nil
+		return cur.conn, key, nil
 	}
-	s.pools[c.ID] = &poolEntry{conn: conn, dialer: dialer, version: c.UpdatedAt, lastUsed: time.Now()}
-	return conn, nil
+	s.pools[key] = &poolEntry{conn: conn, dialer: dialer, version: c.UpdatedAt, lastUsed: time.Now()}
+	return conn, key, nil
 }
 
 // openFresh 按配置打开一个新的数据源（测试连接、健康检查也用它）。
-func (s *Service) openFresh(ctx context.Context, c *Connection) (driver.Conn, *netdial.Dialer, error) {
+func (s *Service) openFresh(ctx context.Context, c *Connection, key PoolKey) (driver.Conn, *netdial.Dialer, error) {
 	d, ok := driver.Get(c.Driver)
 	if !ok {
 		return nil, nil, fmt.Errorf("不支持的数据库类型 %q", c.Driver)
@@ -612,7 +680,7 @@ func (s *Service) openFresh(ctx context.Context, c *Connection) (driver.Conn, *n
 	if err != nil {
 		return nil, nil, err
 	}
-	cfg := &driver.ConnConfig{ID: c.ID, Params: params, ReadOnly: c.ReadOnly, SQLite: s.sqlite}
+	cfg := &driver.ConnConfig{ID: c.ID, Params: params, ReadOnly: c.ReadOnly, SQLite: s.sqlite, Catalog: key.Catalog, ReadOnlyPool: key.ReadOnly}
 	var dialer *netdial.Dialer
 	if _, isNet := d.(driver.NetworkDriver); isNet {
 		nc, err := s.DecryptNetwork(c)
@@ -638,7 +706,7 @@ func (s *Service) openFresh(ctx context.Context, c *Connection) (driver.Conn, *n
 
 // OpenTemp 打开一个不进连接池的数据源，用完由调用方关闭（测试连接、健康检查）。
 func (s *Service) OpenTemp(ctx context.Context, c *Connection) (driver.Conn, func(), error) {
-	conn, dialer, err := s.openFresh(ctx, c)
+	conn, dialer, err := s.openFresh(ctx, c, PoolKey{Conn: c.ID})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -665,34 +733,70 @@ func wrapOpenErr(err error) error {
 	return apperr.Wrap("connect_failed", fmt.Errorf("连接失败：%w", err))
 }
 
-func (s *Service) closePool(id string) {
+// takePools 从表里摘下一个连接的全部池（全部 catalog 与会话类型）。
+func (s *Service) takePools(id string) []*poolEntry {
 	s.mu.Lock()
-	e := s.pools[id]
-	delete(s.pools, id)
-	s.mu.Unlock()
-	if e != nil {
-		go func() {
-			e.conn.Close()
-			if e.dialer != nil {
-				e.dialer.Close()
-			}
-		}()
+	defer s.mu.Unlock()
+	var out []*poolEntry
+	for k, e := range s.pools {
+		if k.Conn == id {
+			out = append(out, e)
+			delete(s.pools, k)
+		}
 	}
+	return out
+}
+
+func closeEntry(e *poolEntry) {
+	e.conn.Close()
+	if e.dialer != nil {
+		e.dialer.Close()
+	}
+}
+
+// closePool 后台关闭一个连接的全部池。
+func (s *Service) closePool(id string) {
+	for _, e := range s.takePools(id) {
+		go closeEntry(e)
+	}
+}
+
+// PoolKeys 当前打开的池（测试与诊断用）。
+func (s *Service) PoolKeys(connID string) []PoolKey {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []PoolKey
+	for k := range s.pools {
+		if connID == "" || k.Conn == connID {
+			out = append(out, k)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Conn != out[j].Conn {
+			return out[i].Conn < out[j].Conn
+		}
+		if out[i].Catalog != out[j].Catalog {
+			return out[i].Catalog < out[j].Catalog
+		}
+		return !out[i].ReadOnly && out[j].ReadOnly
+	})
+	return out
 }
 
 // Reap 关闭空闲的连接池与会话（后台定时调用）。
 func (s *Service) Reap() {
 	s.sessions.reap(30*time.Minute, s.audit)
 	s.mu.Lock()
-	var idle []string
-	for id, e := range s.pools {
-		if time.Since(e.lastUsed) > 10*time.Minute && !s.sessions.usesConn(id) {
-			idle = append(idle, id)
+	var idle []*poolEntry
+	for k, e := range s.pools {
+		if time.Since(e.lastUsed) > 10*time.Minute && !s.sessions.usesPool(k) {
+			idle = append(idle, e)
+			delete(s.pools, k)
 		}
 	}
 	s.mu.Unlock()
-	for _, id := range idle {
-		s.closePool(id)
+	for _, e := range idle {
+		go closeEntry(e)
 	}
 }
 
@@ -714,20 +818,25 @@ func (s *Service) Run(ctx context.Context) {
 func (s *Service) Close() error {
 	s.sessions.closeAll()
 	s.mu.Lock()
-	ids := make([]string, 0, len(s.pools))
-	for id := range s.pools {
-		ids = append(ids, id)
+	ids := map[string]bool{}
+	for k := range s.pools {
+		ids[k.Conn] = true
 	}
 	s.mu.Unlock()
-	for _, id := range ids {
+	for id := range ids {
 		s.closePool(id)
 	}
 	return nil
 }
 
-// SQL 取关系型数据源。
+// SQL 取关系型数据源（默认 catalog）。
 func (s *Service) SQL(ctx context.Context, c *Connection) (driver.SQLConn, error) {
-	conn, err := s.Open(ctx, c)
+	return s.SQLAt(ctx, c, "")
+}
+
+// SQLAt 取关系型数据源在某个 catalog 上的连接池（PostgreSQL 每个数据库一组池；其他驱动忽略 catalog）。
+func (s *Service) SQLAt(ctx context.Context, c *Connection, catalog string) (driver.SQLConn, error) {
+	conn, _, err := s.OpenAt(ctx, c, catalog, false)
 	if err != nil {
 		return nil, err
 	}

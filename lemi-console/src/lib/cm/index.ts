@@ -87,8 +87,8 @@ export function editorBasics(opts: { lineNumbers?: boolean; placeholder?: string
   ]
 }
 
-/** 只读代码视图（DDL、将执行的 SQL 预览）。 */
-export function createReadonlyView(parent: HTMLElement, doc: string, dialect: Dialect, opts: { lineNumbers?: boolean; wrap?: boolean } = {}): EditorView {
+/** 只读代码视图（DDL、将执行的 SQL 预览）。language 给出时代替 SQL 方言（非 SQL 的查询语言，见 src/drivers）。 */
+export function createReadonlyView(parent: HTMLElement, doc: string, dialect: Dialect, opts: { lineNumbers?: boolean; wrap?: boolean; language?: Extension } = {}): EditorView {
   return new EditorView({
     parent,
     state: EditorState.create({
@@ -104,7 +104,7 @@ export function createReadonlyView(parent: HTMLElement, doc: string, dialect: Di
         EditorView.editable.of(false),
         EditorView.contentAttributes.of({ tabindex: '0' }),
         opts.wrap ? EditorView.lineWrapping : [],
-        sqlLang(dialect),
+        opts.language ?? sqlLang(dialect),
         lemiTheme,
       ],
     }),

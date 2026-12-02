@@ -93,8 +93,8 @@ func safeName(s string) string {
 	return s
 }
 
-// backupFileName 按 docs/spec.md §12.3：<连接名>-<库名|all>-<UTC yyyyMMdd-HHmmss>.<sql|db>[.zst|.gz][.lemienc]。
-// driver 为 sqlite 时库名部分是 main；MySQL 选了一个库用库名，选了多个用 multi，没选（全部）用 all。
+// backupFileName 按 docs/spec.md §12.3：<连接名>-<库名|all>-<UTC yyyyMMdd-HHmmss><方式的扩展名>[.zst|.gz][.lemienc]。
+// driver 为 sqlite 时库名部分是 main；选了一个库用库名，选了多个用 multi，没选（全部）用 all。扩展名来自备份方式（MethodInfo.Ext）。
 func backupFileName(connName, driverID string, selected []string, method, compression string, encrypted bool, at time.Time) string {
 	part := "all"
 	switch {
@@ -105,10 +105,7 @@ func backupFileName(connName, driverID string, selected []string, method, compre
 	case len(selected) > 1:
 		part = "multi"
 	}
-	ext := ".sql"
-	if method == MethodSQLiteFile {
-		ext = ".db"
-	}
+	ext := methodExt(driverID, method)
 	name := safeName(connName) + "-" + safeName(part) + "-" + at.UTC().Format("20060102-150405") + ext + compressExt(compression)
 	if encrypted {
 		name += cryptstream.Ext
@@ -298,35 +295,29 @@ func (s *Service) execute(ctx context.Context, r *Run, p *Plan, c *conns.Connect
 	if len(tgs) == 0 {
 		return res, errors.New("没有可用的存储目标")
 	}
-	sc, err := s.Conns.SQL(ctx, c)
+	kit, method, err := methodOf(c.Driver, p.Method)
 	if err != nil {
 		return res, err
 	}
-	info, err := sc.Server(ctx)
+	ds, err := s.Conns.Open(ctx, c)
+	if err != nil {
+		return res, err
+	}
+	info, err := ds.Server(ctx)
 	if err != nil {
 		return res, fmt.Errorf("读取服务器版本失败：%w", err)
 	}
 	r.ServerVersion = info.Version
-	// 库清单
-	dbs := p.DatabaseList()
-	if c.Driver == "mysql" {
-		if len(dbs) == 0 {
-			all, err := sc.Databases(ctx)
-			if err != nil {
-				return res, fmt.Errorf("读取库清单失败：%w", err)
-			}
-			for _, d := range all {
-				if !d.System {
-					dbs = append(dbs, d.Name)
-				}
-			}
-			if len(dbs) == 0 {
-				return res, errors.New("没有可备份的库")
-			}
+	env := s.env(c, prog, &res.warnings)
+	env.Server = info
+	// 库清单（备份范围）
+	dbs := []string{"main"}
+	if kit.Scope != nil {
+		if dbs, err = kit.Scope(ctx, env, p.DatabaseList()); err != nil {
+			return res, err
 		}
-	} else {
-		dbs = []string{"main"}
 	}
+	env.Databases = dbs
 	r.Databases = toJSON(dbs)
 	started := s.now()
 	r.FileName = backupFileName(c.Name, c.Driver, p.DatabaseList(), p.Method, p.Compression, p.Encrypt, started)
@@ -377,17 +368,10 @@ func (s *Service) execute(ctx context.Context, r *Run, p *Plan, c *conns.Connect
 	if p.Encrypt {
 		manifest.Encryption = "LEMIENC1 (argon2id + AES-256-GCM)"
 	}
-	var produceErr error
-	switch p.Method {
-	case MethodLemi:
-		produceErr = s.produceLemi(ctx, sc, c, dbs, rawW, manifest, prog)
-	case MethodMysqldump:
-		produceErr = s.produceMysqldump(ctx, c, info, dbs, rawW, manifest, prog, &res.warnings)
-	case MethodSQLiteFile:
-		produceErr = s.produceSQLiteFile(ctx, sc, rawW, manifest, prog)
-	default:
-		produceErr = fmt.Errorf("未知的备份方式 %q", p.Method)
-	}
+	var produced Produced
+	produceErr := method.Backup(ctx, env, rawW, &produced)
+	manifest.Tool, manifest.Databases, manifest.HashAlgorithm = produced.Tool, produced.Databases, produced.HashAlgorithm
+	manifest.Warnings = append(manifest.Warnings, produced.Warnings...)
 	r.Tool = manifest.Tool
 	if produceErr == nil {
 		produceErr = bw.Flush()
@@ -446,7 +430,7 @@ func marshalManifest(m *BackupManifest) ([]byte, error) {
 }
 
 // produceLemi 用自研导出器导出。
-func (s *Service) produceLemi(ctx context.Context, sc driver.SQLConn, c *conns.Connection, dbs []string, w io.Writer, m *BackupManifest, prog *progress) error {
+func (s *Service) produceLemi(ctx context.Context, sc driver.SQLConn, c *conns.Connection, dbs []string, w io.Writer, m *Produced, prog *progress) error {
 	d := sqldump.Dialect(sc.Dialect())
 	db := sc.DB()
 	if d == sqldump.SQLite {
@@ -537,7 +521,7 @@ func (s *Service) clientConn(ctx context.Context, c *conns.Connection) (dumptool
 }
 
 // produceMysqldump 用 mysqldump 导出。
-func (s *Service) produceMysqldump(ctx context.Context, c *conns.Connection, info driver.ServerInfo, dbs []string, w io.Writer, m *BackupManifest, prog *progress, warns *[]string) error {
+func (s *Service) produceMysqldump(ctx context.Context, c *conns.Connection, info driver.ServerInfo, dbs []string, w io.Writer, m *Produced, prog *progress, warns *[]string) error {
 	if s.Tools == nil {
 		return errors.New("mysqldump 不可用")
 	}
@@ -574,7 +558,7 @@ func (s *Service) produceMysqldump(ctx context.Context, c *conns.Connection, inf
 
 // produceSQLiteFile 用 VACUUM INTO 得到一致的文件快照，统计每张表的行数与内容哈希后写入数据流。
 // 快照必须先落在数据目录的临时文件里（VACUUM INTO 只能写文件），写完即删。
-func (s *Service) produceSQLiteFile(ctx context.Context, sc driver.SQLConn, w io.Writer, m *BackupManifest, prog *progress) error {
+func (s *Service) produceSQLiteFile(ctx context.Context, sc driver.SQLConn, w io.Writer, m *Produced, prog *progress) error {
 	pc, ok := sc.(interface{ Path() string })
 	if !ok {
 		return errors.New("不是 SQLite 文件连接")

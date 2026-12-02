@@ -4,5 +4,5 @@ export default {
   done: '完成', retry: '重试', test: '测试', name: '名称', description: '说明', actions: '操作', yes: '是', no: '否', none: '无', all: '全部',
   enabled: '已启用', disabled: '已停用', unknown: '未知', open: '打开', rename: '重命名', download: '下载', upload: '上传', apply: '应用',
   select: '选择', clear: '清空', settings: '设置', status: '状态', time: '时间', user: '用户', role: '角色', empty: '暂无内容',
-  required: '必填', optional: '可选', learnMore: '了解更多', advanced: '高级', basic: '基本',
+  required: '必填', optional: '可选', learnMore: '了解更多', advanced: '高级', basic: '基本', showMore: '显示更多（还有 {n} 项）',
 }

@@ -1,4 +1,5 @@
-// 数据库账号与权限标签（MySQL）：账号列表、授权与回收、改口令、锁定、一键只读账号。只对有管理权限的连接开放。
+// 数据库账号与权限标签：MySQL 为专门页面（账号列表、授权与回收、改口令、锁定、一键只读账号），
+// 其他有账号能力的驱动按 GET /accounts 的元数据通用渲染（AccountsTab 按驱动选）。只对有管理权限的连接开放。
 import { defineModule } from '@/modules/registry'
 import { registerTreeAction } from '@/modules/explorer/actions'
 import { useTabs } from '@/stores/tabs'
@@ -19,5 +20,5 @@ registerTreeAction(['connection'], (ctx) => {
 
 export default defineModule({
   name: 'dbusers',
-  tabs: [{ type: 'dbusers', component: () => import('./DbUsersTab.vue'), icon: 'users' }],
+  tabs: [{ type: 'dbusers', component: () => import('./AccountsTab.vue'), icon: 'users' }],
 })

@@ -55,6 +55,71 @@ type Session struct {
 	ReauthAt   int64  `db:"reauth_at" json:"-"`
 	IP         string `db:"ip" json:"ip"`
 	UA         string `db:"ua" json:"ua"`
+	// 客户端会话（Lemi 原生客户端登录，docs/desktop.md §6）；浏览器会话为空
+	ClientKind     string `db:"client_kind" json:"-"`
+	ClientName     string `db:"client_name" json:"-"`
+	ClientPlatform string `db:"client_platform" json:"-"`
+	ClientVersion  string `db:"client_version" json:"-"`
+}
+
+// 客户端会话的有效期（docs/desktop.md §6）：空闲 14 天失效、最长 30 天。其余安全规则（两步验证、限速、锁定、re-auth）与浏览器会话相同。
+const (
+	ClientSessionIdle = 14 * 24 * time.Hour
+	ClientSessionMax  = 30 * 24 * time.Hour
+)
+
+// ClientInfo 是登录请求里客户端自报的信息（只有原生客户端带）。只用于会话有效期与登录设备列表的显示，不参与任何授权判断。
+type ClientInfo struct {
+	Kind     string `json:"kind"`     // desktop
+	Name     string `json:"name"`     // 主机名
+	Platform string `json:"platform"` // macos | windows | linux
+	Version  string `json:"version"`
+}
+
+// ErrBadClient 登录请求的 client 字段不正确。
+var ErrBadClient = errors.New("客户端信息不正确")
+
+// NormalizeClient 校验并清理客户端信息：没有带（kind 为空）返回 nil；kind 只接受 desktop，
+// 名称去掉控制字符并限制长度，平台只接受 macos / windows / linux。
+func NormalizeClient(c *ClientInfo) (*ClientInfo, error) {
+	if c == nil || strings.TrimSpace(c.Kind) == "" {
+		return nil, nil
+	}
+	if c.Kind != "desktop" {
+		return nil, ErrBadClient
+	}
+	out := &ClientInfo{Kind: c.Kind, Name: cleanLabel(c.Name, 64), Version: cleanLabel(c.Version, 32)}
+	switch c.Platform {
+	case "macos", "windows", "linux":
+		out.Platform = c.Platform
+	case "":
+	default:
+		return nil, ErrBadClient
+	}
+	return out, nil
+}
+
+// cleanLabel 去掉控制字符与首尾空白，按字符截断。
+func cleanLabel(s string, max int) string {
+	s = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0) || r == '\u2028' || r == '\u2029' {
+			return -1
+		}
+		return r
+	}, s)
+	s = strings.TrimSpace(s)
+	if r := []rune(s); len(r) > max {
+		s = string(r[:max])
+	}
+	return s
+}
+
+// Client 返回会话的客户端信息（浏览器会话为 nil）。
+func (sess *Session) Client() *ClientInfo {
+	if sess == nil || sess.ClientKind == "" {
+		return nil
+	}
+	return &ClientInfo{Kind: sess.ClientKind, Name: sess.ClientName, Platform: sess.ClientPlatform, Version: sess.ClientVersion}
 }
 
 // Service 认证服务。
@@ -168,7 +233,8 @@ func (s *Service) CheckPassword(ctx context.Context, username, password, ip, ua 
 		return nil, err
 	}
 	u, err := s.acc.UserByName(ctx, username)
-	if err != nil {
+	if err != nil || u.LocalOwner {
+		// 本机所有者（原生客户端自带的账号）不能经网络登录：与用户名不存在的回应完全一致
 		DummyVerify(password)
 		s.recordFailure(ctx, keys...)
 		return nil, ErrBadCredentials
@@ -240,15 +306,31 @@ func (s *Service) CheckCode(ctx context.Context, u *accounts.User, code, ip stri
 
 // ---------- 会话 ----------
 
-// CreateSession 新建会话，返回 Cookie 里放的令牌。
+// CreateSession 新建浏览器会话，返回 Cookie 里放的令牌。
 func (s *Service) CreateSession(ctx context.Context, u *accounts.User, stage, ip, ua string) (string, *Session, error) {
+	return s.CreateClientSession(ctx, u, stage, ip, ua, nil)
+}
+
+// CreateClientSession 新建会话；client 不为空时是客户端会话（空闲 14 天、最长 30 天）。
+// 本机所有者一律拒绝（它只能经进程内通道使用，不会有任何网络会话）。
+func (s *Service) CreateClientSession(ctx context.Context, u *accounts.User, stage, ip, ua string, client *ClientInfo) (string, *Session, error) {
+	if u.LocalOwner {
+		return "", nil, ErrBadCredentials
+	}
 	sys := s.set.System(ctx)
 	tok := ids.RandomToken(43)
 	now := s.now()
+	maxAge := time.Duration(sys.SessionMaxDays) * 24 * time.Hour
+	if client != nil {
+		maxAge = ClientSessionMax
+	}
 	sess := &Session{ID: hashToken(tok), UserID: u.ID, CSRF: ids.RandomToken(32), Stage: stage,
 		CreatedAt: now.UnixMilli(), LastSeenAt: now.UnixMilli(),
-		ExpiresAt: now.Add(time.Duration(sys.SessionMaxDays) * 24 * time.Hour).UnixMilli(),
+		ExpiresAt: now.Add(maxAge).UnixMilli(),
 		IP:        ip, UA: truncate(ua, 300)}
+	if client != nil {
+		sess.ClientKind, sess.ClientName, sess.ClientPlatform, sess.ClientVersion = client.Kind, client.Name, client.Platform, client.Version
+	}
 	if stage == StageDone {
 		sess.ReauthAt = now.UnixMilli()
 	}
@@ -277,6 +359,9 @@ func (s *Service) LookupSession(ctx context.Context, tok string) (*Session, *acc
 	now := s.now().UnixMilli()
 	sys := s.set.System(ctx)
 	idle := int64(sys.SessionIdleHours) * 3600 * 1000
+	if sess.ClientKind != "" {
+		idle = ClientSessionIdle.Milliseconds()
+	}
 	if sess.Stage != StageDone {
 		idle = 15 * 60 * 1000 // 未完成两步验证的半登录状态只保留 15 分钟
 	}
@@ -286,6 +371,11 @@ func (s *Service) LookupSession(ctx context.Context, tok string) (*Session, *acc
 	}
 	u, err := s.acc.UserByID(ctx, sess.UserID)
 	if err != nil || u.Status != "active" {
+		return nil, nil, ErrSessionInvalid
+	}
+	if u.LocalOwner {
+		// 本机所有者不应有任何网络会话；万一有（例如数据被人为改过）也不认
+		_, _ = s.st.Exec(ctx, `DELETE FROM sessions WHERE id = ?`, sess.ID)
 		return nil, nil, ErrSessionInvalid
 	}
 	if now-sess.LastSeenAt > 60*1000 {

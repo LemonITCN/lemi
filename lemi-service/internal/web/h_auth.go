@@ -52,7 +52,7 @@ func userView(u *accounts.User) map[string]any {
 	return map[string]any{
 		"id": u.ID, "username": u.Username, "display_name": u.DisplayName, "email": u.Email, "role": u.Role,
 		"totp_enabled": u.TOTPEnabled, "must_change_password": u.MustChangePassword, "locale": u.Locale,
-		"recovery_left": auth.RecoveryLeft(u), "created_at": u.CreatedAt,
+		"recovery_left": auth.RecoveryLeft(u), "created_at": u.CreatedAt, "local_owner": u.LocalOwner,
 	}
 }
 
@@ -121,9 +121,15 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) error {
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
+		// Client 原生客户端登录时带（docs/desktop.md §6），建立「客户端会话」：空闲 14 天、最长 30 天
+		Client *auth.ClientInfo `json:"client"`
 	}
 	if err := ReadJSON(r, &req); err != nil {
 		return err
+	}
+	client, err := auth.NormalizeClient(req.Client)
+	if err != nil {
+		return apperr.Bad("%s", err.Error())
 	}
 	ctx := r.Context()
 	ip, ua := ClientIP(r), r.UserAgent()
@@ -142,26 +148,30 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) error {
 	if a := AuthOf(r); a != nil {
 		s.Auth.DeleteSession(ctx, a.Session)
 	}
-	tok, sess, err := s.Auth.CreateSession(ctx, u, stage, ip, ua)
+	tok, sess, err := s.Auth.CreateClientSession(ctx, u, stage, ip, ua, client)
 	if err != nil {
 		return err
 	}
 	s.setCookie(w, r, tok, 0)
 	if stage == auth.StageDone {
-		s.afterLogin(r, u)
+		s.afterLogin(r, u, sess)
 	}
 	return OK(w, s.bootstrapPayload(r, &AuthInfo{User: u, Session: sess}))
 }
 
 // afterLogin 记录登录、新设备提醒。
-func (s *Server) afterLogin(r *http.Request, u *accounts.User) {
+func (s *Server) afterLogin(r *http.Request, u *accounts.User, sess *auth.Session) {
 	ctx := r.Context()
 	ip, ua := ClientIP(r), r.UserAgent()
 	_, _ = s.Store.Exec(ctx, `UPDATE users SET last_login_at = ?, last_login_ip = ? WHERE id = ?`, store.Now(), ip, u.ID)
 	if s.Auth.SeenDevice(ctx, u, ip, ua) && s.Auth.OnEvent != nil {
 		s.Auth.OnEvent(ctx, "new_device_login", u, ip, ua)
 	}
-	s.Audit.Record(audit.Entry{UserID: u.ID, Username: u.Username, Action: "auth.login", IP: ip, Source: audit.SrcUI}, map[string]any{"ua": ua})
+	detail := map[string]any{"ua": ua}
+	if c := sess.Client(); c != nil {
+		detail["client"] = c
+	}
+	s.Audit.Record(audit.Entry{UserID: u.ID, Username: u.Username, Action: "auth.login", IP: ip, Source: audit.SrcUI}, detail)
 }
 
 func (s *Server) handleMFA(w http.ResponseWriter, r *http.Request) error {
@@ -182,7 +192,7 @@ func (s *Server) handleMFA(w http.ResponseWriter, r *http.Request) error {
 	if err := s.Auth.SetStage(r.Context(), a.Session, auth.StageDone); err != nil {
 		return err
 	}
-	s.afterLogin(r, a.User)
+	s.afterLogin(r, a.User, a.Session)
 	return OK(w, s.bootstrapPayload(r, a))
 }
 
@@ -229,7 +239,7 @@ func (s *Server) handleTOTPConfirm(w http.ResponseWriter, r *http.Request) error
 	s.Auth.RevokeOthers(r.Context(), a.User.ID, a.Session.ID)
 	s.AuditR(r, audit.Entry{Action: "auth.totp_bound"}, nil)
 	if wasSetup {
-		s.afterLogin(r, a.User)
+		s.afterLogin(r, a.User, a.Session)
 	}
 	out := s.bootstrapPayload(r, a)
 	out["recovery_codes"] = codes

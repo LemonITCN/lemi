@@ -34,7 +34,8 @@ const t = i18n.global.t
 
 const conn = computed(() => conns.byId[props.tab.params.connectionId])
 const connMissing = computed(() => !conn.value && !conns.loading && conns.list.length > 0)
-const supported = computed(() => hasCap(conn.value, 'users'))
+// 这个页面只用于 MySQL（其他驱动由 AccountsTab 换成通用页面；这里也不为它们请求 /users）
+const supported = computed(() => hasCap(conn.value, 'users') && conn.value?.driver === 'mysql')
 const canManage = computed(() => conn.value?.access === 'manage')
 const readOnlyConn = computed(() => !!conn.value?.read_only)
 const isProd = computed(() => conn.value?.env === 'prod')

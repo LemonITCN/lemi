@@ -17,7 +17,7 @@
 lemi/
   docs/spec.md                 本文
   lemi-service/                Go 服务（module github.com/LemonITCN/lemi/lemi-service）
-    cmd/lemi/                  命令行入口：serve / admin / service / update / backup-file / version
+    cmd/lemi/                  命令行入口：serve / admin / service / update / backup-file / desktop / version
     internal/...               见 §22
   lemi-console/                Vue 3 + Vite + TypeScript 前端，dist 打包时嵌进服务
   lemi-desktop/                原生客户端界面：macos（Swift/AppKit）、windows（C#/WPF）、linux（Rust/GTK4）、scripts（打包），见 docs/desktop.md
@@ -101,6 +101,7 @@ lemi service install|uninstall|start|stop|status [--data DIR] [--listen ADDR]
 lemi update [--check]                          检查并升级到最新正式版（校验发布签名）
 lemi healthcheck [--timeout 5s]                请求本机 /healthz（Docker HEALTHCHECK 用；按 LEMI_LISTEN 选地址，TLS 时只连本机并跳过证书校验）
 lemi backup-file decrypt|to-sql <备份文件> [-o 输出]   离线解密 / 解压备份为 .sql（需要备份密码）
+lemi desktop --rpc stdio [--data DIR] [--lang zh-CN|en]   原生客户端的公共核心：由界面进程拉起，经标准输入输出通信（docs/desktop.md）
 lemi version
 ```
 
@@ -132,6 +133,8 @@ lemi version
 - 登录限速：每 IP 每分钟 10 次、每账号连续失败 5 次锁 15 分钟（之后翻倍，最长 24 小时）。失败只回「用户名或密码错误」，不区分。锁定与解锁记审计并通知该用户。
 - 新设备 / 新 IP 登录、两步验证被关闭、密码修改时通知用户本人（邮件或其个人通知渠道）。
 - 会话：服务端随机令牌（32 字节）存哈希。Cookie `lemi_session`：HttpOnly、SameSite=Lax、HTTPS 下 Secure、Path=/。空闲 12 小时失效，最长 7 天。改密码、重置两步验证时吊销该用户其他会话。可在设置里看并踢掉登录设备。
+- 客户端会话：Lemi 原生客户端登录时请求体带 `client: {kind: "desktop", name, platform, version}`（docs/desktop.md §6），会话空闲 14 天失效、最长 30 天；登录设备列表显示「Lemi 客户端 · <名称>」（`/me/sessions` 每项带 `client`，浏览器会话为 null），可以照常踢掉。两步验证、限速、锁定、二次验证、改口令吊销其他会话等其余规则与浏览器会话完全相同。`client` 只用于有效期与显示，不参与授权。
+- 本机所有者（原生客户端本机内核自动创建的实例管理员，用户标记 `local_owner`，docs/desktop.md §5.1）：只经进程内通道使用；任何网络登录一律回「用户名或口令不正确」（与用户不存在相同），不能有网络会话，不能被删除、停用、改角色。
 - 敏感操作（改密码、关两步验证、查看/导出连接密码以外的密钥都不允许、删除工作空间、创建 MCP 令牌）需要 10 分钟内输过密码或两步验证码（re-auth）。
 
 ### 5.2 Web 防护
@@ -172,43 +175,47 @@ lemi version
 ```go
 package driver
 
-// 每个驱动在 init() 里 driver.Register(d)。
+// 每个驱动在 init() 里 driver.Register(d)；主干用 driver.Describe(d) 取补全了默认值的 Info。
 type Driver interface {
-    Info() Info                        // ID、名称、类别、图标、连接表单、查询语言、能力清单
-    Open(ctx context.Context, cfg *ConnConfig, dial Dialer) (Conn, error)
+    Info() Info                        // ID、名称、数据模型、层级叫法、连接表单、查询语言、控制台能力、备份方式、能力清单
+    Open(ctx context.Context, cfg *ConnConfig) (Conn, error)   // cfg 含解密后的参数、拨号器（经网络策略、代理、SSH）、Catalog、ReadOnlyPool
 }
 
 type Info struct {
-    ID            string       // "mysql" | "sqlite" | 以后 "postgres" | "mongodb" | "elasticsearch" ...
+    ID            string       // "mysql" | "sqlite" | "postgres" | "mongodb" | "redis" | "elasticsearch"
     Name          string
-    Category      string       // relational | document | search | keyvalue
-    QueryLanguage string       // "sql:mysql" | "sql:sqlite" | 以后 "mongo" | "es-dsl"
+    Model         string       // relational | document | keyvalue | search（Category 为同值的旧字段）
+    QueryLanguage string       // "sql:mysql" | "sql:sqlite" | "sql:postgres" | "mongo" | "redis" | "es"
+    Levels        Levels       // 各层叫法 {catalog, db, table}，catalog 非空表示有 catalog 层（PostgreSQL）；另有 LevelsEN
+    Console       ConsoleInfo  // {language, split, explain, transactions, example}
+    EditKeyHint   string
+    Methods       []string     // 备份方式，与 /backups/methods 一致
     DefaultPort   int
     Form          []FormField  // 连接表单（前端按此渲染，加驱动不用改前端表单）
     Capabilities  []string     // 见下
 }
 ```
 
-能力是可选接口，前端与智能体按能力清单决定显示什么、给什么工具：
+能力是可选接口，前端与智能体按能力清单决定显示什么、给什么工具。关系库实现 `SQLConn`，主干用通用 SQL 会话引擎、`TableInfo` 与 SQL 变更集；非关系库按能力实现右列的接口（完整的接口、语义与错误约定见 `docs/drivers.md` §12）：
 
-| 能力 | 接口 | 作用 |
-|---|---|---|
-| navigate | `Navigator` | 对象树：`Children(ctx, path)` 返回通用节点（类型、名称、图标、可否展开、可用操作） |
-| introspect | `Introspector` | 库、表、列、索引、外键、触发器、视图、例程元数据；补全用的结构快照 |
-| query | `Querier` | 打开会话 `Session`：执行、取消、事务、游标分页 |
-| edit | `Editor` | 表格变更集（§9）生成并执行 SQL |
-| ddl | `DDLer` | 取对象 DDL；表结构设计器的差异 → ALTER 语句 |
-| dump | `Dumper` | 自研 SQL 导出与导入（§11） |
-| backup | `BackupEngine` | 备份方式清单与执行（mysqldump、自研导出、SQLite 文件快照） |
-| monitor | `Monitor` | 进程列表、杀会话、状态变量、慢查询、表空间排行 |
-| users | `UserAdmin` | 数据库账号、授权、一键建只读账号 |
-| readonly | 会话选项 | 会话层强制只读（§8.3） |
+| 能力 | 关系库 | 非关系库 | 作用 |
+|---|---|---|---|
+| navigate | `Navigator`（只实现 `SQLConn` 时用 `NavigateSQL` 适配） | `Navigator` | 对象树 `/nav`：通用节点（类型、名称、图标、可否展开、附注、动作词表、定位） |
+| introspect | `SQLConn`（库、表、列、索引、外键、触发器、视图、例程、DDL） | `StructureReader`（CollectionInfo）、`Completer` | 结构与补全用的结构快照 |
+| query | `SQLConn` + 通用 SQL 会话引擎 | `QueryConn` → `QuerySession`（可选 `Explainer`、`DocumentSession`） | 会话：执行、取消、事务、游标分页 |
+| edit | 主干生成变更集（§9） | `DataBrowser`、`DataEditor`、`CellReader` | 表格浏览与编辑 |
+| ddl | `SQLConn.AlterSQL` | `Designer`、`ObjectAdmin` | 设计器与对象管理动作（先预览后执行） |
+| dump | `internal/sqldump` | `internal/datadump` | 自研导出与导入（§11） |
+| backup | `backup.Kit` | `backup.Kit` | 备份方式注册表：方式清单、可用性、备份、还原、还原校验 |
+| monitor | `Monitor`（专门页面） | `MonitorProvider`（元数据驱动的通用页面） | 进程、状态指标、变量、大小排行、慢查询 |
+| users | `UserAdmin`（MySQL 专门页面） | `AccountAdmin`（通用页面） | 数据库账号、授权、一键建只读账号 |
+| readonly | 会话选项 | 只读凭据 + 命令白名单 | 会话层强制只读（§8.3） |
 
-文档型、键值型、搜索型数据库（MongoDB、Redis、Elasticsearch）实现 `navigate` + `introspect` + 自己的查询会话（查询语言不同），表格按顶层字段展开，复杂值在值面板看 JSON；通用对象树 `/nav`、catalog 层级、单元格扩展编码、按语言的语句分类等见 `docs/drivers.md`。
+连接池的键是 连接 × catalog × 会话类型（只有 PostgreSQL 有 catalog；驱动要求时只读会话用只读凭据单独建池）。语句切分与分类按查询语言注册（`sqlsplit.RegisterLanguage`、`sqlclass.RegisterLanguage`），通用对象树、catalog 层级、单元格扩展编码、文档模型的表格与结构等见 `docs/drivers.md`。
 
 ### 6.2 前端
 
-`src/drivers/<id>/index.ts` 注册：查询语言的编辑器扩展（CodeMirror 语言、补全、语句切分）、对象图标、特有面板（如 MySQL 的进程列表）。其余页面（连接表单、对象树、表格、导出）全部按服务端的 `Info` 与能力清单通用渲染。
+`src/drivers/<id>/index.ts` 用 `registerLanguage(query_language, spec)` 登记查询语言（CodeMirror 语言扩展与补全、语句切分、光标所在语句、可选的格式化、占位示例），以后驱动特有的面板也放在各自目录。其余页面（连接表单、对象树、表格、导出、通用监控与账号）全部按服务端的 `Info`、能力清单与接口返回的元数据通用渲染。
 
 ## 7. 连接
 
@@ -226,7 +233,7 @@ type Info struct {
 
 ### 7.3 连接池
 
-每个连接按「用户 × 会话类型」懒建池；空闲 10 分钟关闭；SSH 隧道与池同生命周期，多个池复用同一条 SSH 连接。
+每个连接按「catalog × 会话类型」懒建池（catalog 只有 PostgreSQL 有，默认 catalog 与空归一；驱动要求时只读会话用只读凭据单独建池，关系库只读靠会话层强制、与读写共用池）；空闲 10 分钟关闭，连接配置变化时关闭该连接的全部池；SSH 隧道与池同生命周期，多个池复用同一条 SSH 连接。
 
 ### 7.4 SQLite 文件
 
@@ -242,7 +249,8 @@ type Info struct {
 
 ### 8.2 执行
 
-- `POST /api/v1/sessions/{sid}/execute {sql, params?, max_rows?}`：按语句切分（§8.4）逐条执行，返回每条的结果（结果集 / 影响行数 / 错误、耗时）。结果集首批 500 行，游标保留在会话里，`fetch` 继续取，直到下次执行或会话关闭。
+- `POST /api/v1/connections/{cid}/sessions {db?, catalog?, read_only?}` 打开会话，返回 `{id, read_only, dialect, language, model, catalog, database}`。
+- `POST /api/v1/sessions/{sid}/execute {text, params?, max_rows?, stop_on_error?}`（`text` 是该连接查询语言的文本，旧字段名 `sql` 继续接受）：按语言切分（§8.4，非 SQL 语言见 docs/drivers.md §6）逐条执行，返回每条的结果（结果集 / 影响行数 / JSON 文档 / 文本 / 错误、耗时）。结果集首批 500 行，游标保留在会话里，`fetch` 继续取，直到下次执行或会话关闭。分类为一律禁止的语句不执行。文档结果可用 `GET /sessions/{sid}/document?row=` 取整篇文档。
 - 取消：MySQL 用另一条连接 `KILL QUERY <thread_id>`；SQLite 取消 context（sqlite3_interrupt）。
 - EXPLAIN：MySQL `EXPLAIN FORMAT=JSON`（5.7+）以树形展示，SQLite `EXPLAIN QUERY PLAN`。
 
@@ -253,7 +261,7 @@ type Info struct {
 
 ### 8.4 语句切分
 
-前后端各一份实现、同一套测试用例（JSON 文件共享）：识别单引号、双引号、反引号、`--`/`#`/`/* */` 注释、`/*! */` 条件注释、`DELIMITER` 指令、BEGIN...END 块（触发器、例程）。
+前后端各一份实现、同一套测试用例（JSON 文件共享）：识别单引号、双引号、反引号、`--`/`#`/`/* */` 注释、`/*! */` 条件注释、`DELIMITER` 指令、BEGIN...END 块（触发器、例程）。切分与分类按查询语言分派（`sqlsplit.SplitLang`、`sqlclass.ClassifyLang`），非 SQL 语言（mongo、redis、es）由驱动注册，规则见 docs/drivers.md §6。
 
 ### 8.5 结果编码
 
@@ -269,6 +277,7 @@ type Info struct {
 - 整数、小数一律以字符串传，防 JS 精度丢失；NULL 为 null；二进制为 `$bin`（base64，超过 64KB 截断带 len）；长文本超过 64KB 为 `$trunc`。
 - kind：int / decimal / float / string / text / binary / date / datetime / time / year / bool / json / enum / set / geometry / other，前端据此选编辑器与对齐方式。
 - 可编辑判断（§9.4）由服务端给出，不可编辑时 `editable.reason` 说明原因。
+- 结果的 `kind` 另有 `doc`（`doc` 字段为命令返回的 JSON）与 `text`（`text` 字段）；行来自文档时有 `model: "document"`；表格分页可带 `cursor`。非关系库的单元格另有 `{"$json": …}`、`{"$ext": 类型, "v": 文本}`、`{"$none": true}` 三种扩展编码（docs/drivers.md §4）。
 
 ## 9. 表格编辑（变更集）
 
@@ -293,6 +302,7 @@ type Info struct {
    {"op":"delete","key":{"id":"9"}}]}
 ```
 
+- 请求可带 `catalog`（PostgreSQL）。非关系库按数据模型解释键与变更（docs/drivers.md §5），返回另有 `atomic`（是否在同一事务里）与 `inserted_keys`；不能整体回滚时报告已执行到第几条。
 - 全部语句在一个事务里执行，任何一条失败整体回滚并返回失败语句序号与错误。
 - update 带 `old`：生成 `WHERE key = ? AND col <=> old`（乐观并发，防覆盖别人刚改的值）；影响行数不是 1 时整体回滚并报告「该行已被修改或删除」。
 - 参数化执行，值按列类型转换（字符串 → 数值、十六进制 → 二进制、"" 与 NULL 区分）。
@@ -518,7 +528,7 @@ SET FOREIGN_KEY_CHECKS = 1;
 | list_databases / list_tables | 库、表（可按名称模式过滤，带行数估计、大小、注释） | 是 |
 | describe_tables | 一次多张表：列、类型、可空、默认、注释、索引、外键、DDL | 是 |
 | search_schema | 跨库按名称/注释搜表与列 | 是 |
-| run_query | 只读查询；返回结果 ID、列、前 N 行、总行数（取满上限时标注）、耗时 | 是 |
+| run_query | 只读查询（参数 `query`，用该连接的查询语言；旧名 `sql` 兼容）；返回结果 ID、列、前 N 行、总行数（取满上限时标注）、耗时 | 是 |
 | read_result | 按结果 ID 分页读取、只取某些列、或在服务端做简单排序过滤 | 是 |
 | explain_query | 执行计划 | 是 |
 | execute_sql | 写入（DML/DDL），按档位确认；返回影响行数；DDL 前自动附上相关表结构 | 否 |
@@ -645,13 +655,14 @@ internal/
   realtime    WebSocket
   netsafe     出站地址策略
   netdial     SSH 隧道、SOCKS5、HTTP 代理拨号
-  driver      驱动接口与注册表；driver/mysql、driver/sqlite
-  sqlsplit    语句切分
-  sqlclass    语句分类（只读判断、表引用解析）
+  driver      驱动接口与注册表（数据模型、对象树、查询会话、单元格编码、表格浏览与编辑、结构、设计器、监控与账号，见 docs/drivers.md §12）；
+              driver/mysql、driver/sqlite；driver/drivertest/memdoc 是只在测试里注册的内存文档驱动（通用路径的参考实现）
+  sqlsplit    语句切分（按查询语言注册与分派）
+  sqlclass    语句分类（只读判断、表引用解析；按查询语言注册与分派）
   conns       连接配置、连接池、会话、执行、变更集
   sqldump     自研导出导入器
-  dumptools   mysqldump 下载与调用
-  backup      计划、执行、保留、还原、校验、下载；backup/target 存储目标；backup/cryptstream
+  dumptools   客户端工具族（mysql 的 mysqldump / mysql；postgres、mongo 的清单分节与查找安装）的下载与调用
+  backup      计划、执行、保留、还原、校验、下载（按驱动注册的备份方式 Kit 分派）；backup/target 存储目标；backup/cryptstream
   health      健康检查
   notify      通知渠道
   llm         模型供应商
@@ -666,6 +677,7 @@ internal/
   selfupdate  在线升级
   version     版本
   logx        日志
+  desktop     原生客户端的公共核心：stdio RPC、本机内核（进程内调用）、远程服务器代理、对外服务（docs/desktop.md）
 ```
 
 ## 23. 备份/健康检查/通知接口
@@ -677,8 +689,8 @@ internal/
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
 | GET | `/kinds` | viewer | 存储目标类型与表单字段 `{kinds:[{id,name,name_en,fields:[{key,label,label_en,type,required,secret,default,placeholder,help,options}],admin_only,network,oauth}], is_instance_admin}`；顺序 local、sftp、webdav、ftp、smb、s3、cos、oss、azure、baidu |
-| GET | `/methods?connection=` | viewer + 读 | 该连接可用的备份方式 `{methods:[{id,available,default,reason,warnings}]}`。MySQL：mysqldump（本平台没有可用 mysqldump 时 available=false 并说明原因，例如 Win10 ARM）、lemi；MariaDB 默认 lemi 并给出警告。SQLite：sqlite_file（默认）、lemi |
-| GET / PUT | `/settings` | viewer / admin | 空间备份设置 `{verify_connection_id}`：还原校验用的 MySQL 连接（必须本空间、非只读） |
+| GET | `/methods?connection=` | viewer + 读 | 该连接可用的备份方式 `{methods:[{id,available,default,reason,warnings}], select_databases, verify_connection}`（按驱动注册的备份方式 Kit，docs/drivers.md §12.10）。MySQL：mysqldump（本平台没有可用 mysqldump 时 available=false 并说明原因，例如 Win10 ARM）、lemi；MariaDB 默认 lemi 并给出警告。SQLite：sqlite_file（默认）、lemi |
+| GET / PUT | `/settings` | viewer / admin | 空间备份设置 `{verify_connection_id, verify_connections}`：还原校验用的 MySQL 连接，以及其他驱动的校验连接（驱动 ID → 连接 ID）；都必须是本空间同类型、非只读的连接 |
 | GET | `/targets` | viewer | `{targets:[{id,name,kind,created_at,updated_at,usage:{files,bytes},config?,secrets_set?}]}`；`config` 只给空间 admin |
 | POST | `/targets` | admin（local 类型要求实例管理员） | `{name,kind,config:{...}}`，只校验配置、不连网 |
 | POST | `/targets/test` | admin | 用未保存的表单测试 `{id?,name,kind,config,clear?}`；带 id 时沿用已保存的密钥 |
@@ -821,7 +833,7 @@ NotifyTask(ctx, n tasks.TaskNotification) error
   - 「完全放开」→ 全自动；
   - 事务控制、`USE`、只读语句不需要审批。
 - 需要审批时按调用方处理：内置智能体弹审批卡片（§24.4 `approval` 事件）；MCP 由外部智能体自己的确认机制把关（自动放行），但档位落到「逐条确认」时拒绝写入（MCP 授权本身不能选「逐条确认」，§24.7）；定时任务一律拒绝。
-- 审批卡片字段：`tool, key, connection_id, connection_name, driver, production(env=prod), db, sql, class(dml|ddl|admin|call|other|session), keyword, tables, dangerous, reason, estimate（MySQL 增删改用 EXPLAIN 估算扫描行数）, related_ddl（{库.表: 建表语句}）, ai_level, explanation（智能体写的 reason）`。
+- 审批卡片字段：`tool, key, connection_id, connection_name, driver, production(env=prod), catalog, db, language（命令的查询语言）, sql（命令原文）, class(dml|ddl|admin|call|other|session), keyword, tables, dangerous, reason, estimate（MySQL 增删改用 EXPLAIN 估算扫描行数）, related_ddl（{库.表: 建表语句}）, ai_level, explanation（智能体写的 reason）`。分类带 `confirm` 的命令（删除整个库、清空全部键、删除索引）在任何档位都弹审批，`key` 为空（「总是允许」只放行这一次）；MCP 与定时任务一律拒绝这类命令。
 - 审计：每条执行的 SQL 由 `conns.Exec` 记审计，来源 `agent` / `mcp` / `task`；图表创建、报告创建修改、授权与令牌变化另有审计。
 
 ### 24.3 智能体会话接口
@@ -964,8 +976,8 @@ WebSocket 消息 `{"t":"run_event","d":{"run_id","conversation_id","seq","type",
 
 | 工具 | data |
 |---|---|
-| `list_connections` | `{connections:[{id, name, driver, env, ai_level, read_only, allow}]}` |
-| `run_query` | `{result_id, connection_id, db, sql, title, columns, rows（前 ≤100 行）, row_count, truncated, duration_ms}` |
+| `list_connections` | `{connections:[{id, name, driver, env, ai_level, read_only, allow, language, model}]}` |
+| `run_query` | `{result_id, connection_id, db, sql, title, columns, rows（前 ≤100 行）, row_count, truncated, duration_ms}`（参数 `query`，旧名 `sql` 兼容；可带 `catalog`） |
 | `read_result` | `{result_id, columns, rows, total}` |
 | `explain_query` | `{format:"json", plan}` 或 `{format:"table", columns, rows}` |
 | `execute_sql` | `{connection_id, statements:[{statement, kind, affected, error, duration_ms, class}]}` |

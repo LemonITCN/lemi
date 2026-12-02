@@ -109,6 +109,9 @@ func (s *Server) handleAdminUserUpdate(w http.ResponseWriter, r *http.Request) e
 		return err
 	}
 	me := UserOf(r)
+	if u.LocalOwner && ((req.Role != nil && *req.Role != u.Role) || (req.Status != nil && *req.Status != u.Status)) {
+		return apperr.Bad("%s", accounts.ErrLocalOwner.Error())
+	}
 	if req.DisplayName != nil {
 		u.DisplayName = strings.TrimSpace(*req.DisplayName)
 	}
@@ -158,6 +161,9 @@ func (s *Server) handleAdminUserDelete(w http.ResponseWriter, r *http.Request) e
 	if err != nil {
 		return apperr.NotFound("用户")
 	}
+	if u.LocalOwner {
+		return apperr.Bad("%s", accounts.ErrLocalOwner.Error())
+	}
 	if err := s.Accounts.DeleteUser(r.Context(), id); err != nil {
 		return apperr.Bad("%s", err.Error())
 	}
@@ -172,6 +178,9 @@ func (s *Server) handleAdminResetPassword(w http.ResponseWriter, r *http.Request
 	u, err := s.Accounts.UserByID(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
 		return apperr.NotFound("用户")
+	}
+	if u.LocalOwner {
+		return apperr.Bad("本机所有者不能经网络登录，没有口令可以重置")
 	}
 	pw := tempPassword()
 	hash, err := auth.HashPassword(pw)
@@ -194,6 +203,9 @@ func (s *Server) handleAdminResetTOTP(w http.ResponseWriter, r *http.Request) er
 	u, err := s.Accounts.UserByID(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
 		return apperr.NotFound("用户")
+	}
+	if u.LocalOwner {
+		return apperr.Bad("本机所有者不能经网络登录，不使用两步验证")
 	}
 	if err := s.Auth.ResetTOTP(r.Context(), u.ID); err != nil {
 		return err

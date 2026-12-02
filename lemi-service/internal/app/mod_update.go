@@ -82,6 +82,8 @@ func init() {
 func (a *App) canAutoUpdate() (bool, string, string) {
 	u := a.Updater()
 	switch {
+	case a.desktop:
+		return false, "desktop", "原生客户端的内核随客户端一起升级：在客户端的「设置 → 关于」里检查新版本"
 	case a.Cfg.InDocker:
 		return false, "docker", "Docker 部署不在容器里自升级：拉取新镜像后重建容器（docker compose pull && docker compose up -d）"
 	case !selfupdate.Supported(u.GOOS, u.GOARCH):

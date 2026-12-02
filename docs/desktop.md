@@ -33,6 +33,11 @@
 - 界面启动时拉起核心：`lemi-core desktop --rpc stdio [--data <目录>] [--lang zh-CN|en]`，用管道通信。核心的标准输出**只**用于协议，日志写 `<数据目录>/logs/` 与标准错误。
 - 界面退出（或管道断开）时核心正常关闭：停止对外服务、关闭连接池、回滚未提交事务、写快照。核心发现标准输入读到 EOF 也立即退出，不留孤儿进程。
 - 核心崩溃：界面显示「核心已退出」并提供「重新启动」，重启后重新握手（§4.3）、重新登录远程服务器（设备令牌仍有效时自动）。
+- 实现约定（`lemi-service/internal/desktop`、`cmd/lemi/desktop.go`）：
+  - 核心把真正的标准输出留给协议，并把进程里的 `os.Stdout` 换成标准错误，任何代码误写标准输出都不会弄坏协议；Unix 上接住 SIGPIPE，界面先退出时写操作返回错误、核心照常走正常关闭流程。收到 SIGINT / SIGTERM 同样正常关闭。
+  - 退出顺序：不再接受新请求（之后的请求回 `core_not_ready`）→ 取消进行中的请求并最多等 5 秒 → 断开远程服务器 → 停止对外服务（会话保留，下次启动按设置重新打开）→ 停止后台任务 → 写元数据库快照 → 关闭全部服务（回滚未提交事务、关闭连接池）。
+  - 同一个数据目录已有核心在运行（`desktop.lock` 被占用）时，核心写一条事件 `{"ev":"core.fatal","p":{"code":"locked","message":"…"}}` 后以非零状态退出。界面一般不会遇到（界面自己是单实例），遇到时提示「另一个 Lemi 正在使用数据目录」。
+  - 核心启动后立刻开始读请求；本机内核在后台启动，`core.hello` 等它启动完再返回。内核启动失败时 `core.hello` 回 `core_not_ready`（message 是原因），核心不退出，界面可以用 `core.strings`、`core.logs` 显示原因后 `core.shutdown`。
 
 ### 2.2 程序位置
 
@@ -59,9 +64,13 @@
   kernel/              本机内核的数据目录（结构同 spec §3.1：lemi.db、master.key、snapshots/ …）
   client.json          客户端设置（§9.6）与远程服务器清单（不含任何密钥）
   secrets.db           远程服务器的设备会话令牌、受信证书指纹（用 kernel/master.key 派生的密钥 AES-256-GCM 加密，0600）
-  logs/                核心日志
-  desktop.lock         单实例锁
+  logs/                核心日志 core.log（10 MB 轮转，保留 3 份；本机内核的日志也写在这里，不另写 kernel/logs）
+  desktop.lock         单实例锁（同一个数据目录只允许一个核心）
 ```
+
+- `client.json`：`{"version": 1, "settings": {…§9.6…}, "servers": [{"id", "name", "url", "color", "username"（最近登录用的用户名，登录框预填）, "added_at"}]}`，0600，写临时文件再改名。文件坏了时改名为 `client.json.broken` 并使用默认设置。
+- `secrets.db` 不是 SQLite，是一个整体加密的文件：8 字节魔数 `LEMISEC1` + 12 字节随机数 + AES-256-GCM 密文（明文是 `{"v":1,"sessions":{服务器 ID: lemi_session 令牌},"pins":{"https://主机:端口": 指纹}}`），密钥 = HKDF-SHA256(kernel/master.key, "lemi/desktop/secrets/v1")。主密钥换了或文件坏了解不开时从空开始（远程服务器要重新登录、自签名证书要重新确认），不影响本机内核。里面的值只在核心内部使用，任何方法都不返回它们，也不写日志。
+- 本机内核的配置同服务器版：`kernel/lemi.toml` 与 `LEMI_*` 环境变量照常生效（例如 `LEMI_SQLITE_DIRS` 指定允许打开的 SQLite 目录），但不出初始化令牌、不检查在线升级（客户端自己升级，§11.3）；对外服务的监听与证书只看 §5.2 的设置，不看 `LEMI_LISTEN`、`LEMI_TLS_*`。
 
 单实例：同一用户只允许一个界面实例；第二次启动时把参数（例如打开的 .sqlite 文件）交给已运行的实例并激活它的窗口（macOS 由系统保证；Windows 用命名互斥量 + 命名管道；Linux 用 GApplication 的 D-Bus 单实例）。
 
@@ -71,13 +80,16 @@
 - 每台服务器下面按 spec 的模型展开：工作空间 → 连接（可按文件夹分组）→ 库/模式 → 对象。本机内核默认只有一个工作空间「本机」，用户仍可新建多个空间（例如开了对外服务后给同事用）。
 - 界面打开的每个标签都带 `server` 字段；同时可以开着本机和多台服务器的标签。所有 REST 调用都写成「对某台服务器发请求」（§4.5 `api`），本机与远程在界面代码里没有区别。
 - 服务器状态：`connecting`、`connected`、`auth_required`（需要登录 / 会话过期）、`offline`（网络断开，自动重连中）、`error`（证书不受信、版本不兼容等，附原因）。本机永远是 `connected`（核心起不来时整个客户端不可用）。
-- 版本兼容：远程服务器的版本取自 `/api/v1/bootstrap`。核心声明自己能对接的最低服务器版本（`MinServerVersion`）；更低时状态为 `error`，提示升级服务器。服务器比客户端新时照常连接，界面遇到不认识的字段忽略即可。
+  - `auth_required` 时 Server 与 `server.state` 带 `stage`：`""`（没有会话，弹登录框）、`totp`（输入两步验证码或恢复码）、`totp_setup`（必须先绑定两步验证）、`must_change_password`（必须先改口令）。登录流程进行中关掉了登录框的，界面按 `stage` 接着显示对应的一步。
+  - `error` 时带 `error_code`（`tls_untrusted`、`version_unsupported`、`bad_request` 即「这个地址不是 Lemi 服务器」）与 `error_extra`（`tls_untrusted` 的证书信息，§4.4）；`offline` 的 `error_code` 为 `server_offline`，`error` 是可读原因。
+  - 连接循环：取 `/api/v1/bootstrap` → 已登录（阶段 done 且不必改口令）就建 WebSocket 并保持 → 断开后 1、2、4 … 30 秒退避重连（`servers.reconnect` 立即重试）；需要登录、证书不受信、版本太旧时停下来等用户操作（登录、`servers.trust`、`servers.reconnect`），不空转。
+- 版本兼容：远程服务器的版本取自 `/api/v1/bootstrap`。核心声明自己能对接的最低服务器版本（`MinServerVersion`）；更低时状态为 `error`，提示升级服务器。服务器比客户端新时照常连接，界面遇到不认识的字段忽略即可。当前 `MinServerVersion` 为 `0.1.0`（比较 x.y.z，忽略 `-dev` 一类后缀；解析不了的版本号按可以连接处理）。旧服务器不认识登录请求里的 `client` 字段时照常登录，只是得到普通的浏览器会话（12 小时空闲失效）。
 
 ## 4. RPC 协议
 
 ### 4.1 帧
 
-- 标准输入/输出上，一行一条 UTF-8 JSON（紧凑编码，不含原始换行），即 NDJSON。单条消息不设上限（结果集按页传，单条一般几十 KB 到几 MB）。
+- 标准输入/输出上，一行一条 UTF-8 JSON（紧凑编码，不含原始换行），即 NDJSON。单条消息上限 512 MB（结果集按页传，单条一般几十 KB 到几 MB）。
 - 三种消息：
 
 ```jsonc
@@ -92,7 +104,14 @@
 
 - `id` 由界面分配（正整数、单调递增），核心按完成先后回复，可乱序。
 - 取消：`{"id": 18, "m": "cancel", "p": {"target": 17}}`。被取消的请求回 `e.code = "canceled"`。
-- 错误码沿用服务端（spec §18），核心自己的错误码：`core_not_ready`、`server_unknown`、`server_offline`、`auth_required`、`tls_untrusted`、`version_unsupported`、`bad_request`、`canceled`、`io_error`。
+- 错误码沿用服务端（spec §18），核心自己的错误码：`core_not_ready`、`server_unknown`、`server_offline`、`auth_required`、`tls_untrusted`、`version_unsupported`、`bad_request`、`canceled`、`io_error`，以及实现中补充的 `timeout`（超过 `timeout_ms`）、`not_implemented`（方法存在但这个构建没有接上，例如渲染引擎）、`internal`（核心内部错误，message 是原因）。
+- 帧的细节：
+  - 每条消息以 `\n` 结尾；核心写出的 JSON 不转义 `<>&`，字符串里的换行一律是 `\n` 转义，内嵌的原始 JSON（接口响应体、服务器推送）也会被压缩成一行。界面发来的超过 512 MB 的一行整行丢弃。
+  - 成功响应一定带 `r`（没有内容时是 `{}`）；`e` 的 `status` 是 HTTP 状态（核心自己的错误没有），`extra` 原样来自服务端错误体或核心附加的信息。
+  - 不是合法 JSON 的行、没有合法 `id`（必须是正整数，字符串不行）的请求直接忽略（记日志，不回复）；`p` 缺省按 `{}` 处理；未知方法回 `bad_request`；同一个 `id` 还在处理中时又来一个，后来的回 `bad_request`。
+  - `cancel` 回 `{"canceled": true|false}`（目标不存在或已结束为 false）；被取消的请求回 `e.code = "canceled"`。
+  - `core.shutdown` 先回 `{}`，随后核心退出（界面等标准输出结束即可）。
+  - 注入的方法（渲染引擎）返回 `*desktop.Error` 或 `*apperr.Error` 时按其 code / message 回给界面；处理函数崩溃回 `internal`，核心不受影响。
 
 ### 4.2 线程约定
 
@@ -103,14 +122,18 @@
 
 | 方法 | 参数 | 返回 |
 |---|---|---|
-| `core.hello` | `{ui: "macos"\|"windows"\|"linux", ui_version, os_version, lang, theme: "light"\|"dark", metrics}` | `{version, protocol: 1, data_dir, servers, settings, strings_hash}` |
-| `core.strings` | `{lang}` | `{lang, strings: {键: 文本}}`（§8.1） |
+| `core.hello` | `{ui: "macos"\|"windows"\|"linux", ui_version, os_version, lang, theme: "light"\|"dark", metrics}` | `{version, protocol: 1, data_dir, servers, settings, strings_hash, lang（生效的界面语言）, ui, min_server_version}`；等本机内核启动完才返回 |
+| `core.strings` | `{lang}` | `{lang, strings: {键: 文本}, hash}`（§8.1；hash 与 hello 的 strings_hash 相同时可以用缓存） |
 | `core.icons` | `{}` | `{icons: {名: Icon}}`（§8.2） |
 | `core.palette` | `{theme}` | 颜色表（§8.3） |
 | `core.settings.get` / `core.settings.set` | `{}` / 部分字段 | 客户端设置（§9.6） |
 | `core.set_theme` | `{theme, metrics?}` | `{}`（系统切换深浅色、字体大小变了时调用；之后的绘制指令按新主题出） |
 | `core.shutdown` | `{}` | `{}`，随后核心退出 |
-| `core.logs` | `{tail}` | 最近日志（「关于 → 诊断」用） |
+| `core.logs` | `{tail?, follow?}` | `{lines: [{at, level: debug\|info\|warn\|error, text}], data_dir, at}`：最近 `tail` 行（默认 200，内存里保留 2000 行）；`follow: true` 之后每行日志发一个 `core.log` 事件（内容同 lines 的一项），`follow: false` 停止（「关于 → 诊断」打开与关闭时调用） |
+
+- 生效的界面语言：客户端设置的 `lang`（zh-CN / en）> hello 里的 `lang`（中文系统 zh-CN，其余 en）> 启动参数 `--lang` > zh-CN。`theme` 只认 `dark`，其他按 `light`。
+- `core.hello` 可以重复调用（界面重新加载时），每次都会把 `theme`、`metrics` 交给渲染引擎。远程服务器的连接在本机内核启动后就开始，`server.state` 事件可能早于 hello 的响应到达，界面任何时候都要能处理事件。
+- `os_version` 只用于远程请求的 User-Agent（`Lemi-Desktop/<版本> (<os_version>)`，只保留可见 ASCII，最长 64 字符）。
 
 `metrics` 是界面字体的度量，核心排版（图表、Mermaid、ER、Markdown 表格宽度估算）用它测量文字：
 
@@ -137,7 +160,8 @@
 | `servers.totp_confirm` | `{id, code}` | `{recovery_codes: [...], stage}` |
 | `servers.change_password` | `{id, old, new}` | `{stage}`（必须改密码时） |
 | `servers.logout` | `{id}` | 吊销远程会话并清除本地令牌 |
-| `servers.reconnect` | `{id}` | 立即重连 |
+| `servers.reconnect` | `{id}` | 立即重连（关闭空闲连接；不在 connected 状态时同时断开实时通道） |
+| `servers.presence` | `{id, visible, workspace}` | 同网页版的 presence：窗口是否在前台、当前工作空间（智能体的工作区工具优先发给前台的连接）。可选 |
 
 `Server`：
 
@@ -149,7 +173,16 @@
  "service": {"enabled": false, "listen": "", "urls": []}}
 ```
 
-`QR`：`{"size": 33, "bits": "<base64，按行从左到右、从上到下每格一位，1 为黑>"}`，三端照位图画，不需要二维码库。
+`QR`：`{"size": 33, "bits": "<base64，按行从左到右、从上到下每格一位，1 为黑>"}`，三端照位图画，不需要二维码库。精确布局：第 i 格（i = y × size + x）在第 ⌊i/8⌋ 个字节的第 7 − i mod 8 位（高位在前），行与行之间不补齐；`size` 不含四周的空白区，画的时候四周各留 4 格白边。纠错等级 M。
+
+服务器管理的实现细节：
+
+- `Server` 的字段：`id`、`kind`（`local` / `remote`）、`name`、`url`（远程为规范化后的 `https://主机[:端口]`，默认端口省略）、`color`、`state`、`stage`、`error`、`error_code?`、`error_extra?`、`version`、`user`（`{id, username, display_name, is_admin}` 或 null）、`bootstrap`（该服务器 bootstrap 的完整内容，去掉了 `csrf` 与 `recovery_codes`；远程是最近一次取到的，本机每次现取）、远程另有 `username`（最近登录用的用户名）与 `insecure`（明文 http 且不是本机 / 内网地址，界面显示警告），本机另有 `service`（§5.2 的状态）。本机的 `name` 按界面语言是「本机」/「This computer」（文案键 `server.local`）。
+- 地址只接受 `http(s)://主机[:端口]`，不带路径、查询、用户信息（Lemi 不支持装在子路径下）；不写协议时按 https。`servers.add` 先探测 `/api/v1/bootstrap`，失败时不保存：连不上 `server_offline`，证书不受信 `tls_untrusted`，不是 Lemi 服务器 `bad_request`，版本太旧 `version_unsupported`，服务器返回跳转（例如 http 跳到 https）时回 `http_3xx` 且 `extra.location` 是跳转地址（核心不跟随跳转）。名称为空时用主机名；同一个地址可以添加多次（不同账号各用各的 Cookie 罐）。
+- 证书：没有固定指纹时按系统信任链与主机名校验（公网 CA 签发的证书正常轮换不受影响，不固定）；系统不信任时回 `tls_untrusted`，`extra` 为 `{fingerprint, subject, issuer, not_after（Unix 毫秒）, reason, changed: false}`。指纹是证书 DER 的 SHA-256，写成 `SHA256:<base64 无填充>`（与 SSH 主机指纹同一写法）。`servers.trust {id?, url, fingerprint}` 先确认服务器此刻出示的证书就是这个指纹（不一致回 `tls_untrusted`，`extra` 是实际出示的证书），再按地址（`scheme://主机:端口`）固定，同一地址的服务器共用。固定后只认这一张证书（不再看系统信任链与主机名），证书一变就拒绝：请求回 `tls_untrusted`（`extra.changed = true`，`extra.pinned` 是之前确认的指纹），服务器状态进入 `error`；用户核对后用 `servers.trust` 确认新指纹，连接自动恢复（会话还在时不用重新登录）。不带 `id` 的 `servers.trust` 用于添加前确认，之后再调 `servers.add`。
+- `servers.update` 改地址时：尽力注销旧地址上的会话，清除本地会话令牌，没有别的服务器使用旧地址时删除它的受信指纹，然后按新地址重新连接（不探测，结果看状态）。`color` 只接受 `#rgb` / `#rrggbb` 或空。
+- `servers.reorder {ids}`：远程服务器的新顺序，必须恰好包含全部远程服务器（`local` 永远在第一个，写不写都行）。
+- `servers.remove`、`servers.logout` 都会尽力注销远程会话（最多等 5 秒，失败不报错）并清除本地令牌。
 
 ### 4.5 调用服务端接口
 
@@ -162,24 +195,50 @@
 - 本机：核心直接调用内核的 HTTP 处理器，身份是本机所有者（§5.1），不经网络、不走 Cookie 与 CSRF。
 - 远程：核心带会话 Cookie、`X-Lemi-CSRF`、`Origin: <服务器地址>`、`User-Agent: Lemi-Desktop/<版本> (<系统>)` 请求；收到 401 时把服务器状态改为 `auth_required` 并发事件。
 - 界面里每一个功能都直接照网页版（lemi-console）对同一个接口的用法调用 `api`：页面怎么调接口、字段含义，以 lemi-console 源码与 spec 为准。
+- 实现细节：
+  - `method` 缺省 GET，只接受 GET / POST / PUT / PATCH / DELETE / HEAD；与网页版一致，POST / PUT / PATCH 没有 `body` 时发 `{}`。
+  - `path` 必须以 `/api/` 开头，不能有 `.`、`..` 段或 `//`；`query` 的值可以是字符串、数字、布尔或它们的数组（数组展开为同名的多个参数），与 path 里自带的查询参数合并。
+  - `headers` 不能设置 Host、Cookie、Origin、Referer、Authorization、Content-Type、Content-Length、X-Lemi-CSRF、X-Lemi-Conn、X-Lemi-Upload、X-Forwarded-* 等由核心决定的头（回 `bad_request`）；可以用来传 `X-Lemi-Report-Password`、`Accept` 之类。
+  - 核心自动带 `X-Lemi-Conn`（这台服务器实时通道的连接 ID），智能体的工作区工具（§4.6）因此发到这个客户端。
+  - 返回 `{status, body, headers}`：`body` 是 JSON 时为解析后的值（数字精度原样保留），空响应为 `null`，文本为 `{"$text": "…"}`，非 UTF-8 的二进制为 `{"$base64": "…"}`（大文件请用 `file.api_to_file`）。`headers` 只有 `content-type`、`content-disposition`、`content-length`、`etag`、`last-modified`、`retry-after` 中存在的几个（小写键）。响应体上限 256 MB。
+  - 状态 ≥ 400：`e = {code, message, status, extra}`，服务端错误体不是标准格式时 `code` 为 `http_<状态>`。远程服务器回 401 且错误码是 `unauthorized` / `session_invalid` / `mfa_required` 时，核心丢掉本地会话、服务器状态改为 `auth_required`、断开实时通道，并回 `code = "auth_required"`（`extra.server_code` 是原错误码）；其他 401（例如 `/me/reauth` 口令错误 `bad_credentials`、公开报告 `password_required`）原样返回，不影响登录状态。403 `must_change_password` / `totp_setup_required` 时服务器状态改为 `auth_required` 并带对应的 `stage`。
+  - 网络错误回 `server_offline`；`timeout_ms` 到了回 `timeout`；证书问题回 `tls_untrusted`（§4.4）。服务器返回 3xx 时回 `http_3xx`（`extra.location`），核心不跟随跳转（避免把 CSRF 头带到别的主机）。
+  - 本机的进程内请求：Host 为对外服务的地址（开着时是 `localhost:<端口>`，ACME 模式为第一个域名），对外服务用 HTTPS 时请求按 HTTPS 处理，接口里按请求推断出来的链接（MCP 配置片段等）因此可用；没开对外服务时 Host 为 `localhost`。
 
 ### 4.6 实时事件
 
 | 事件 | 内容 |
 |---|---|
-| `server.state` | `{server, state, error?, user?}` |
-| `server.event` | `{server, t, d}`：服务器 WebSocket 上的每条消息原样转发（`health`、`backup_progress`、`run_event`、`client_call`、`notice` 等，spec §18） |
-| `file.progress` | `{op, done, total}`（§7） |
-| `service.state` | `{enabled, listen, urls, error?}`（§5.2） |
-| `core.log` | `{level, text}`（只在界面打开诊断面板时发，见 `core.logs`） |
+| `server.state` | `{server, state, stage, error, error_code?, error_extra?, user?}`（见下） |
+| `server.event` | `{server, t, d}`：服务器 WebSocket 上的每条消息原样转发（`health`、`backup_progress`、`run_event`、`client_call`、`notice` 等，spec §18）；核心自己处理的 `hello`（连接 ID）与 `pong` 不转发 |
+| `file.progress` | `{op, done, total, finished?}`（§7） |
+| `service.state` | 与 `service.get` 的返回相同（§5.2） |
+| `core.log` | `{at, level, text}`（只在界面打开诊断面板时发，见 `core.logs`） |
+| `core.fatal` | `{code, message}`：核心无法继续运行、即将退出（目前只有 `locked`，§2.1） |
+
+`server.state`：`stage`、`error_code`、`error_extra` 的含义见 §3，`user` 只在 `connected` 时带（字段同 Server.user）。只在状态有变化时发。
 
 - 核心对每台已登录的服务器保持一条 WebSocket（本机是进程内订阅），断开后 1、2、4…最长 30 秒退避重连，重连成功发 `server.state`。
 - 浏览器端工具：服务器发来的 `client_call`（spec §16.5、§24.6）经 `server.event` 交给界面执行，界面执行完调用 `client_result {server, id, result? , error?}` 回传。界面实现与网页版相同的四个 `workspace_*` 工具（打开表格、在控制台执行、改视图、读视图），语义与字段完全照 spec §16.5.1。
 - 智能体运行事件断线续传：核心发现 WebSocket 重连后，对界面登记关注的运行（`agent.watch {server, run_id, after}`）用 `GET /agent/runs/{id}/events?after=` 补发漏掉的事件，再回到实时推送；界面只看到连续的 `run_event`。
+- 实现细节：
+  - `agent.watch {server, run_id, after, conversation_id?}` → `{}`：登记后**立即**从 `after` 补发一次（打开一个正在运行的会话时，用 `GET /agent/conversations/{id}` 的 `active_run.resume_from` 作为 `after`），之后每次实时通道重连再补发。本机也可以用（进程内 SSE）。
+  - 关注中的运行，`run_event` 按 `seq` 严格连续地转发：重复的丢掉，跳号的先缓存，等补发补齐后按序发出；补发结束仍补不齐时（例如服务端已经不保留那段事件）把缓存按序发出并记日志，不会卡住。补发出来的事件与实时推送同形（核心补上 `run_id`、`conversation_id`）。
+  - 收到 `run_done` 后自动取消关注；`agent.unwatch {server, run_id}` → `{}` 手动取消；运行已经不在服务端内存里（早就结束了）时自动取消。没关注的运行的 `run_event` 原样转发。
+  - `client_result {server, id, result?, error?}` → `{}`：`result` 是任意 JSON，`error` 是字符串（工具不存在或执行出错）。远程服务器实时通道没连上时回 `server_offline`（服务端 2 分钟收不到结果会让工具失败）。
 
 ### 4.7 方法总表
 
 除 §4.3–§4.6 外：§5（本机内核与对外服务）、§7（文件）、§8（公共引擎）。所有方法名用小写与点号；参数与返回字段用 snake_case。
+
+| 归属 | 方法 |
+|---|---|
+| 公共核心（internal/desktop） | `cancel`、`core.hello`、`core.strings`、`core.settings.get`、`core.settings.set`、`core.set_theme`、`core.shutdown`、`core.logs`、`servers.*`（list / add / trust / update / remove / reorder / login / totp / totp_setup / totp_confirm / change_password / logout / reconnect / presence）、`api`、`client_result`、`agent.watch`、`agent.unwatch`、`service.get` / `set` / `create_admin`、`file.*`、`lang.complete`、`lang.invalidate`、`selftest.seed` |
+| 渲染引擎（internal/render，经 `desktop.Options.Methods` 接入） | `core.icons`、`core.palette`、`render.*`、`md.parse`、`lang.tokens` / `split` / `statement_at` / `format` / `signature`、`grid.*`；没有接上时回 `not_implemented` |
+
+接线（`cmd/lemi/desktop.go`）：`desktop.Options` 的 `Methods map[string]desktop.Handler`（`Handler = func(ctx, params json.RawMessage) (any, error)`）、`Complete func(language, text string, pos int, schema map[string]any) (any, error)`（`lang.complete` 取到结构快照后调用）、`SetEnv func(theme string, metrics json.RawMessage)`（`core.hello` 与 `core.set_theme` 时调用，`metrics` 为空表示不变）。与内置方法重名时以内置为准。
+
+Go 的参考客户端：`lemi-service/internal/desktop/rpctest`（发请求、等响应、取消、收事件；`rpctest.StartCore` 在进程内起一个核心），三端可以对照它的消息格式；`internal/desktop/*_e2e_test.go` 是完整的调用示例（登录全流程、文件、对外服务、证书固定）。
 
 ## 5. 本机内核与对外服务
 
@@ -188,18 +247,42 @@
 - 本机内核首次启动时自动创建实例管理员 **本机所有者**（用户名 `local`，显示名「本机」/「This computer」），标记 `local_owner`：随机密码、不能经网络登录（登录接口对它一律回「用户名或密码错误」）、不要求两步验证、不出现在可删除用户里。同时创建工作空间「本机」，所有者为它。
 - 界面经进程内通道调用时，内核把请求身份设为本机所有者（会话阶段 = 已完成，免 CSRF）。审计照常记录，来源 IP 记为 `local`。
 - 本机内核不打印初始化令牌、不出初始化页。
+- 实现细节：
+  - 用户表加 `local_owner` 列（迁移 `002_desktop.sql`，同一个库最多一个）。用户名一般是 `local`（数据目录里已有同名普通账号时用 `local-2` …），显示名与工作空间名按启动参数 `--lang` 取「本机」/「This computer」。口令是 48 位随机串、不保存在任何地方。
+  - 「不能经网络登录」做在认证层：登录接口对它的回应与「用户不存在」完全一致（同样的限速与锁定）；不能给它建会话；万一库里有它的会话（人为改数据）也不认。管理接口不能删除、停用、改角色、重置口令或两步验证（回 400）；用户列表里带 `local_owner: true`，界面据此标注。
+  - 进程内入口是 `web.Server.LocalHandler(本机所有者 ID)`：身份放在只有 web 包能设置的 context 键里，经网络到达的请求不可能带上它；对外监听与进程内共用同一套路由与中间件。进程内请求视为刚做过二次验证（re-auth），敏感操作不再要求输口令（本机所有者没有口令可输）；不能升级 WebSocket（实时消息走下面的虚拟连接）。
+  - 实时消息：`realtime.Hub.Attach` 给本机所有者登记一个进程内的「虚拟浏览器连接」，与 WebSocket 连接一样接收推送、参与 `client_call` 分发；推送经 `server.event {server: "local"}` 转给界面。
+  - 本机所有者可以像其他用户一样建 MCP 个人访问令牌（打开对外服务后，同机的 Claude Code 等可以用它经 `/mcp` 访问，档位按授权限制）。
 
 ### 5.2 对外服务
 
 | 方法 | 参数 | 返回 |
 |---|---|---|
-| `service.get` | `{}` | `{enabled, listen, public_url, tls_mode, urls, admin_exists, error?}` |
+| `service.get` | `{}` | `{enabled, running, listen, public_url, tls_mode, tls_cert, tls_key, acme_domains, acme_email, urls, admin_exists, restart_required, address?, scheme?, error?, warning?}` |
 | `service.set` | `{enabled, listen?, public_url?, tls_mode?, tls_cert?, tls_key?, acme_domains?, acme_email?}` | 同上；打开时立即在 `listen`（默认 `0.0.0.0:7700`）上启动完整的 Web 服务（网页版界面 + API + MCP），关闭时停止监听（已建立的会话失效） |
 | `service.create_admin` | `{username, password, email?}` | 打开对外服务前，若除本机所有者外还没有任何可经网络登录的实例管理员，界面先要求建一个（首次网页登录时按 spec §5.1 强制绑定两步验证） |
 
 - 对外服务与 `lemi serve` 完全一致：同一套安全策略（spec §5）、同一个数据目录（`kernel/`）。本机界面与外部访问看到的是同一份数据。
 - 设置持久化在本机内核的系统设置里；客户端下次启动时按设置自动打开。
 - 打开对外服务时，关闭窗口的行为按 §9.5 处理。
+- 实现细节：
+  - 设置存在本机内核的系统设置里（键 `desktop.service`）。`enabled` 是用户的选择，`running` 是实际是否在监听；`address` 是实际监听地址（端口写 0 时为系统分配的端口），`scheme` 为 http / https；`urls` 是访问地址（设置了对外地址时排第一；监听 `0.0.0.0` 时列出本机各网卡的 IPv4 地址与 `localhost`；ACME 模式为各域名）。
+  - `tls_mode`：`off`（默认）/ `manual`（`tls_cert`、`tls_key` 是证书与私钥文件的绝对路径）/ `acme`（`acme_domains` 至少一个，`acme_email` 可选；HTTP-01 验证与跳转固定用 80 端口）。证书文件在打开时加载，加载失败即打开失败。
+  - `service.set` 只改传了的字段。打开失败（端口被占用、证书加载失败等）时恢复原来的监听，设置不变，回 `bad_request`（message 是原因）。成功后保存设置并发 `service.state`。修改监听地址、证书时会重启监听（已登录的会话保留）。
+  - 关闭（`enabled: false`）时停止监听，断开网络上的全部 WebSocket，并删除全部网络会话（本机所有者没有网络会话，不受影响），审计 `service.stop`。核心退出时只停止监听、不删会话（与服务器重启一样）。
+  - 对外地址（`public_url`）在装配本机内核时生效（OAuth 元数据、通知与分享链接），修改后 `restart_required` 为 true，下次启动核心才完全生效。
+  - `warning`：`insecure_http`（以 HTTP 监听非本机地址，界面提示改用 HTTPS），`acme_redirect_failed: …`（80 端口不可用，自动证书可能申请失败）。`error`：监听意外停止或启动时自动打开失败的原因。
+  - `service.create_admin {username, password, email?}` → `{user: {id, username, email, role}, state}`：口令按服务端策略校验（同 spec §5.1），首次网页登录必须绑定两步验证。已经有可以经网络登录的实例管理员时回 `conflict`（409），改到「设置 → 用户」里管理（本机所有者是实例管理员，可以直接用用户管理接口）。是否先建管理员由界面决定，核心不强制（没有管理员时打开对外服务只是没人能经网络登录）。
+
+### 5.3 本机 SQLite 文件（仅本机连接）
+
+用户拍板（2026-12-02）：客户端像 Navicat 一样可以直接打开电脑上任意位置的 .sqlite/.db 文件，就地读写、不复制；这类连接只给本机界面用。
+
+- 连接参数 `file_mode: "local_path"` + `path`（绝对路径），只能由本机所有者经进程内通道创建或修改；网络请求（含对外服务里的实例管理员）提交这种参数一律拒绝。
+- 这类连接标记 `local_only`：对外服务的网络会话、MCP、OAuth/访问令牌、定时智能体任务里都看不见、用不了（列表不返回、按 ID 访问回 404，与不存在的连接同样的错误）；本机界面里的智能体可以用（按连接的 AI 档位）。备份计划、健康检查照常可用（由本机内核执行）。
+- 打开前检查：真实路径（解析符号链接后）必须是普通文件、文件头为 `SQLite format 3\0`（新建空库例外），不能是设备文件、目录、内核数据目录里的文件；`ATTACH`、`VACUUM INTO`、`load_extension` 照旧禁止。
+- 界面：「打开 SQLite 文件」菜单、把文件拖进窗口或程序坞/任务栏图标、系统「打开方式」关联 .sqlite/.sqlite3/.db 都直接建（或复用同路径的）本机连接并打开对象树。
+- 服务器版（`lemi serve`）与远程服务器不受影响，仍按 spec §7.4 的白名单目录与上传规则。
 
 ## 6. 远程服务器登录
 
@@ -207,6 +290,11 @@
 - 客户端登录时请求体加 `client: {kind: "desktop", name: "<主机名>", platform: "macos|windows|linux", version}`。服务端据此建「客户端会话」：空闲 14 天失效、最长 30 天；在「设置 → 登录设备」里显示为「Lemi 客户端 · <主机名>」，可以踢掉（服务端改动，§11.2）。
 - 会话令牌加密存进 `secrets.db`。客户端重启后用它恢复登录；失效时状态变为 `auth_required`，界面弹登录框（用户名预填）。
 - 远程的「对外服务」「本机所有者」概念不适用；远程服务器上的权限完全由服务端决定（工作空间角色、连接收紧、AI 档位）。
+- 实现细节：
+  - 登录请求体：`{username, password, client: {kind: "desktop", name: <主机名，macOS 去掉 .local>, platform: <hello 的 ui>, version: <核心版本>}}`。每台服务器一个 Cookie 罐；请求带 `Origin: <服务器地址>`、`User-Agent: Lemi-Desktop/<版本> (<os_version>)`、`X-Requested-With: lemi`，改动类请求带 `X-Lemi-CSRF`（来自 bootstrap）。
+  - 各步的返回 `stage`：`servers.login` → `totp` / `totp_setup` / `must_change_password` / `done`；`servers.totp` 与 `servers.totp_confirm`、`servers.change_password` 之后同样按服务端会话的阶段给出下一步。口令或验证码错误原样回服务端的错误码（`bad_credentials`、`bad_code`、`too_many_attempts` 带 `extra.retry_after` 秒），不会把状态改成会话失效。
+  - 阶段到 `done`（或只差改口令）时才把会话令牌加密存进 `secrets.db`，然后建实时通道；登录做到一半（两步验证前）的会话不保存，客户端重启后重新登录。
+  - 客户端会话的服务端规则见 spec §5.1：空闲 14 天失效、最长 30 天；两步验证、限速、锁定、二次验证、改口令吊销其他会话等其余规则与浏览器会话相同。登录设备列表（`GET /me/sessions`）的每项多了 `client`（`{kind, name, platform, version}`，浏览器会话为 null）与 `expires_at`，网页版显示为「Lemi 客户端 · <名称>」。
 
 ## 7. 文件操作
 
@@ -214,22 +302,32 @@
 
 | 方法 | 参数 | 返回 |
 |---|---|---|
-| `file.download` | `{server, url, dest, op?}` | 下载服务端给出的一次性链接（`/api/v1/downloads/<令牌>`）到本机文件；`{path, size}` |
-| `file.api_to_file` | `{server, method, path, body?, dest, op?}` | 调用一个返回文件流的接口（例如导出、报告导出）并写到 `dest`；`{path, size, filename}`（服务端给的建议文件名） |
-| `file.upload` | `{server, path, file, field?, form?, op?}` | 以 multipart 上传本机文件到某个接口（SQLite 上传、导入、运行 SQL 文件、CA 证书等），返回接口的 JSON |
-| `file.read_text` / `file.write_text` | `{path}` / `{path, text}` | 打开/保存 .sql 脚本 |
+| `file.download` | `{server, url, dest, op?}` | 下载服务端给出的一次性链接（`/api/v1/downloads/<令牌>`）到本机文件；`{path, size, filename?}` |
+| `file.api_to_file` | `{server, method, path, query?, body?, dest, op?}` | 调用一个返回文件流的接口（例如报告导出 `/reports/{id}/export.md`）并写到 `dest`；`{path, size, filename}`（服务端给的建议文件名，没有为空串） |
+| `file.upload` | `{server, path, file, field?, form?, method?, op?}` | 以 multipart 上传本机文件到某个接口（SQLite 上传、导入、运行 SQL 文件、CA 证书等），`r` 就是接口返回的 JSON |
+| `file.read_text` / `file.write_text` | `{path}` / `{path, text, bom?}` | 打开/保存 .sql 脚本：`{text, size, bom, valid_utf8}` / `{path, size}` |
 
 - 带 `op`（界面生成的字符串）的操作在进行中发 `file.progress`；`cancel` 用请求 id 取消。
 - 写文件先写同目录临时文件再改名，失败不留半截文件。
+- 实现细节：
+  - 路径一律是绝对路径（相对路径回 `bad_request`）；目标目录不存在、无法写入回 `io_error`。已有文件保留原来的权限，新文件 0644。
+  - `file.progress {op, done, total, finished?}`：`total` 未知为 -1；最多每 100 毫秒一次，结束时再发一次带 `finished: true`。
+  - `file.download` 的 `url` 可以是 `/api/...` 路径，也可以是这台服务器自己的绝对地址（别的地址回 `bad_request`）。导出类接口（例如 `POST /connections/{cid}/export`）先用 `api` 拿到 `{url, filename}`，再用 `file.download` 下载。一次性链接用过或过期回服务端的 `download_expired`。下载中途断开、被取消都不留文件。
+  - `file.upload`：`field` 缺省 `file`；`form` 是其他表单字段（字符串原样，其他值 JSON 化）；`method` 只能 POST（缺省）或 PUT；请求带 `X-Lemi-Upload: 1`（服务端放宽请求体上限）。服务端校验失败以 `e` 返回。
+  - `file.read_text` 读 UTF-8（去掉 BOM，`bom` 表示原来有没有，`valid_utf8` 为 false 时文本里的非法字节已替换），上限 64 MB；`file.write_text` 的 `bom: true` 时写入 UTF-8 BOM。
 
 ## 8. 公共引擎
 
 ### 8.1 文案
 
-- 三端界面的全部文案（菜单、按钮、提示、错误）都来自核心：`lemi-service/internal/desktop/strings/zh-CN.json`、`en.json`，用 `core.strings` 下发。键名按模块分组，例如 `grid.commit`、`backup.plan.retention.gfs`。
+- 三端界面的全部文案（菜单、按钮、提示、错误）都来自核心，用 `core.strings` 下发。键名按模块分组，例如 `grid.commit`、`backup.plan.retention.gfs`。文件在 `lemi-service/internal/desktop/strings/`，按下面的顺序合并（后面的覆盖前面的）：
+  - `web.<lang>.json`：网页版的全部词条（`lemi-console/src/i18n/<lang>/<模块>.ts` 的扁平键，例如 `common.ok`、`settings.roles.viewer`），由 `go run ./internal/desktop/strings/gen` 生成（在 lemi-service 目录运行，或 `go generate ./internal/desktop`），**不要手改**；改了网页版词条要重新生成，测试会检查生成结果是不是最新的。
+  - `desktop.<lang>.json`：客户端通用文案（服务器管理 `server.*`、证书确认 `tls.*`、对外服务 `service.*`、关闭窗口 `settings.close.*`、菜单 `menu.*`、托盘与退出确认等客户端界面 `client.*`、核心错误码 `errors.<code>`），中英文的键必须一一对应（测试检查）。登录、两步验证、恢复码、改口令的文案直接用网页版的 `auth.*`。
+  - `<ui>.<lang>.json`（`macos` / `windows` / `linux`）：三端各自维护，存在才合并（按 hello 的 `ui`）。
+  - 英文缺的键退回中文（与网页版的 fallbackLocale 一致）。
 - 占位符 `{name}`，界面自己替换。复数不做特殊处理。
 - 新增文案只改这两个文件；三端不得写死中文或英文。语言跟随系统（中文系统用 zh-CN，其余 en），可在设置里改。
-- 与平台相关的说法（§9.5 关闭窗口、菜单名「偏好设置」/「设置」等）用后缀区分：`*.macos`、`*.windows`、`*.linux`，界面优先取带自己平台后缀的键。
+- 与平台相关的说法（§9.5 关闭窗口、菜单名「偏好设置」/「设置」等）用后缀区分：`*.macos`、`*.windows`、`*.linux`，界面优先取带自己平台后缀的键。核心合并时已经把 hello 的 `ui` 对应的带后缀键写到不带后缀的键上（例如 Windows 上 `settings.close.tray_desc` 就是 `settings.close.tray_desc.windows` 的文字），界面直接取不带后缀的键即可；带后缀的原键也保留。这个替换在每种语言内部做，不会出现中英混用。
 
 ### 8.2 图标
 
@@ -349,6 +447,7 @@ Act：`{"kind": "toggle_series", "index": 2}`、`{"kind": "toggle_node", "id": "
 - `language` 取驱动 `Info.query_language`：`sql:mysql`、`sql:sqlite`、`sql:postgres`、`mongo`、`redis`、`es`（docs/drivers.md）。
 - 词法类型：`keyword`、`function`、`type`、`ident`、`quoted_ident`、`string`、`number`、`comment`、`operator`、`punct`、`variable`、`field`、`command`（Redis 命令名、Mongo 方法名）、`error`。颜色取 `core.palette` 的 `syntax.<类型>`。
 - 补全：核心按连接缓存结构快照（`GET /connections/{cid}/databases/{db}/completion` 及非关系库的对应接口），5 分钟过期，DDL 执行成功后界面调用 `lang.invalidate {server, connection_id}`。补全项按别名、表、列、关键字、函数排序，规则与网页版一致。
+  - 实现细节：缓存键是 服务器 + 连接 + catalog + 库，同一个键同时只取一次；取快照失败时 30 秒内不再重试，补全照样给关键字与函数（`schema` 为 nil）。快照（接口响应体原样，例如 `{"tables": …}`）交给渲染引擎的 `Complete(language, text, pos, schema)`，它的返回值就是 `lang.complete` 的 `r`。`connection_id` 或 `db` 为空时不取快照。`lang.invalidate` 的 `connection_id` 省略时清掉这台服务器的全部缓存；退出登录、改地址、删除服务器时自动清掉。
 - 输入时界面对整个文档做增量节流着色：文本变化后 30 ms 内请求一次 `lang.tokens`（大于 200 KB 的文档只请求可见区域上下各 200 行）；响应回来时若文档已经又变了，丢弃该结果。
 
 ### 8.9 表格工具
@@ -443,6 +542,12 @@ PDF 由界面调用系统打印（打印到 PDF）输出原生渲染的报告视
 
 `{lang, theme: "system"|"light"|"dark", zoom, editor: {font, font_size, tab_size, word_wrap, line_numbers}, grid: {font_size, row_height, page_size, null_text, date_format}, close_action, confirm_quit, restore_tabs, check_update, last_server, recent_files}`。按服务器 + 工作空间记住打开的标签与布局（`restore_tabs` 时启动恢复）。
 
+实现细节（`core.settings.set` 传部分字段，返回合并后的完整设置）：
+
+- 默认值：`lang: ""`（跟随系统）、`theme: "system"`、`zoom: 1`、`editor: {font: "", font_size: 13, tab_size: 2, word_wrap: false, line_numbers: true}`、`grid: {font_size: 13, row_height: 24, page_size: 500, null_text: "NULL", date_format: ""}`、`close_action: ""`（按平台默认，开着对外服务时首次关窗询问）、`confirm_quit: true`、`restore_tabs: true`、`check_update: true`、`last_server: "local"`、`recent_files: []`、`tabs: {}`、`layouts: {}`、`ui: {}`。
+- 合并：对象逐字段合并，数组整体替换，值为 `null` 恢复默认。`tabs`（按「服务器/工作空间」存标签）、`layouts`（按「服务器/连接/库」存 ER 图布局等）、`ui`（各端自己的东西，例如窗口位置）是自由内容，只合并第一层（某个键为 null 时删掉它）。不认识的顶层键原样保存。整份设置不超过 4 MB。
+- 校验（不通过回 `bad_request`，设置不变）：`lang` 为 `""` / `zh-CN` / `en`；`zoom` 取最接近的档位（0.67、0.75、0.8、0.9、1、1.1、1.25、1.5、1.75、2，同网页版）；`close_action` 按 hello 的 `ui`：macOS 为 `""` / `quit` / `dock` / `menubar`，Windows 与 Linux 为 `""` / `quit` / `tray`；`editor.font_size`、`grid.font_size` 6–72，`editor.tab_size` 1–16，`grid.row_height` 12–80，`grid.page_size` 1–100000；`recent_files` 最多保留 50 项。
+
 ### 9.7 外观
 
 - 遵循各平台的视觉规范与系统强调色；深浅色跟随系统，可强制。
@@ -457,6 +562,11 @@ PDF 由界面调用系统打印（打印到 PDF）输出原生渲染的报告视
   - Windows：`RenderTargetBitmap`（CI 的 windows 运行器上跑）。
   - Linux：Docker 里用 Xvfb（或 `GDK_BACKEND=broadway`），`gtk::WidgetPaintable` + `GskRenderer::render_texture` 取图。
 - 自测绝不弹窗、不截取真实屏幕、不操控用户桌面；开发时不要把程序装进 /Applications、不要 `open` 启动给用户看。
+- `selftest.seed {}` → `{workspace_id, connection_id, sqlite_file_id, db: "main", tables, views, triggers, result_id, chart_id, diagram_id, report_id, conversation_id, rows}`：在本机所有者的工作空间「本机」里：
+  - 示例 SQLite 库（固定种子生成，每次一样，约 1.5 万行）：`categories`（自引用外键）、`customers`（TEXT / BOOLEAN / DECIMAL / DATE / DATETIME / JSON / BLOB、唯一键、NULL）、`products`（CHECK 约束）、`orders`（外键 ON DELETE CASCADE、两个索引，2500 行）、`order_items`（复合主键、WITHOUT ROWID）、`stock_log`、`app_settings`（WITHOUT ROWID 键值表）、`events_raw`（没有主键，按 rowid 编辑）；视图 `order_summary`、`monthly_revenue`；触发器 `order_items_stock`、`orders_touch`。经上传接口存进本机内核，建好连接「示例库」（环境 dev、AI 档位「读写·逐条确认」）。
+  - 查询结果（各状态订单，`lemi-table` 引用）、ECharts 图表（月度收入，柱 + 折线双轴，可刷新）、Mermaid ER 图、报告（引用三者并有 Markdown 表格，保存时已做快照）。
+  - 一段已结束的智能体对话（不调用模型，直接写进会话存储）：用户提问 → 思考 + 计划清单 → `run_query`（结果表卡片）→ `create_chart` → `create_diagram` → 总结（含 `lemi-table`、`lemi-chart`、`lemi-diagram` 引用块）；会话的计划清单、用量也有值。
+  - 每调用一次建一套新的；文案按当前界面语言。
 - 核心的公共引擎有 Go 单元测试与「金样」测试：图表/Mermaid/ER 的场景输出转 SVG（`render.*_svg`）存成金样文件，改动时人工核对 PNG。
 
 ## 11. 构建、发布与仓库布局
@@ -485,6 +595,8 @@ lemi/
 - `web.Server` 提供进程内调用入口（带本机所有者身份，不走 Cookie/CSRF）与实时消息的进程内订阅（作为一个「浏览器连接」参与 `client_call` 分发）。
 - 本机所有者用户（`local_owner` 标记，§5.1）。
 - 登录请求的 `client` 字段与「客户端会话」（§6）：空闲 14 天、最长 30 天，登录设备列表显示客户端名称；其余安全规则不变（仍需两步验证、限速、锁定）。
+- 落地位置：迁移 `store/migrations/002_desktop.sql`（`users.local_owner`、`sessions.client_*`）；`auth`（`CreateClientSession`、`NormalizeClient`、本机所有者的登录与会话规则）；`web`（`LocalHandler`、登录的 `client` 字段、`/me/sessions` 的 `client`、管理接口保护本机所有者、用户视图的 `local_owner`）；`realtime`（`Hub.Attach` 虚拟连接、`Hub.CloseNetwork`）；`app`（`app.Open` 的 `Options{Desktop, Log, LocalName}`、`Start` 与 `StartListener` 拆开供对外服务复用、原生客户端不做在线升级）；网页版 `SecurityPage.vue` 的登录设备显示。
+- `client` 字段的校验：`kind` 只接受 `desktop`（其他值回 400，不带或为空即普通浏览器登录）；`name` 去掉控制字符、最长 64 字符；`platform` 只接受 `macos` / `windows` / `linux` 或空；`version` 最长 32 字符。这些信息只用于有效期与显示，不参与任何授权判断。
 
 ### 11.3 发布
 

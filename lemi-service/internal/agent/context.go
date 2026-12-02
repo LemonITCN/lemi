@@ -40,6 +40,12 @@ func connSummary(env *tools.Env) string {
 			e = "-"
 		}
 		fmt.Fprintf(&b, "  - %s「%s」%s，环境 %s，AI 档位：%s", c.ID, c.Name, c.Driver, e, tools.Label(a.AI))
+		if lang := a.Language(); lang != "" {
+			b.WriteString("，查询语言 " + lang)
+			if ex := a.Info.Console.Example; ex != "" && !strings.HasPrefix(lang, "sql:") {
+				b.WriteString("（写法示例：" + strings.ReplaceAll(ex, "\n", " ") + "）")
+			}
+		}
 		if len(a.Allow) > 0 {
 			b.WriteString("，白名单 " + strings.Join(a.Allow, ", "))
 		}

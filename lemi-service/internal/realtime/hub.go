@@ -21,13 +21,14 @@ type Message struct {
 	D json.RawMessage `json:"d,omitempty"`
 }
 
-// Conn 是一个浏览器连接。
+// Conn 是一个浏览器连接：经 WebSocket 连进来的浏览器，或原生客户端核心在进程内登记的「虚拟浏览器连接」（Attach）。
 type Conn struct {
 	ID       string
 	UserID   string
 	Opened   time.Time
 	hub      *Hub
-	ws       *websocket.Conn
+	ws       *websocket.Conn // 虚拟连接为 nil
+	sink     func([]byte)    // 虚拟连接：消息交给它（原生客户端核心转成 RPC 事件）
 	send     chan []byte
 	closed   chan struct{}
 	once     sync.Once
@@ -35,6 +36,12 @@ type Conn struct {
 	visible  bool   // 页面是否在前台（客户端上报）
 	activeWS string // 当前所在工作空间（客户端上报）
 }
+
+// Virtual 是否是进程内的虚拟连接。
+func (c *Conn) Virtual() bool { return c.ws == nil }
+
+// Done 连接关闭后可读。
+func (c *Conn) Done() <-chan struct{} { return c.closed }
 
 // Hub 管理全部连接。
 type Hub struct {
@@ -92,20 +99,79 @@ func (h *Hub) Serve(w http.ResponseWriter, r *http.Request, userID string) {
 		if err != nil {
 			return
 		}
-		var m Message
-		if json.Unmarshal(data, &m) != nil {
-			continue
+		c.Receive(data)
+	}
+}
+
+// Attach 登记一个进程内的虚拟浏览器连接（原生客户端核心的本机通道，docs/desktop.md §4.6）：
+// 它和 WebSocket 连接一样接收推送、参与 client_call 分发；发给它的每条消息（{"t","d"} JSON）按顺序交给 sink。
+// 客户端回的消息（client_result、presence、ping）交给 Conn.Receive；不用时调用 Conn.Close。
+// 发送队列满（sink 长时间不返回）时连接会被关闭，调用方看到 Done() 后应重新 Attach。
+func (h *Hub) Attach(userID string, sink func(msg []byte)) *Conn {
+	c := &Conn{ID: ids.New(), UserID: userID, Opened: time.Now(), hub: h, sink: sink, send: make(chan []byte, 4096), closed: make(chan struct{}), visible: true}
+	h.mu.Lock()
+	h.conns[c.ID] = c
+	h.mu.Unlock()
+	go func() {
+		defer func() {
+			h.mu.Lock()
+			if h.conns[c.ID] == c {
+				delete(h.conns, c.ID)
+			}
+			h.mu.Unlock()
+		}()
+		for {
+			select {
+			case <-c.closed:
+				return
+			case b := <-c.send:
+				sink(b)
+			}
 		}
-		if m.T == "ping" {
-			c.sendRaw(mustMsg("pong", nil))
-			continue
+	}()
+	return c
+}
+
+// Receive 处理客户端发来的一条消息（{"t","d"} JSON）。
+func (c *Conn) Receive(data []byte) {
+	var m Message
+	if json.Unmarshal(data, &m) != nil {
+		return
+	}
+	if m.T == "ping" {
+		c.sendRaw(mustMsg("pong", nil))
+		return
+	}
+	c.hub.mu.RLock()
+	fn := c.hub.handlers[m.T]
+	c.hub.mu.RUnlock()
+	if fn != nil {
+		fn(c, m.D)
+	}
+}
+
+// Close 关闭连接并从 Hub 移除（虚拟连接用；WebSocket 连接断开时自动移除）。
+func (c *Conn) Close() {
+	c.hub.mu.Lock()
+	if c.hub.conns[c.ID] == c {
+		delete(c.hub.conns, c.ID)
+	}
+	c.hub.mu.Unlock()
+	c.close()
+}
+
+// CloseNetwork 断开全部经网络连进来的 WebSocket 连接（原生客户端关闭对外服务时用），虚拟连接不受影响。
+func (h *Hub) CloseNetwork() {
+	h.mu.RLock()
+	var list []*Conn
+	for _, c := range h.conns {
+		if c.ws != nil {
+			list = append(list, c)
 		}
-		h.mu.RLock()
-		fn := h.handlers[m.T]
-		h.mu.RUnlock()
-		if fn != nil {
-			fn(c, m.D)
-		}
+	}
+	h.mu.RUnlock()
+	for _, c := range list {
+		c.close()
 	}
 }
 
@@ -114,10 +180,14 @@ func mustMsg(t string, d json.RawMessage) []byte {
 	return b
 }
 
+// close 关闭连接。可能在持有 hub.mu 读锁时被调用（SendToUser 里队列满），所以这里不碰 hub.mu：
+// WebSocket 连接由 Serve 退出时移除，虚拟连接由 Attach 的转发协程移除。
 func (c *Conn) close() {
 	c.once.Do(func() {
 		close(c.closed)
-		_ = c.ws.Close(websocket.StatusNormalClosure, "")
+		if c.ws != nil {
+			_ = c.ws.Close(websocket.StatusNormalClosure, "")
+		}
 	})
 }
 

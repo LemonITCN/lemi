@@ -57,6 +57,8 @@ type SessionOptions struct {
 	ReadOnly bool
 	Database string
 	Timeout  int // 单条语句超时秒数，0 = 不限
+	// Catalog 会话所在的 catalog（PostgreSQL 的数据库）。连接池已按它选好，SQL 会话引擎不需要再处理。
+	Catalog string
 }
 
 // DatabaseInfo 是库（MySQL 的 schema、SQLite 的 main/附加库）。

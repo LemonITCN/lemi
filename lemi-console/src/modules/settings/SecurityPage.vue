@@ -66,7 +66,10 @@ async function revoke(key: string) {
 async function revokeOthers() {
   try { await api.post('/me/sessions/revoke-others'); loadSessions() } catch (e) { toast.error(errorText(e)) }
 }
-function device(ua: string) {
+function device(s: { ua: string; client?: { kind: string; name: string } | null }) {
+  // 原生客户端登录的会话（docs/desktop.md §6）显示为「Lemi 客户端 · <主机名>」
+  if (s.client?.kind === 'desktop') return t('settings.desktopClient', { name: s.client.name || '-' })
+  const ua = s.ua
   const os = /Windows/.test(ua) ? 'Windows' : /iPhone|iPad/.test(ua) ? 'iOS' : /Mac OS/.test(ua) ? 'macOS' : /Android/.test(ua) ? 'Android' : /Linux/.test(ua) ? 'Linux' : ''
   const br = /Edg\//.test(ua) ? 'Edge' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : ''
   return [br, os].filter(Boolean).join(' · ') || ua.slice(0, 40)
@@ -99,7 +102,7 @@ function device(ua: string) {
       <table class="lm-table">
         <tbody>
           <tr v-for="s in sessions" :key="s.key">
-            <td>{{ device(s.ua) }} <span v-if="s.current" class="lm-badge accent">{{ $t('settings.thisDevice') }}</span></td>
+            <td>{{ device(s) }} <span v-if="s.current" class="lm-badge accent">{{ $t('settings.thisDevice') }}</span></td>
             <td class="lm-mono">{{ s.ip }}</td>
             <td class="lm-faint">{{ formatRelative(s.last_seen_at) }}</td>
             <td class="r"><Btn v-if="!s.current" size="sm" variant="ghost" @click="revoke(s.key)">{{ $t('settings.signOut') }}</Btn></td>

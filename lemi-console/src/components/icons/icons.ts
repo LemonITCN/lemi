@@ -185,6 +185,16 @@ export const icons: Record<string, string> = {
   'panel-bottom': '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M3.5 14.5h17"/>',
   'tx': '<path d="M8 4.5H6.5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1H8M16 4.5h1.5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1H16"/><path d="M9.5 12h5M12 9.5v5"/>',
   'paste': '<rect x="6.5" y="5" width="11" height="15" rx="1.5"/><path d="M9.5 5V3.8c0-.4.3-.8.8-.8h3.4c.5 0 .8.4.8.8V5M9.5 11h5M9.5 14.5h5"/>',
+  // 对象树：各类数据库对象（docs/drivers.md §3 的节点类型）
+  'catalog': '<ellipse cx="12" cy="6" rx="7" ry="2.5"/><path d="M5 6v12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V6"/><path d="M5 12c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5"/>',
+  'collection': '<rect x="3.5" y="4.5" width="17" height="15" rx="1.5"/><path d="M10 8.5c-1.2 0-1.7.6-1.7 1.6v.6c0 .7-.4 1.3-1.1 1.3.7 0 1.1.6 1.1 1.3v.6c0 1 .5 1.6 1.7 1.6M14 8.5c1.2 0 1.7.6 1.7 1.6v.6c0 .7.4 1.3 1.1 1.3-.7 0-1.1.6-1.1 1.3v.6c0 1-.5 1.6-1.7 1.6"/>',
+  'matview': '<rect x="3.5" y="4.5" width="17" height="15" rx="1.5"/><path d="M3.5 9.5h17"/><path d="M7.5 15s1.8-2.5 4.5-2.5 4.5 2.5 4.5 2.5-1.8 2.5-4.5 2.5-4.5-2.5-4.5-2.5z"/><circle cx="12" cy="15" r=".9" fill="currentColor" stroke="none"/>',
+  'partition': '<rect x="3.5" y="4.5" width="17" height="15" rx="1.5"/><path d="M3.5 9.5h17M3.5 14.5h17"/><path d="M14 4.5v15" stroke-dasharray="2 2"/>',
+  'sequence': '<path d="M4.5 19.5h4v-4h4v-4h4v-4h3"/>',
+  'datatype': '<rect x="3.5" y="3.5" width="17" height="17" rx="2"/><path d="M8 8.5h8M12 8.5v8"/>',
+  'extension': '<path d="M5.5 6H10a2 2 0 0 1 4 0h4.5v4.5a2 2 0 0 1 0 4v5H5.5z"/>',
+  'gridfs': '<path d="M14 3.5H7a.5.5 0 0 0-.5.5v16c0 .3.2.5.5.5h10.5c.3 0 .5-.2.5-.5V8z"/><path d="M14 3.5V8h4.5M9.5 12.5h6M9.5 16h6M12.5 11v6.5"/>',
+  'datastream': '<path d="M3.5 8c2.5-2 5-2 8.5 0s6 2 8.5 0M3.5 13c2.5-2 5-2 8.5 0s6 2 8.5 0M3.5 18c2.5-2 5-2 8.5 0s6 2 8.5 0"/>',
 }
 
 export type IconName = keyof typeof icons

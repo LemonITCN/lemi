@@ -1,11 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+// 对象树：连接（按文件夹分组）→ GET /connections/{cid}/nav 逐层取的节点（docs/drivers.md §3）。
+// 关系库（MySQL、SQLite）的库、分组、对象的外观、默认展开、单击 / 双击、右键菜单与改用 /nav 之前一致：
+// 库与对象的菜单仍由 openData / copyName 与各模块登记的 treeActions 组成；非关系库节点的菜单与双击按 /nav 给的动作词表生成。
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import Icon from '@/components/icons/Icon.vue'
 import IconBtn from '@/components/ui/IconBtn.vue'
 import CtxMenu from "@/components/ui/ContextMenu.vue"
 import type { MenuItem } from "@/components/ui/Menu.vue"
 import ConnectionDialog from './ConnectionDialog.vue'
-import { useConns, openers, type Conn, type ObjectInfo } from '@/stores/conns'
+import ActionDialog from './ActionDialog.vue'
+import { useConns, openers, type Conn } from '@/stores/conns'
 import { useTabs } from '@/stores/tabs'
 import { useSession } from '@/stores/session'
 import { useUI } from '@/stores/ui'
@@ -13,6 +18,14 @@ import { useToast } from '@/stores/toast'
 import { api } from '@/api/client'
 import { errorText, i18n } from '@/i18n'
 import { confirmDialog } from '@/lib/confirm'
+import { copyText } from '@/lib/clipboard'
+import { canWriteConn, hasCatalogs, isRelational, languageOf } from '@/lib/dialect'
+import { ADMIN_ACTIONS, DANGER_ACTIONS, STRUCTURE_ACTIONS, anyMatch, childLevel, copyNameOf, defaultExpanded, groupKey, levelKey, menuGroups, nodeIcon, pendingLevels,
+  ROOT_LEVEL, visibleRows, type LevelRef, type NavNode, type RowsInput, type TreeRow } from '@/lib/nav'
+import { openExport, openImport } from '@/modules/dataio/open'
+import { openMonitor } from '@/modules/monitor'
+import { openDbUsers } from '@/modules/dbusers'
+import { openStructure } from '@/modules/structure'
 import { treeActions } from './actions'
 
 const conns = useConns()
@@ -20,7 +33,9 @@ const tabs = useTabs()
 const session = useSession()
 const ui = useUI()
 const toast = useToast()
+const router = useRouter()
 const t = i18n.global.t
+const te = i18n.global.te
 
 const filter = ref('')
 const expanded = reactive<Record<string, boolean>>({})
@@ -28,68 +43,207 @@ const loadingKeys = reactive<Record<string, boolean>>({})
 const errors = reactive<Record<string, string>>({})
 const dialog = ref<{ open: boolean; conn?: Conn | null }>({ open: false })
 const selected = ref('')
+const act = ref<{ conn: Conn; node: NavNode; action: string; level: LevelRef } | null>(null)
 
 onMounted(() => { if (!conns.list.length) conns.load() })
-
-const groups: { key: keyof import('@/stores/conns').ObjectList; label: string; icon: string; kind: string }[] = [
-  { key: 'tables', label: 'explorer.tables', icon: 'table', kind: 'table' },
-  { key: 'views', label: 'explorer.views', icon: 'view', kind: 'view' },
-  { key: 'procedures', label: 'explorer.procedures', icon: 'procedure', kind: 'procedure' },
-  { key: 'functions', label: 'explorer.functions', icon: 'function', kind: 'function' },
-  { key: 'triggers', label: 'explorer.triggers', icon: 'trigger', kind: 'trigger' },
-  { key: 'events', label: 'explorer.events', icon: 'event', kind: 'event' },
-  // PostgreSQL 另有的分组（其他驱动没有这些键，不显示）
-  { key: 'matviews', label: 'postgres.explorer.matviews', icon: 'view', kind: 'matview' },
-  { key: 'sequences', label: 'postgres.explorer.sequences', icon: 'number', kind: 'sequence' },
-  { key: 'types', label: 'postgres.explorer.types', icon: 'tags', kind: 'type' },
-  { key: 'extensions', label: 'postgres.explorer.extensions', icon: 'plug', kind: 'extension' },
-]
 
 const tree = computed(() => {
   const q = filter.value.trim().toLowerCase()
   const byFolder: Record<string, Conn[]> = {}
   for (const c of conns.list) {
-    if (q && !c.name.toLowerCase().includes(q)) {
-      // 过滤：连接名不匹配时看已加载的对象名
-      const hit = Object.entries(conns.objects).some(([k, o]) => k.startsWith(c.id + '\u0000') &&
-        [...o.tables, ...o.views].some((x) => x.name.toLowerCase().includes(q)))
-      if (!hit) continue
-    }
+    // 过滤：连接名不匹配时看已加载的对象名
+    if (q && !c.name.toLowerCase().includes(q) && !anyMatch(conns.navLevels(c.id), q)) continue
     ;(byFolder[c.folder] ||= []).push(c)
   }
   return Object.keys(byFolder).sort().map((f) => ({ folder: f, items: byFolder[f] }))
 })
 
-async function toggle(key: string, load?: () => Promise<any>) {
+// ---------- 展开与加载 ----------
+
+/** 节点的状态键（展开、加载中、错误、选中） */
+const nk = (c: Conn, n: NavNode) => `n:${c.id}\u0000${n.key}`
+const mk = (c: Conn, l: LevelRef) => 'm:' + levelKey(c.id, l)
+
+function isExpanded(c: Conn, n: NavNode) {
+  const v = expanded[nk(c, n)]
+  return v === undefined ? defaultExpanded(n) : v
+}
+
+function rowsInput(c: Conn): RowsInput {
+  // 关系库连接设置了默认库时只显示这个库（有 catalog 层的驱动里 database 参数是 catalog，不按它过滤）
+  const only = isRelational(c) && !hasCatalogs(c) ? c.params?.database : ''
+  return { get: (l) => conns.navLevel(c.id, l), expanded: (n) => isExpanded(c, n), filter: filter.value, onlyDatabase: only || undefined }
+}
+
+function rowsFor(c: Conn): TreeRow[] { return visibleRows(ROOT_LEVEL, rowsInput(c)) }
+
+/** 加载一层：加载中转圈，出错显示在节点下方；SSH 主机密钥未确认时打开连接设置。 */
+async function withLoad(key: string, c: Conn, fn: () => Promise<any>) {
+  loadingKeys[key] = true
+  delete errors[key]
+  try {
+    await fn()
+  } catch (e: any) {
+    errors[key] = errorText(e)
+    if ((e?.code === 'ssh_host_key_unknown' || e?.code === 'ssh_host_key_mismatch') && c.access === 'manage') dialog.value = { open: true, conn: c }
+  } finally {
+    loadingKeys[key] = false
+  }
+}
+
+function toggleFolder(f: string) { expanded['f:' + f] = expanded['f:' + f] === false }
+
+function toggleConn(c: Conn) {
+  const key = 'c:' + c.id
   expanded[key] = !expanded[key]
-  if (expanded[key] && load) {
-    loadingKeys[key] = true
-    delete errors[key]
-    try {
-      await load()
-    } catch (e: any) {
-      errors[key] = errorText(e)
-      if (e?.code === 'ssh_host_key_unknown' || e?.code === 'ssh_host_key_mismatch') {
-        const c = conns.byId[key.split(':')[1]]
-        if (c && c.access === 'manage') dialog.value = { open: true, conn: c }
+  if (expanded[key]) withLoad(key, c, () => conns.loadNav(c.id, ROOT_LEVEL))
+}
+
+function toggleNode(c: Conn, n: NavNode) {
+  const k = nk(c, n)
+  const open = !isExpanded(c, n)
+  expanded[k] = open
+  if (open && !Array.isArray(n.children) && !conns.navLevel(c.id, childLevel(n))) withLoad(k, c, () => conns.loadNav(c.id, childLevel(n)))
+}
+
+// 刷新连接、编辑连接后缓存被清掉：已展开的连接与节点自动补取（出错或正在取的跳过）
+const pending = computed(() => {
+  const out: { c: Conn; n?: NavNode }[] = []
+  for (const c of conns.list) {
+    if (!expanded['c:' + c.id]) continue
+    if (!conns.navLevel(c.id, ROOT_LEVEL)) {
+      out.push({ c })
+      continue
+    }
+    const inp = rowsInput(c)
+    for (const n of pendingLevels(visibleRows(ROOT_LEVEL, inp), inp)) out.push({ c, n })
+  }
+  return out
+})
+watch(pending, (list) => {
+  for (const { c, n } of list) {
+    const k = n ? nk(c, n) : 'c:' + c.id
+    if (loadingKeys[k] || errors[k]) continue
+    withLoad(k, c, () => conns.loadNav(c.id, n ? childLevel(n) : ROOT_LEVEL))
+  }
+})
+
+async function loadMore(c: Conn, l: LevelRef) {
+  const k = mk(c, l)
+  if (loadingKeys[k]) return
+  await withLoad(k, c, () => conns.loadMoreNav(c.id, l))
+  if (errors[k]) toast.error(errors[k])
+  delete errors[k]
+}
+
+/** 重新取节点的下一层（关系库的库：设计器、ER 图等模块用的对象列表也一起刷新）。 */
+function refreshNode(c: Conn, n: NavNode) {
+  withLoad(nk(c, n), c, async () => {
+    await conns.refreshNav(c.id, childLevel(n))
+    const db = n.ref?.db || n.name
+    if (isRelational(c) && n.kind === 'database' && !n.ref?.catalog && conns.objects[c.id + '\u0000' + db]) await conns.loadObjects(c.id, db, true, { nav: false })
+  })
+}
+
+// ---------- 打开与动作 ----------
+
+/** 关系库旧对象树就有的节点类型：菜单与双击沿用原来的写法。 */
+const LEGACY_KINDS = new Set(['database', 'folder', 'table', 'view', 'procedure', 'function', 'trigger', 'event'])
+const legacy = (c: Conn, n: NavNode) => isRelational(c) && LEGACY_KINDS.has(n.kind)
+
+const dbOf = (n: NavNode) => n.ref?.db || ''
+const objOf = (n: NavNode) => n.ref?.table || n.name
+const catOf = (n: NavNode) => n.ref?.catalog || ''
+const catParams = (n: NavNode): Record<string, any> => (catOf(n) ? { catalog: catOf(n) } : {})
+
+function onNodeClick(c: Conn, r: TreeRow) {
+  const n = r.node!
+  if (n.expandable) { toggleNode(c, n); return }
+  selected.value = nk(c, n)
+  if (ui.isMobile) openNode(c, n, r.level)
+}
+
+function onNodeDbl(c: Conn, r: TreeRow) {
+  if (!r.node!.expandable || r.node!.open) openNode(c, r.node!, r.level)
+}
+
+/** 双击：按节点的 open 动作打开（关系库：表、视图打开数据，例程、触发器、事件打开 DDL）。 */
+function openNode(c: Conn, n: NavNode, level?: LevelRef) {
+  selected.value = nk(c, n)
+  if (!n.open) return
+  if (legacy(c, n) && n.open === 'ddl') {
+    const db = dbOf(n)
+    const name = objOf(n)
+    tabs.open('ddl', { connectionId: c.id, database: db, kind: n.kind, name, ...catParams(n) }, { title: name, key: `ddl:${c.id}:${db}:${n.kind}:${name}`, connectionId: c.id })
+    return
+  }
+  runAction(c, n, n.open, level)
+}
+
+function copyName(n: NavNode) {
+  copyText(copyNameOf(n)).then((ok) => { if (ok) toast.success(t('common.copied')) })
+}
+
+/** 执行动作词表里的一个动作（非关系库节点的菜单与双击）。 */
+function runAction(c: Conn, n: NavNode, a: string, level?: LevelRef) {
+  const db = dbOf(n)
+  switch (a) {
+    case 'data': openers.table(tabs, c, db, objOf(n), catParams(n)); return
+    case 'console': openers.console(tabs, c, db, catParams(n)); return
+    case 'copy_name': copyName(n); return
+    case 'refresh':
+      if (n.expandable) refreshNode(c, n)
+      else if (level) conns.refreshNav(c.id, level).catch((e) => toast.error(errorText(e)))
+      return
+    case 'export': openExport({ conn: c, database: db, table: n.ref?.table ? objOf(n) : undefined, catalog: catOf(n) }); return
+    case 'import':
+      openImport({ conn: c, database: db, table: objOf(n), catalog: catOf(n) }).then((r) => { if (r?.inserted && level) conns.refreshNav(c.id, level).catch(() => {}) })
+      return
+    case 'monitor': openMonitor(c); return
+    case 'users': openDbUsers(c); return
+    case 'backup': router.push({ path: '/backups/plans', query: { connection: c.id } }); return
+  }
+  if (STRUCTURE_ACTIONS[a]) {
+    openStructure(c, { database: db, name: objOf(n), catalog: catOf(n), section: STRUCTURE_ACTIONS[a] })
+    return
+  }
+  if (ADMIN_ACTIONS.has(a) && level) act.value = { conn: c, node: n, action: a, level }
+}
+
+/** 管理动作执行完：刷新节点所在的层与节点自己的下一层；删除、改名后关掉这个对象的标签。 */
+function onActionDone() {
+  const a = act.value
+  if (!a) return
+  const { conn: c, node: n, action, level } = a
+  conns.refreshNav(c.id, level).catch(() => {})
+  if (n.expandable && conns.navLevel(c.id, childLevel(n))) conns.refreshNav(c.id, childLevel(n)).catch(() => {})
+  if (action === 'drop' || action === 'rename' || action === 'drop_database') {
+    const db = dbOf(n)
+    for (const x of [...tabs.tabs]) {
+      const p = x.params || {}
+      if (x.connectionId !== c.id || (p.catalog || '') !== catOf(n) || p.database !== db) continue
+      if (action === 'drop_database' || p.table === objOf(n) || p.name === objOf(n)) {
+        if (x.type === 'table' || x.type === 'structure') tabs.close(x.id)
       }
-    } finally {
-      loadingKeys[key] = false
     }
   }
 }
 
-function dbList(c: Conn) {
-  const list = conns.dbs[c.id] || []
-  const def = c.params?.database
-  return def ? list.filter((d) => d.name === def) : list
+const ACTION_ICONS: Record<string, string> = {
+  data: 'table', console: 'terminal', design: 'columns', indexes: 'index', mapping: 'schema', settings: 'settings', stats: 'chart',
+  export: 'download', import: 'upload', new_table: 'plus', new_collection: 'plus', new_key: 'plus', new_index: 'plus', create_database: 'plus',
+  rename: 'edit', ttl: 'clock', monitor: 'pulse', users: 'users', backup: 'archive', copy_name: 'copy', refresh: 'refresh',
+  truncate: 'filter-x', delete_keys: 'trash', flush: 'trash', drop: 'trash', drop_database: 'trash',
 }
 
-function objs(c: Conn, db: string) { return conns.objects[c.id + '\u0000' + db] }
-
-function matches(o: ObjectInfo) {
-  const q = filter.value.trim().toLowerCase()
-  return !q || o.name.toLowerCase().includes(q)
+/** 非关系库节点的右键菜单：按动作词表分组生成，没有写权限时不显示写操作。 */
+function navMenu(c: Conn, n: NavNode, level: LevelRef): MenuItem[] {
+  const items: MenuItem[] = []
+  menuGroups(n, { canWrite: canWriteConn(c), canManage: c.access === 'manage' }).forEach((g, i) => {
+    if (i) items.push({ separator: true })
+    for (const a of g) items.push({ label: t('explorer.act.' + a), icon: ACTION_ICONS[a], danger: DANGER_ACTIONS.has(a), run: () => runAction(c, n, a, level) })
+  })
+  return items
 }
 
 function envClass(c: Conn) { return c.env ? 'env-' + c.env : '' }
@@ -108,32 +262,69 @@ function connMenu(c: Conn): MenuItem[] {
   return items
 }
 
-function dbMenu(c: Conn, db: string): MenuItem[] {
+function dbMenu(c: Conn, n: NavNode): MenuItem[] {
+  const db = n.ref?.db || n.name
   return [
-    { label: t('explorer.newConsole'), icon: 'terminal', run: () => openers.console(tabs, c, db) },
-    { label: t('common.refresh'), icon: 'refresh', run: () => conns.loadObjects(c.id, db, true) },
-    ...treeActions('database', { conn: c, database: db }),
+    { label: t('explorer.newConsole'), icon: 'terminal', run: () => openers.console(tabs, c, db, catParams(n)) },
+    { label: t('common.refresh'), icon: 'refresh', run: () => refreshNode(c, n) },
+    ...treeActions('database', { conn: c, database: db, catalog: catOf(n) || undefined, node: n }),
   ]
 }
 
-function objMenu(c: Conn, db: string, kind: string, o: ObjectInfo): MenuItem[] {
+function objMenu(c: Conn, n: NavNode): MenuItem[] {
+  const db = dbOf(n)
+  const name = objOf(n)
   const items: MenuItem[] = []
-  if (kind === 'table' || kind === 'view' || kind === 'matview') items.push({ label: t('explorer.openData'), icon: 'table', run: () => openers.table(tabs, c, db, o.name) })
-  items.push({ label: t('explorer.copyName'), icon: 'copy', run: () => navigator.clipboard.writeText(o.name) })
-  items.push(...treeActions(kind, { conn: c, database: db, name: o.name, object: o }))
+  if (n.kind === 'table' || n.kind === 'view') items.push({ label: t('explorer.openData'), icon: 'table', run: () => openers.table(tabs, c, db, name, catParams(n)) })
+  items.push({ label: t('explorer.copyName'), icon: 'copy', run: () => navigator.clipboard.writeText(name) })
+  items.push(...treeActions(n.kind, { conn: c, database: db, name, object: { name, comment: n.comment, size_bytes: n.size_bytes }, catalog: catOf(n) || undefined, node: n }))
   return items
 }
 
-function openObject(c: Conn, db: string, kind: string, o: ObjectInfo) {
-  selected.value = `${c.id}:${db}:${kind}:${o.name}`
-  if (kind === 'table' || kind === 'view' || kind === 'matview') openers.table(tabs, c, db, o.name)
-  else tabs.open('ddl', { connectionId: c.id, database: db, kind, name: o.name }, { title: o.name, key: `ddl:${c.id}:${db}:${kind}:${o.name}`, connectionId: c.id })
+/** 节点的右键菜单（关系库的分组文件夹没有菜单）。 */
+function menuFor(c: Conn, r: TreeRow): MenuItem[] {
+  const n = r.node!
+  if (legacy(c, n)) {
+    if (n.kind === 'folder') return []
+    if (n.kind === 'database') return dbMenu(c, n)
+    return objMenu(c, n)
+  }
+  return navMenu(c, n, r.level)
 }
 
+// ---------- 节点显示 ----------
+
+function label(n: NavNode): string {
+  const k = groupKey(n)
+  return k && te(k) ? t(k) : n.name
+}
+
+/** 灰色附注：分组为对象数，库为大小，其余为服务端给的附注。 */
+function metaText(n: NavNode): string {
+  if (n.kind === 'folder') return n.count !== undefined && n.count !== null ? String(n.count) : n.detail || ''
+  if (n.kind === 'database' || n.kind === 'catalog') return n.size_bytes ? fmtSize(n.size_bytes) : n.detail || ''
+  return n.detail || ''
+}
+
+/** 库与分组总是占一个附注位（旧对象树如此，转圈的位置不变）。 */
+const container = (n: NavNode) => n.expandable
+
+const pad = (folder: string, depth: number) => (folder ? 34 : 22) + depth * 16
+
 async function refreshConn(c: Conn) {
+  const key = 'c:' + c.id
   conns.invalidate(c.id)
-  if (expanded['c:' + c.id]) {
-    try { await conns.loadDatabases(c.id, true) } catch (e) { toast.error(errorText(e)) }
+  if (!expanded[key]) return
+  // 先标上加载中，免得自动补取再取一次根层；展开着的下一层在根层回来后自动补取
+  loadingKeys[key] = true
+  delete errors[key]
+  try {
+    await conns.loadNav(c.id, ROOT_LEVEL, true)
+  } catch (e) {
+    errors[key] = errorText(e)
+    toast.error(errors[key])
+  } finally {
+    loadingKeys[key] = false
   }
 }
 
@@ -191,7 +382,7 @@ const fmtSize = (n?: number) => {
         <button v-if="canCreate" class="link" @click="dialog = { open: true, conn: null }">{{ $t('explorer.newConnection') }}</button>
       </div>
       <template v-for="g in tree" :key="g.folder">
-        <div v-if="g.folder" class="node folder" @click="toggle('f:' + g.folder)">
+        <div v-if="g.folder" class="node folder" @click="toggleFolder(g.folder)">
           <Icon :name="expanded['f:' + g.folder] === false ? 'chevron-right' : 'chevron-down'" :size="12" class="tw" />
           <Icon name="folder" :size="15" />
           <span class="lm-ellipsis">{{ g.folder }}</span>
@@ -199,8 +390,7 @@ const fmtSize = (n?: number) => {
         <template v-if="!g.folder || expanded['f:' + g.folder] !== false">
           <div v-for="c in g.items" :key="c.id" class="conn" :class="envClass(c)">
             <CtxMenu :items="connMenu(c)" :width="220">
-              <div class="node" :style="{ paddingLeft: g.folder ? '18px' : '6px' }" :class="{ prod: c.env === 'prod' }"
-                @click="toggle('c:' + c.id, () => conns.loadDatabases(c.id))">
+              <div class="node" :style="{ paddingLeft: g.folder ? '18px' : '6px' }" :class="{ prod: c.env === 'prod' }" @click="toggleConn(c)">
                 <Icon :name="expanded['c:' + c.id] ? 'chevron-down' : 'chevron-right'" :size="12" class="tw" />
                 <span class="cdot" :style="{ background: c.color || 'var(--text-3)' }" />
                 <Icon :name="c.driver === 'sqlite' ? 'file' : 'server'" :size="15" />
@@ -213,46 +403,36 @@ const fmtSize = (n?: number) => {
             </CtxMenu>
             <div v-if="errors['c:' + c.id]" class="err" :style="{ paddingLeft: (g.folder ? 40 : 28) + 'px' }">{{ errors['c:' + c.id] }}</div>
             <template v-if="expanded['c:' + c.id]">
-              <div v-for="d in dbList(c)" :key="d.name">
-                <CtxMenu :items="dbMenu(c, d.name)" :width="220">
-                  <div class="node" :style="{ paddingLeft: (g.folder ? 34 : 22) + 'px' }" :class="{ sys: d.system }"
-                    @click="toggle(`d:${c.id}:${d.name}`, () => conns.loadObjects(c.id, d.name))">
-                    <Icon :name="expanded[`d:${c.id}:${d.name}`] ? 'chevron-down' : 'chevron-right'" :size="12" class="tw" />
-                    <Icon name="database" :size="15" />
-                    <span class="lm-ellipsis name">{{ d.name }}</span>
-                    <span class="meta">{{ fmtSize(d.size_bytes) }}</span>
-                    <span v-if="loadingKeys[`d:${c.id}:${d.name}`]" class="spin" />
-                  </div>
-                </CtxMenu>
-                <template v-if="expanded[`d:${c.id}:${d.name}`] && objs(c, d.name)">
-                  <template v-for="grp in groups" :key="grp.key">
-                    <template v-if="objs(c, d.name)[grp.key]?.length">
-                      <div class="node" :style="{ paddingLeft: (g.folder ? 50 : 38) + 'px' }" @click="toggle(`g:${c.id}:${d.name}:${grp.key}`)">
-                        <Icon :name="expanded[`g:${c.id}:${d.name}:${grp.key}`] === false ? 'chevron-right' : 'chevron-down'" :size="12" class="tw" />
-                        <Icon name="folder" :size="14" />
-                        <span class="lm-ellipsis">{{ $t(grp.label) }}</span>
-                        <span class="meta">{{ objs(c, d.name)[grp.key]?.length }}</span>
-                      </div>
-                      <template v-if="expanded[`g:${c.id}:${d.name}:${grp.key}`] !== false">
-                        <CtxMenu v-for="o in (objs(c, d.name)[grp.key] || []).filter(matches)" :key="o.name + '\u0000' + (o.detail || '')" :items="objMenu(c, d.name, grp.kind, o)" :width="220">
-                          <div class="node leaf" :class="{ sel: selected === `${c.id}:${d.name}:${grp.kind}:${o.name}` }" :style="{ paddingLeft: (g.folder ? 66 : 54) + 'px' }"
-                            :title="o.comment || o.name" @dblclick="openObject(c, d.name, grp.kind, o)" @click="selected = `${c.id}:${d.name}:${grp.kind}:${o.name}`; ui.isMobile && openObject(c, d.name, grp.kind, o)">
-                            <Icon :name="grp.icon" :size="14" />
-                            <span class="lm-ellipsis name">{{ o.name }}</span>
-                            <span v-if="o.comment" class="meta cmt lm-ellipsis">{{ o.comment }}</span>
-                          </div>
-                        </CtxMenu>
-                      </template>
-                    </template>
-                  </template>
+              <template v-for="r in rowsFor(c)" :key="r.id">
+                <div v-if="r.type === 'more'" class="node more" :style="{ paddingLeft: pad(g.folder, r.depth) + 'px' }" @click="loadMore(c, r.level)">
+                  <Icon name="more" :size="14" />
+                  <span class="lm-ellipsis">{{ $t('explorer.loadMore') }}</span>
+                  <span v-if="loadingKeys[mk(c, r.level)]" class="spin" />
+                </div>
+                <template v-else>
+                  <CtxMenu :items="menuFor(c, r)" :width="220" :disabled="legacy(c, r.node!) ? r.node!.kind === 'folder' : !r.node!.actions?.length">
+                    <div class="node" :class="{ leaf: !r.node!.expandable, sel: !r.node!.expandable && selected === nk(c, r.node!), sys: r.node!.system }"
+                      :style="{ paddingLeft: pad(g.folder, r.depth) + 'px' }" :title="r.node!.expandable ? undefined : r.node!.comment || r.node!.name"
+                      @click="onNodeClick(c, r)" @dblclick="onNodeDbl(c, r)">
+                      <Icon v-if="r.node!.expandable" :name="isExpanded(c, r.node!) ? 'chevron-down' : 'chevron-right'" :size="12" class="tw" />
+                      <Icon :name="nodeIcon(r.node!)" :size="r.node!.kind === 'database' || r.node!.kind === 'catalog' ? 15 : 14" />
+                      <span class="lm-ellipsis" :class="{ name: r.node!.kind !== 'folder' }">{{ label(r.node!) }}</span>
+                      <span v-if="r.node!.comment && !r.node!.expandable" class="meta cmt lm-ellipsis">{{ r.node!.comment }}</span>
+                      <span v-if="container(r.node!) || metaText(r.node!)" class="meta" :class="{ after: r.node!.comment && !r.node!.expandable }">{{ metaText(r.node!) }}</span>
+                      <span v-if="r.node!.badge" class="nbadge" :class="{ after: (r.node!.comment && !r.node!.expandable) || container(r.node!) || metaText(r.node!) }">{{ r.node!.badge }}</span>
+                      <span v-if="loadingKeys[nk(c, r.node!)]" class="spin" />
+                    </div>
+                  </CtxMenu>
+                  <div v-if="errors[nk(c, r.node!)]" class="err" :style="{ paddingLeft: pad(g.folder, r.depth) + 22 + 'px' }">{{ errors[nk(c, r.node!)] }}</div>
                 </template>
-              </div>
+              </template>
             </template>
           </div>
         </template>
       </template>
     </div>
     <ConnectionDialog v-if="dialog.open" v-model:open="dialog.open" :conn="dialog.conn || null" @saved="onSaved" />
+    <ActionDialog v-if="act" :conn="act.conn" :node="act.node" :action="act.action" :lang="languageOf(act.conn)" @done="onActionDone" @close="act = null" />
   </div>
 </template>
 
@@ -268,9 +448,14 @@ const fmtSize = (n?: number) => {
 .node .lm-icon { color: var(--text-2); flex: none; }
 .tw { color: var(--text-3) !important; }
 .node.leaf { padding-left: 54px; }
+.node.more { color: var(--text-3); cursor: pointer; }
+.node.more:hover { color: var(--accent); }
 .name { min-width: 0; }
 .meta { margin-left: auto; color: var(--text-3); font-size: 11px; padding-left: 8px; }
 .meta.cmt { max-width: 45%; }
+.meta.after { margin-left: 0; }
+.nbadge { margin-left: auto; flex: none; height: 16px; line-height: 16px; padding: 0 5px; border-radius: 8px; background: var(--bg-active); color: var(--text-2); font-size: 10.5px; font-family: var(--font-mono); }
+.nbadge.after { margin-left: 6px; }
 .folder { padding-left: 6px; font-weight: 500; }
 .cdot { width: 3px; height: 14px; border-radius: 2px; flex: none; }
 .node.prod { box-shadow: inset 2px 0 0 var(--danger); }

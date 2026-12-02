@@ -50,16 +50,27 @@ type FormField struct {
 	ShowIf map[string][]string `json:"show_if,omitempty"`
 }
 
-// Info 是驱动的描述。
+// Info 是驱动的描述（docs/spec.md §6、docs/drivers.md §2）。主干用 Describe(d) 取补全了默认值的版本。
 type Info struct {
 	ID            string      `json:"id"`
 	Name          string      `json:"name"`
-	Category      string      `json:"category"`       // relational | document | search | keyvalue
-	QueryLanguage string      `json:"query_language"` // sql:mysql | sql:sqlite | ...
+	Category      string      `json:"category"`       // 与 Model 相同（旧字段，保留兼容）
+	QueryLanguage string      `json:"query_language"` // sql:mysql | sql:sqlite | sql:postgres | mongo | redis | es
 	DefaultPort   int         `json:"default_port,omitempty"`
 	FileBased     bool        `json:"file_based,omitempty"`
 	Form          []FormField `json:"form"`
 	Capabilities  []string    `json:"capabilities"`
+	// Model 数据模型：relational | document | keyvalue | search（ModelXxx 常量）。
+	Model string `json:"model"`
+	// Levels / LevelsEN 各层在界面上的叫法；Levels.Catalog 非空表示有 catalog 层（PostgreSQL）。
+	Levels   Levels `json:"levels"`
+	LevelsEN Levels `json:"levels_en"`
+	// Console 查询控制台的能力与示例。
+	Console ConsoleInfo `json:"console"`
+	// EditKeyHint 表格可编辑所需的键的说明（不可编辑时界面给出），例如「主键 / 非空唯一键」「_id」。
+	EditKeyHint string `json:"edit_key_hint,omitempty"`
+	// Methods 备份方式（与 GET /backups/methods 的 id 一致），例如 ["mysqldump", "lemi"]。
+	Methods []string `json:"methods"`
 }
 
 // Has 是否具备某能力。
@@ -96,7 +107,10 @@ type ConnConfig struct {
 	Dialer   *netdial.Dialer // 网络类驱动用它拨号（经网络策略、代理、SSH）
 	ReadOnly bool            // 连接级强制只读
 	SQLite   SQLiteEnv
-	Catalog  string // 只有 PostgreSQL 用：要连的数据库，空表示连接设置里的默认库
+	// Catalog 只有 PostgreSQL 用：要连的数据库，空 = 连接设置里的默认库。连接池的键 = 连接 × catalog × 会话类型。
+	Catalog string
+	// ReadOnlyPool 这组连接池只给只读会话用（驱动实现 ReadOnlyPooler 且返回 true 时才会出现）：驱动应改用只读凭据登录。
+	ReadOnlyPool bool
 }
 
 // Str 取字符串参数。

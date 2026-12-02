@@ -122,7 +122,9 @@ func (s *Server) handleMySessions(w http.ResponseWriter, r *http.Request) error 
 		if x.Stage != auth.StageDone {
 			continue
 		}
-		out = append(out, map[string]any{"key": auth.SessionKey(x), "ip": x.IP, "ua": x.UA, "created_at": x.CreatedAt, "last_seen_at": x.LastSeenAt, "current": x.ID == a.Session.ID})
+		// client：原生客户端登录的会话带客户端信息（界面显示为「Lemi 客户端 · <名称>」），浏览器会话为 null
+		out = append(out, map[string]any{"key": auth.SessionKey(x), "ip": x.IP, "ua": x.UA, "created_at": x.CreatedAt, "last_seen_at": x.LastSeenAt,
+			"expires_at": x.ExpiresAt, "current": x.ID == a.Session.ID, "client": x.Client()})
 	}
 	return OK(w, map[string]any{"sessions": out})
 }
