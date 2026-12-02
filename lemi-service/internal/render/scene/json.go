@@ -105,7 +105,7 @@ func writeStr(b *bytes.Buffer, s string) {
 		}
 		r, size := utf8.DecodeRuneInString(s[i:])
 		if r == utf8.RuneError && size == 1 {
-			b.WriteString(`�`)
+			b.WriteString("\x5cufffd") // �（写成 \x5c 免得被工具转成字面字符）
 			i++
 			continue
 		}

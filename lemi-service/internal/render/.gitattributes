@@ -1,0 +1,2 @@
+# 金样文件与测试输入按字节比较，不做换行符转换（Windows 上 core.autocrlf 会把 LF 改成 CRLF）。
+**/testdata/** -text

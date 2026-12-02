@@ -56,8 +56,13 @@ func firstDiff(a, b []byte) int {
 	return n
 }
 
-// Equal 比较两段文本：数值之外逐字节相同，数值差不超过 0.02。
+// Equal 比较两段文本：数值之外逐字节相同，数值差不超过 0.02；CRLF 与 LF 视为相同（Windows 检出的金样）。
 func Equal(a, b []byte) bool {
+	if bytes.Equal(a, b) {
+		return true
+	}
+	a = bytes.ReplaceAll(a, []byte("\r\n"), []byte("\n"))
+	b = bytes.ReplaceAll(b, []byte("\r\n"), []byte("\n"))
 	if bytes.Equal(a, b) {
 		return true
 	}
