@@ -1,0 +1,6 @@
+{
+  "_comment": "占位：需要先手动运行 .github/workflows/postgres-tools.yml，再把工作流汇总出的清单片段填进 versions（每个主版本 13–18 一项，平台 linux-amd64 / linux-arm64 / darwin-arm64 / darwin-amd64 / windows-amd64）。",
+  "postgres": {
+    "versions": []
+  }
+}
