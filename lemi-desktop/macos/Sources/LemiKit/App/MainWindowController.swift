@@ -37,7 +37,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         split.splitView.dividerStyle = .thin
         split.splitView.autosaveName = offscreen ? nil : "LemiMainSplit"
         let st = ClientSettings.shared
-        aiItem.isCollapsed = !(st.raw["ai_open"].bool ?? false)
+        aiItem.isCollapsed = !(st.ui("ai_open").bool ?? false)
 
         let container = NSViewController()
         let root = NSView()
@@ -49,6 +49,11 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         container.addChild(split)
         w.contentViewController = container
         w.setContentSize(NSSize(width: 1360, height: 860))
+        // 第一次打开（没有记住的分栏位置）时侧栏给 250pt，最小宽度 200 放不下几层缩进后的表名
+        if offscreen || UserDefaults.standard.object(forKey: "NSSplitView Subview Frames LemiMainSplit") == nil {
+            root.layoutSubtreeIfNeeded()
+            split.splitView.setPosition(Theme.s(250), ofDividerAt: 0)
+        }
         if !offscreen {
             w.setFrameAutosaveName("LemiMainWindow")
             if !w.setFrameUsingName("LemiMainWindow") { w.center() }
@@ -127,7 +132,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
 
     @objc func toggleAIPanel(_ sender: Any?) {
         aiItem.animator().isCollapsed.toggle()
-        ClientSettings.shared.update(["ai_open": JSON(!aiItem.isCollapsed)])
+        ClientSettings.shared.setUI("ai_open", JSON(!aiItem.isCollapsed))
         if !aiItem.isCollapsed { agent.composer.focus() }
     }
 
@@ -245,7 +250,7 @@ final class CoreBannerView: ColorView {
     init() {
         super.init(frame: .zero)
         color = Palette.color("danger")
-        let btn = Button(title: tr("mac.core.restart")) { [weak self] in self?.onRestart?() }
+        let btn = Button(title: tr("client.core.restart")) { [weak self] in self?.onRestart?() }
         btn.controlSize = .small
         pin(hstack([NSImageView(image: Icons.image("warning", size: 15, color: .white)), label, spacer(), btn], spacing: 8),
             insets: NSEdgeInsets(top: 6, left: 12, bottom: 6, right: 12))
@@ -284,7 +289,7 @@ final class StatusBarView: ColorView {
     func refresh() {
         servers.arrangedSubviews.forEach { $0.removeFromSuperview() }
         if case .exited = Core.shared.state {
-            servers.addArrangedSubview(hstack([Dot(color: Palette.color("danger")), NSTextField.label(tr("mac.core.exited"), font: Theme.smallFont, color: Palette.color("danger"))], spacing: 4))
+            servers.addArrangedSubview(hstack([Dot(color: Palette.color("danger")), NSTextField.label(tr("client.core.exited"), font: Theme.smallFont, color: Palette.color("danger"))], spacing: 4))
         }
         for s in Store.shared.servers {
             let d = Dot(color: Sidebar.stateColor(s.state))
@@ -311,7 +316,7 @@ final class StatusBarView: ColorView {
         if !acts.isEmpty {
             let a = acts[0]
             let pct = a.total > 0 ? " \(Int(a.done / a.total * 100))%" : ""
-            parts.append(acts.count == 1 ? a.title + pct : tr("mac.status.tasks", n: acts.count))
+            parts.append(acts.count == 1 ? a.title + pct : tr("client.tray.tasks", n: acts.count))
         }
         if ai > 0 { parts.append(tr("mac.status.aiRunning", n: ai)) }
         tasks.stringValue = parts.joined(separator: " · ")

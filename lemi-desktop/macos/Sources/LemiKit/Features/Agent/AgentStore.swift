@@ -123,7 +123,10 @@ final class AgentStore {
                 pending = ar["pending"].arrayValue
                 await subscribe(ar["id"].str, after: ar["resume_from"].intValue)
             }
-            ClientSettings.shared.update(["agent_last": ["\(server)/\(ws)": JSON(id)]])
+            var last = ClientSettings.shared.ui("agent_last")
+            if !last.isObject { last = [:] }
+            last["\(server)/\(ws)"] = JSON(id)
+            ClientSettings.shared.setUI("agent_last", last)
         } catch {
             runError = errorText(error)
         }
@@ -131,7 +134,7 @@ final class AgentStore {
 
     func restore() async {
         guard convID.isEmpty else { return }
-        let id = ClientSettings.shared.raw["agent_last"]["\(server)/\(ws)"].str
+        let id = ClientSettings.shared.ui("agent_last")["\(server)/\(ws)"].str
         if !id.isEmpty { await open(id) }
     }
 

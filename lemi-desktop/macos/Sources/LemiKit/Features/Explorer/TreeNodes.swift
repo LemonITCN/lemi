@@ -85,47 +85,93 @@ final class InfoNode: TreeNode {
     override var title: String { text }
 }
 
-/// 对象树的一行。
+/// 对象树的一行。手动排版：色条、图标、名称、补充说明在左，徽标、状态点、加载圈靠右；
+/// 名称优先完整显示，放不下时先截断补充说明，再截断名称（自动布局下名称会被挤成「ap…」）。
 final class TreeCell: NSTableCellView {
     private let strip = ColorView()
     private let icon = NSImageView()
     private let name = NSTextField.label("", font: Theme.font)
     private let detail = NSTextField.label("", font: Theme.smallFont, color: .tertiaryLabelColor)
-    private let badges = NSStackView()
+    private var badgeViews: [NSView] = []
     private let dot = Dot(color: .clear, size: 7)
     private let spin = spinner()
 
     init() {
         super.init(frame: .zero)
-        strip.translatesAutoresizingMaskIntoConstraints = false
-        strip.widthAnchor.constraint(equalToConstant: 3).isActive = true
-        strip.heightAnchor.constraint(equalToConstant: Theme.s(14)).isActive = true
         strip.cornerRadius = 1.5
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.widthAnchor.constraint(equalToConstant: Theme.s(16)).isActive = true
-        icon.heightAnchor.constraint(equalToConstant: Theme.s(16)).isActive = true
-        name.lineBreakMode = .byTruncatingTail
-        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        detail.setContentCompressionResistancePriority(.init(200), for: .horizontal)
-        detail.lineBreakMode = .byTruncatingTail
-        badges.orientation = .horizontal
-        badges.spacing = 4
-        let row = hstack([strip, icon, name, detail, spacer(), badges, dot, spin], spacing: 5)
+        // Dot 自带宽高约束，这里改用frame排版
+        dot.translatesAutoresizingMaskIntoConstraints = true
+        for v in [strip, icon, name, detail, dot, spin] as [NSView] { addSubview(v) }
         textField = name
         imageView = icon
-        pin(row, insets: NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 6))
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    private func addBadge(_ v: NSView) {
+        addSubview(v)
+        badgeViews.append(v)
+    }
+
+    override func layout() {
+        super.layout()
+        let h = bounds.height
+        var x: CGFloat = 0
+        if !strip.isHidden {
+            let sh = Theme.s(14)
+            strip.frame = NSRect(x: 0, y: floor((h - sh) / 2), width: 3, height: sh)
+            x = 8
+        }
+        let isz = Theme.s(16)
+        icon.frame = NSRect(x: x, y: floor((h - isz) / 2), width: isz, height: isz)
+        x += isz + 5
+        var right = bounds.width - 6
+        if !spin.isHidden {
+            let s: CGFloat = 16
+            right -= s
+            spin.frame = NSRect(x: right, y: floor((h - s) / 2), width: s, height: s)
+            right -= 5
+        }
+        if !dot.isHidden {
+            right -= 7
+            dot.frame = NSRect(x: right, y: floor((h - 7) / 2), width: 7, height: 7)
+            right -= 6
+        }
+        for b in badgeViews.reversed() {
+            let s = b.intrinsicContentSize
+            let w = max(0, s.width), bh = max(0, s.height)
+            right -= w
+            b.frame = NSRect(x: right, y: floor((h - bh) / 2), width: w, height: bh)
+            right -= 4
+        }
+        right -= 2
+        // 文本框的固有尺寸按对齐矩形算（不含左右各约 2pt 的内边距），frame 要用 frame(forAlignmentRect:) 换回去，否则恰好放得下的名字也会被截断
+        let ns = name.intrinsicContentSize
+        let nameW = max(0, min(ceil(ns.width), right - x))
+        name.frame = name.frame(forAlignmentRect: NSRect(x: x, y: floor((h - ns.height) / 2), width: nameW, height: ns.height))
+        // 补充说明与名称基线对齐
+        let baseline = name.alignmentRect(forFrame: name.frame).maxY - name.firstBaselineOffsetFromTop
+        x += nameW + 6
+        if detail.stringValue.isEmpty || right - x < 24 {
+            detail.isHidden = true
+        } else {
+            detail.isHidden = false
+            let ds = detail.intrinsicContentSize
+            detail.frame = detail.frame(forAlignmentRect: NSRect(x: x, y: round(baseline + detail.firstBaselineOffsetFromTop - ds.height), width: min(ceil(ds.width), right - x), height: ds.height))
+        }
+    }
+
     func configure(_ n: TreeNode) {
         strip.isHidden = true
-        badges.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        badgeViews.forEach { $0.removeFromSuperview() }
+        badgeViews = []
         dot.isHidden = true
+        dot.toolTip = nil
         detail.stringValue = ""
         name.font = Theme.font
         name.textColor = .labelColor
         icon.contentTintColor = .secondaryLabelColor
         toolTip = nil
+        spin.isHidden = !n.loading
         if n.loading { spin.startAnimation(nil) } else { spin.stopAnimation(nil) }
         switch n {
         case let s as ServerNode:
@@ -137,11 +183,11 @@ final class TreeCell: NSTableCellView {
             dot.color = Sidebar.stateColor(info?.state ?? "")
             dot.toolTip = Sidebar.stateText(info)
             if let u = info?.user["display_name"].string ?? info?.user["username"].string, info?.isLocal == false { detail.stringValue = u }
-            if info?.isLocal == true, Store.shared.service["enabled"].boolValue { badges.addArrangedSubview(Badge(tr("mac.service.on"), color: Palette.color("success"))) }
+            if info?.isLocal == true, Store.shared.service["enabled"].boolValue { addBadge(Badge(tr("service.title"), color: Palette.color("success"))) }
         case let w as WorkspaceNode:
             icon.image = Icons.image("board", size: Theme.s(15))
             name.stringValue = w.title
-            if let role = Store.shared.server(w.sid)?.workspace(w.ws)?.myRole, !role.isEmpty { detail.stringValue = tr("mac.role." + role) }
+            if let role = Store.shared.server(w.sid)?.workspace(w.ws)?.myRole, !role.isEmpty { detail.stringValue = tr("settings.roles." + role) }
         case let f as FolderNode:
             icon.image = Icons.image("folder", size: Theme.s(15))
             name.stringValue = f.name
@@ -154,12 +200,12 @@ final class TreeCell: NSTableCellView {
             if conn?.isProd == true { strip.isHidden = false; strip.color = Palette.color("prod_border") }
             if let env = conn?.env, !env.isEmpty {
                 let col = env == "prod" ? Palette.color("danger") : (env == "test" ? Palette.color("env_test") : Palette.color("env_dev"))
-                badges.addArrangedSubview(Badge(tr("explorer.env." + env), color: col))
+                addBadge(Badge(tr("explorer.env." + env), color: col))
             }
             if conn?.readOnly == true || conn?.access == "read" {
                 let l = NSImageView(image: Icons.image("lock", size: Theme.s(11)))
                 l.contentTintColor = .tertiaryLabelColor
-                badges.addArrangedSubview(l)
+                addBadge(l)
             }
             if let h = Store.shared.server(c.sid)?.health[c.ws]?[c.connId] {
                 dot.isHidden = false
@@ -172,7 +218,7 @@ final class TreeCell: NSTableCellView {
             icon.image = Icons.image(Icons.has(ic) ? ic : (v.kind == "folder" ? "folder" : "table"), size: Theme.s(14))
             name.stringValue = v.title
             detail.stringValue = v.node["detail"].str
-            if !v.node["badge"].str.isEmpty { badges.addArrangedSubview(Badge(v.node["badge"].str)) }
+            if !v.node["badge"].str.isEmpty { addBadge(Badge(v.node["badge"].str)) }
             toolTip = v.node["comment"].string.flatMap { $0.isEmpty ? nil : $0 }
             if !(v.node["comment"].str.isEmpty) && detail.stringValue.isEmpty { detail.stringValue = v.node["comment"].str }
         case is MoreNode:
@@ -189,5 +235,6 @@ final class TreeCell: NSTableCellView {
             name.stringValue = n.title
         }
         if let e = n.error, !(n is InfoNode) { toolTip = e }
+        needsLayout = true
     }
 }

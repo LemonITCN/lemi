@@ -171,7 +171,8 @@ final class AgentPanel: NSViewController, NSTableViewDataSource, NSTableViewDele
             show(blocked: tr("agent.needMember"))
             return
         }
-        if !st.configured {
+        // 没有配置模型供应商：新对话没法开始，但已有的对话照样能看（输入框处显示提示）
+        if !st.configured && st.conv.isNull && !st.loading {
             show(blocked: tr("agent.notConfigured"), action: server?.isAdmin == true ? (tr("agent.goConfigure"), { PreferencesWindowController.show(page: "account", server: st.server) }) : nil)
             return
         }
@@ -212,6 +213,7 @@ final class AgentPanel: NSViewController, NSTableViewDataSource, NSTableViewDele
             c.widthAnchor.constraint(equalTo: interactions.widthAnchor).isActive = true
         }
         composer.update(store: st)
+        composer.isHidden = !st.configured
     }
 
     private func spinnerRunning() -> NSView {
@@ -231,7 +233,7 @@ final class AgentPanel: NSViewController, NSTableViewDataSource, NSTableViewDele
     private func newChat() {
         showingList = false
         store?.newChat()
-        ClientSettings.shared.update(["agent_last": [:]])
+        if let st = store { var last = ClientSettings.shared.ui("agent_last"); last["\(st.server)/\(st.ws)"] = ""; ClientSettings.shared.setUI("agent_last", last) }
         messages.reset()
         render()
         composer.focus()

@@ -54,6 +54,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     func boot(dataDir: String? = nil) async {
         let lang = L10n.systemLang
         do {
+            Store.shared.attach()
+            Core.shared.on("core.fatal", owner: self) { p in
+                // 同一个数据目录已有核心在运行（另一个 Lemi 正在使用数据目录）
+                let a = NSAlert()
+                a.messageText = tr("client.core.start_failed")
+                a.informativeText = p["message"].str
+                a.runModal()
+                NSApp.terminate(nil)
+            }
             try await Core.shared.start(dataDir: dataDir, lang: lang)
         } catch {
             await showFatal(errorText(error))
@@ -68,6 +77,13 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         TabManager.shared.restore()
         w.showWindow(nil)
         NSApp.activate(ignoringOtherApps: true)
+        // 会话失效：弹登录框（用户名预填，docs/desktop.md §6）
+        Store.shared.sessionExpired.on(self) { [weak self] id in ServerSheets.login(server: id, window: self?.main?.window) }
+        // presence：窗口是否在前台、当前工作空间（智能体的工作区工具优先发给前台的客户端）
+        for n in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
+            NotificationCenter.default.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.sendPresence() } }
+        }
+        Store.shared.contextChanged.on(self) { [weak self] in self?.sendPresence() }
         statusItem = StatusItemController(delegate: self)
         statusItem?.refresh()
         for f in pendingFiles where f.lowercased().hasSuffix(".sql") { w.openFileInConsole(f) }
@@ -100,6 +116,15 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func sendPresence() {
+        let visible = NSApp.isActive && (main?.window?.isVisible ?? false)
+        let ctx = Store.shared.context
+        for s in Store.shared.servers where s.isConnected {
+            let ws = ctx?.server == s.id ? ctx!.ws : (s.workspaces.first?.id ?? "")
+            Task { _ = try? await Core.shared.call("servers.presence", ["id": JSON(s.id), "visible": JSON(visible), "workspace": JSON(ws)]) }
+        }
+    }
+
     func restartCore() async {
         do {
             try await Core.shared.restart()
@@ -112,10 +137,10 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showFatal(_ message: String) async {
         let a = NSAlert()
-        a.messageText = tr("mac.core.startFailed")
+        a.messageText = tr("client.core.start_failed")
         a.informativeText = message + (Core.shared.stderrTail.isEmpty ? "" : "\n\n" + Core.shared.stderrTail)
         a.addButton(withTitle: tr("common.retry"))
-        a.addButton(withTitle: tr("mac.menu.quit"))
+        a.addButton(withTitle: tr("menu.quit"))
         if a.runModal() == .alertFirstButtonReturn { await boot() } else { NSApp.terminate(nil) }
     }
 
@@ -129,7 +154,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         let serviceOn = Store.shared.service["enabled"].boolValue
         if action.isEmpty {
             if serviceOn {
-                let (i, remember) = await Dialogs.choose(tr("settings.close.askTitle"), message: tr("settings.close.askHint"),
+                let (i, remember) = await Dialogs.choose(tr("settings.close.ask_title"), message: tr("settings.close.ask_message"),
                                                          buttons: [tr("settings.close.dock"), tr("settings.close.menubar"), tr("settings.close.quit")],
                                                          checkbox: tr("settings.close.remember"), in: w)
                 action = ["dock", "menubar", "quit"][max(0, min(2, i))]
@@ -172,14 +197,19 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if selftestDir != nil || terminating { return .terminateNow }
         Task {
-            var pending = TabManager.shared.pendingWork
-            if AgentHub.shared.runningCount > 0 { pending.append(tr("mac.status.aiRunning", n: AgentHub.shared.runningCount)) }
-            for a in Activity.shared.items { pending.append(a.title) }
+            var pending: [String] = []
+            let tabs = TabManager.shared.tabs.compactMap { $0.controller }
+            let edits = tabs.filter { ($0 is TableTab || $0 is DesignerTab) && $0.tab.dirty }.count + tabs.compactMap { $0 as? ConsoleTab }.filter { $0.grid.changeCount > 0 }.count
+            let tx = tabs.compactMap { $0 as? ConsoleTab }.filter { $0.inTx }.count
+            let running = Activity.shared.items.count + AgentHub.shared.runningCount
+            if edits > 0 { pending.append(tr("client.quit.pending_edits", n: edits)) }
+            if tx > 0 { pending.append(tr("client.quit.open_tx", n: tx)) }
+            if running > 0 { pending.append(tr("client.quit.running_tasks", n: running)) }
             var ok = true
             if !pending.isEmpty {
-                ok = await Dialogs.confirm(tr("mac.quit.pendingTitle"), message: pending.joined(separator: "\n"), ok: tr("mac.menu.quit"), danger: true, in: main?.window?.isVisible == true ? main?.window : nil)
+                ok = await Dialogs.confirm(tr("client.quit.confirm_title"), message: pending.joined(separator: "\n"), ok: tr("client.quit.quit"), danger: true, in: main?.window?.isVisible == true ? main?.window : nil)
             } else if ClientSettings.shared.confirmQuit && Store.shared.service["enabled"].boolValue {
-                ok = await Dialogs.confirm(tr("mac.quit.serviceTitle"), message: tr("mac.quit.serviceHint"), ok: tr("mac.menu.quit"), in: main?.window?.isVisible == true ? main?.window : nil)
+                ok = await Dialogs.confirm(tr("client.quit.confirm_title"), message: tr("client.quit.service_running"), ok: tr("client.quit.quit"), in: main?.window?.isVisible == true ? main?.window : nil)
             }
             if ok {
                 terminating = true
@@ -200,7 +230,8 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func showDiagnostics(_ sender: Any?) {
         Task {
             let r = try? await Core.shared.call("core.logs", ["tail": 400])
-            let text = r?["lines"].arrayValue.map { $0.isString ? $0.str : $0.encoded() }.joined(separator: "\n") ?? r?["text"].string ?? Core.shared.stderrTail
+            let lines = r?["lines"].arrayValue.map { l in l.isString ? l.str : "\(Format.time(l["at"].double))  \(l["level"].str.uppercased())  \(l["text"].str)" } ?? []
+            let text = lines.isEmpty ? Core.shared.stderrTail : lines.joined(separator: "\n")
             let vc = NSViewController()
             let ed = CodeEditor(lineNumbers: false, editable: false)
             ed.language = "text"
@@ -267,11 +298,11 @@ final class StatusItemController: NSObject, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        menu.addItem(menuItem(tr("mac.tray.showMain")) { [weak self] in self?.delegate?.showMainWindow(nil) })
+        menu.addItem(menuItem(tr("client.tray.show")) { [weak self] in self?.delegate?.showMainWindow(nil) })
         menu.addItem(.separator())
         let svc = Store.shared.service
         let on = svc["enabled"].boolValue
-        menu.addItem(menuItem(tr("mac.service.title"), checked: on) {
+        menu.addItem(menuItem(tr("service.title"), checked: on) {
             Task {
                 do {
                     if !on && !(Store.shared.service["admin_exists"].boolValue) { PreferencesWindowController.show(page: "service", server: "local"); return }
@@ -281,12 +312,12 @@ final class StatusItemController: NSObject, NSMenuDelegate {
             }
         })
         for u in svc["urls"].stringArray {
-            menu.addItem(menuItem(tr("mac.tray.copyURL", ["url": u]), icon: "copy") { Clipboard.copy(u) })
+            menu.addItem(menuItem(tr("client.tray.copy_url") + "  " + u, icon: "copy") { Clipboard.copy(u) })
         }
         let n = Activity.shared.items.count + AgentHub.shared.runningCount
-        if n > 0 { menu.addItem(menuItem(tr("mac.status.tasks", n: n), enabled: false)) }
+        if n > 0 { menu.addItem(menuItem(tr("client.tray.tasks", n: n), enabled: false)) }
         menu.addItem(.separator())
-        menu.addItem(menuItem(tr("mac.menu.quit"), key: "q") { NSApp.terminate(nil) })
+        menu.addItem(menuItem(tr("menu.quit"), key: "q") { NSApp.terminate(nil) })
     }
 }
 

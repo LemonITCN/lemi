@@ -59,13 +59,22 @@ public final class ServerInfo {
 
     public var kind: String { raw["kind"].str }
     public var isLocal: Bool { id == "local" || kind == "local" }
-    public var name: String { raw["name"].str.isEmpty ? (isLocal ? tr("mac.server.local") : raw["url"].str) : raw["name"].str }
+    public var name: String { raw["name"].str.isEmpty ? (isLocal ? tr("server.local") : raw["url"].str) : raw["name"].str }
     public var url: String { raw["url"].str }
     public var color: String { raw["color"].str }
     /// connecting / connected / auth_required / offline / error
     public var state: String { raw["state"].str }
     public var isConnected: Bool { state == "connected" }
     public var error: String { raw["error"].str }
+    /// auth_required 时登录进行到哪一步：""、totp、totp_setup、must_change_password
+    public var stage: String { raw["stage"].str }
+    /// error / offline 时的错误码（tls_untrusted、version_unsupported、bad_request、server_offline）与附加信息（证书）
+    public var errorCode: String { raw["error_code"].str }
+    public var errorExtra: JSON { raw["error_extra"] }
+    /// 最近登录用的用户名（登录框预填）
+    public var lastUsername: String { raw["username"].str }
+    /// 明文 http 且不是本机 / 内网地址
+    public var insecure: Bool { raw["insecure"].boolValue }
     public var version: String { raw["version"].str }
     public var user: JSON { raw["user"].isNull ? raw["bootstrap"]["user"] : raw["user"] }
     public var bootstrap: JSON { raw["bootstrap"] }
@@ -105,8 +114,14 @@ public final class Store {
     public func server(_ id: String) -> ServerInfo? { servers.first { $0.id == id } }
     public var local: ServerInfo? { servers.first { $0.isLocal } }
 
-    /// 订阅核心事件（核心每次启动后调用一次）。
+    private var attached = false
+    /// 服务器从已连接变成需要登录（会话失效）：界面弹登录框（docs/desktop.md §6）
+    public let sessionExpired = Signal<String>()
+
+    /// 订阅核心事件：在 core.hello 之前调用（server.state 可能早于 hello 的响应到达，docs/desktop.md §4.3）。
     public func attach() {
+        guard !attached else { return }
+        attached = true
         let core = Core.shared
         core.on("server.state", owner: self) { [weak self] p in self?.onServerState(p) }
         core.on("server.event", owner: self) { [weak self] p in self?.onServerEvent(p) }
@@ -145,7 +160,7 @@ public final class Store {
             Task { await reloadServers() }
             return
         }
-        var patch: JSON = ["state": p["state"], "error": p["error"]]
+        var patch: JSON = ["state": p["state"], "stage": p["stage"], "error": p["error"], "error_code": p["error_code"], "error_extra": p["error_extra"]]
         if !p["user"].isNull { patch["user"] = p["user"] }
         let wasConnected = s.isConnected
         s.apply(patch)
@@ -153,6 +168,8 @@ public final class Store {
         if s.isConnected && !wasConnected {
             // 刚连上（重连或登录完成）：重新取服务器信息（bootstrap 里的工作空间）
             Task { await reloadServers() }
+        } else if wasConnected && s.state == "auth_required" && !s.isLocal {
+            sessionExpired.emit(s.id)
         }
     }
 

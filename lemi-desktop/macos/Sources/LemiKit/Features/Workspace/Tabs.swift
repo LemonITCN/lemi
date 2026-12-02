@@ -192,28 +192,41 @@ public final class TabManager {
         persistDebounce.call { [weak self] in self?.persist() }
     }
 
+    /// 按「服务器/工作空间」把打开的标签存进客户端设置的 tabs（docs/desktop.md §9.6）；没有标签的组删掉。
     private func persist() {
         guard persistEnabled, ClientSettings.shared.restoreTabs else { return }
-        let list: [JSON] = tabs.map { t in
-            ["kind": JSON(t.kind), "title": JSON(t.title), "server": JSON(t.server), "workspace": JSON(t.workspace),
-             "connection_id": JSON(t.connectionId), "key": JSON(t.key), "params": t.controller?.persistParams() ?? t.params]
+        var groups: [String: [JSON]] = [:]
+        var order: [String] = []
+        for (i, t) in tabs.enumerated() {
+            let g = t.server + "/" + t.workspace
+            if groups[g] == nil { order.append(g) }
+            groups[g, default: []].append(["kind": JSON(t.kind), "title": JSON(t.title), "connection_id": JSON(t.connectionId), "key": JSON(t.key),
+                                           "params": t.controller?.persistParams() ?? t.params, "order": JSON(i), "active": JSON(t.id == activeID)])
         }
-        let active = tabs.firstIndex { $0.id == activeID } ?? -1
-        ClientSettings.shared.update(["open_tabs": ["tabs": .array(list), "active": JSON(active)]])
+        var patch = JSONObject()
+        for k in ClientSettings.shared.raw["tabs"].keys where groups[k] == nil { patch[k] = .null }
+        for g in order { patch[g] = ["list": .array(groups[g]!)] }
+        guard !patch.isEmpty else { return }
+        for (k, v) in patch.pairs { ClientSettings.shared.setEntry("tabs", k, v) }
     }
 
     /// 启动时恢复上次的标签（restore_tabs）。
     public func restore() {
         guard ClientSettings.shared.restoreTabs, tabs.isEmpty else { return }
-        let saved = ClientSettings.shared.raw["open_tabs"]
+        var all: [(Int, String, String, JSON)] = []
+        for (g, v) in ClientSettings.shared.raw["tabs"].object?.pairs ?? [] {
+            let parts = g.split(separator: "/", maxSplits: 1).map(String.init)
+            guard parts.count == 2, Store.shared.server(parts[0]) != nil else { continue }
+            for t in v["list"].arrayValue { all.append((t["order"].intValue, parts[0], parts[1], t)) }
+        }
         var last: WorkspaceTab?
-        for (i, t) in saved["tabs"].arrayValue.enumerated() {
-            guard TabRegistry.entries[t["kind"].str] != nil, Store.shared.server(t["server"].str) != nil else { continue }
+        for (_, server, ws, t) in all.sorted(by: { $0.0 < $1.0 }) {
+            guard TabRegistry.entries[t["kind"].str] != nil else { continue }
             var params = t["params"]
             params["autorun"] = false
-            let tab = open(kind: t["kind"].str, server: t["server"].str, workspace: t["workspace"].str, connectionId: t["connection_id"].str,
+            let tab = open(kind: t["kind"].str, server: server, workspace: ws, connectionId: t["connection_id"].str,
                            params: params, title: t["title"].str, key: t["key"].string, activate: false)
-            if i == saved["active"].int { last = tab }
+            if t["active"].boolValue { last = tab }
         }
         if let t = last ?? tabs.first { activate(t.id) }
     }

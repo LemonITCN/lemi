@@ -6,15 +6,15 @@ enum MainMenu {
     static func build() -> NSMenu {
         let main = NSMenu()
         main.addItem(sub(tr("mac.menu.app"), appMenu()))
-        main.addItem(sub(tr("mac.menu.file"), fileMenu()))
-        main.addItem(sub(tr("mac.menu.edit"), editMenu()))
-        main.addItem(sub(tr("mac.menu.view"), viewMenu()))
-        main.addItem(sub(tr("mac.menu.connection"), connectionMenu()))
+        main.addItem(sub(tr("menu.file"), fileMenu()))
+        main.addItem(sub(tr("menu.edit"), editMenu()))
+        main.addItem(sub(tr("menu.view"), viewMenu()))
+        main.addItem(sub(tr("menu.connection"), connectionMenu()))
         let win = windowMenu()
-        main.addItem(sub(tr("mac.menu.window"), win))
+        main.addItem(sub(tr("menu.window"), win))
         NSApp.windowsMenu = win
         let help = helpMenu()
-        main.addItem(sub(tr("mac.menu.help"), help))
+        main.addItem(sub(tr("menu.help"), help))
         NSApp.helpMenu = help
         return main
     }
@@ -35,19 +35,19 @@ enum MainMenu {
 
     private static func appMenu() -> NSMenu {
         let m = NSMenu()
-        m.addItem(item(tr("mac.menu.about"), #selector(NSApplication.orderFrontStandardAboutPanel(_:))))
+        m.addItem(item(tr("menu.about"), #selector(NSApplication.orderFrontStandardAboutPanel(_:))))
         m.addItem(.separator())
-        m.addItem(item(tr("mac.menu.preferences"), #selector(MainWindowController.showPreferences(_:)), ","))
+        m.addItem(item(tr("menu.settings"), #selector(MainWindowController.showPreferences(_:)), ","))
         m.addItem(.separator())
         let services = NSMenu()
         m.addItem(sub(tr("mac.menu.services"), services))
         NSApp.servicesMenu = services
         m.addItem(.separator())
-        m.addItem(item(tr("mac.menu.hide"), #selector(NSApplication.hide(_:)), "h"))
-        m.addItem(item(tr("mac.menu.hideOthers"), #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]))
-        m.addItem(item(tr("mac.menu.showAll"), #selector(NSApplication.unhideAllApplications(_:))))
+        m.addItem(item(tr("menu.hide"), #selector(NSApplication.hide(_:)), "h"))
+        m.addItem(item(tr("menu.hide_others"), #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]))
+        m.addItem(item(tr("menu.show_all"), #selector(NSApplication.unhideAllApplications(_:))))
         m.addItem(.separator())
-        m.addItem(item(tr("mac.menu.quit"), #selector(NSApplication.terminate(_:)), "q"))
+        m.addItem(item(tr("menu.quit"), #selector(NSApplication.terminate(_:)), "q"))
         return m
     }
 
@@ -55,7 +55,7 @@ enum MainMenu {
         let m = NSMenu()
         m.addItem(item(tr("explorer.newConsole"), #selector(MainWindowController.newConsole(_:)), "t"))
         m.addItem(item(tr("explorer.newConnection") + "…", #selector(MainWindowController.newConnection(_:)), "n", [.command, .shift]))
-        m.addItem(item(tr("mac.server.add") + "…", #selector(MainWindowController.addServer(_:))))
+        m.addItem(item(tr("server.add") + "…", #selector(MainWindowController.addServer(_:))))
         m.addItem(.separator())
         m.addItem(item(tr("mac.console.openFile") + "…", #selector(MainWindowController.openSQLFile(_:)), "o"))
         let recent = NSMenu()
@@ -63,7 +63,7 @@ enum MainMenu {
         m.addItem(sub(tr("mac.menu.recent"), recent))
         m.addItem(.separator())
         m.addItem(item(tr("common.save"), #selector(ConsoleTab.lemiSave(_:)), "s"))
-        m.addItem(item(tr("mac.console.saveAs"), #selector(ConsoleTab.lemiSaveAs(_:)), "s", [.command, .shift]))
+        m.addItem(item(tr("menu.save_as"), #selector(ConsoleTab.lemiSaveAs(_:)), "s", [.command, .shift]))
         m.addItem(.separator())
         m.addItem(item(tr("shell.closeTab"), #selector(MainWindowController.closeTab(_:)), "w"))
         m.addItem(item(tr("mac.menu.closeWindow"), #selector(NSWindow.performClose(_:)), "w", [.command, .shift]))
@@ -113,7 +113,7 @@ enum MainMenu {
         m.addItem(sub(tr("shell.theme"), ap))
         m.addItem(.separator())
         m.addItem(item(tr("common.refresh"), #selector(TableTab.refreshTab(_:)), "r"))
-        m.addItem(item(tr("mac.menu.fullScreen"), #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]))
+        m.addItem(item(tr("menu.full_screen"), #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]))
         return m
     }
 
@@ -129,14 +129,14 @@ enum MainMenu {
         m.addItem(item(tr("console.rollback"), #selector(ConsoleTab.txRollback(_:))))
         m.addItem(.separator())
         m.addItem(item(tr("explorer.newConnection") + "…", #selector(MainWindowController.newConnection(_:))))
-        m.addItem(item(tr("mac.server.add") + "…", #selector(MainWindowController.addServer(_:))))
+        m.addItem(item(tr("server.add") + "…", #selector(MainWindowController.addServer(_:))))
         m.addItem(item(tr("mac.menu.refreshTree"), #selector(MainWindowController.refreshTree(_:)), "r", [.command, .shift]))
         return m
     }
 
     private static func windowMenu() -> NSMenu {
         let m = NSMenu()
-        m.addItem(item(tr("mac.menu.minimize"), #selector(NSWindow.performMiniaturize(_:)), "m"))
+        m.addItem(item(tr("menu.minimize"), #selector(NSWindow.performMiniaturize(_:)), "m"))
         m.addItem(item(tr("mac.menu.zoom"), #selector(NSWindow.performZoom(_:))))
         m.addItem(.separator())
         m.addItem(item(tr("mac.menu.nextTab"), #selector(MainWindowController.nextTab(_:)), "}", [.command]))

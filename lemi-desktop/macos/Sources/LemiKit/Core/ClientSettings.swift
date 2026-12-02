@@ -1,9 +1,8 @@
 import Foundation
 
 /// 客户端设置（core.settings，docs/desktop.md §9.6），由核心保存在数据目录的 client.json。
-/// 界面另外用到的几个字段（布局类，均可安全丢弃）：
-///   erd_layouts {"<服务器>/<连接>/<库>": {表: [x, y]}}、tree_order {"<服务器>/<空间>": [连接 ID]}、
-///   open_tabs {tabs: [...], active}、ai_width、sidebar_width。
+/// 自由内容（核心只合并第一层）：tabs（按「服务器/工作空间」存打开的标签）、layouts（按「服务器/连接/库」存 ER 图布局）、
+/// ui（macOS 自己的东西：ai_open、active_tab、tree_order、export_format、agent_last）。
 public final class ClientSettings {
     public static let shared = ClientSettings()
     public private(set) var raw: JSON = [:]
@@ -39,6 +38,34 @@ public final class ClientSettings {
         update([section: s] as JSON)
     }
 
+    /// ui 下的一项（各端自由内容）。
+    public func ui(_ key: String) -> JSON { raw["ui"][key] }
+
+    public func setUI(_ key: String, _ value: JSON) {
+        var u = raw["ui"]
+        if !u.isObject { u = [:] }
+        u[key] = value
+        update(["ui": u])
+    }
+
+    /// 第一层合并的自由内容（tabs / layouts）里的一项；值为 null 时删掉它。
+    public func setEntry(_ section: String, _ key: String, _ value: JSON) {
+        var sec = raw[section]
+        if !sec.isObject { sec = [:] }
+        sec[key] = value
+        var local = raw
+        var shown = sec
+        if value.isNull { var o = shown.object ?? JSONObject(); o[key] = nil; shown = .object(o) }
+        local[section] = shown
+        raw = local
+        changed.emit()
+        var patch = JSONObject()
+        var one = JSONObject()
+        one[key] = value
+        patch[section] = .object(one)
+        Task { @MainActor in _ = try? await Core.shared.call("core.settings.set", .object(patch)) }
+    }
+
     // MARK: 字段
     public var lang: String { raw["lang"].str }
     public var theme: String { raw["theme"].string ?? "system" }
@@ -47,12 +74,12 @@ public final class ClientSettings {
         return z > 3 ? z / 100 : (z > 0 ? z : 1)
     }
     public var editorFontName: String { raw["editor"]["font"].str }
-    public var editorFontSize: Int { clamp(raw["editor"]["font_size"].int ?? 12, 9, 32) }
-    public var tabSize: Int { clamp(raw["editor"]["tab_size"].int ?? 4, 1, 8) }
+    public var editorFontSize: Int { clamp(raw["editor"]["font_size"].int ?? 13, 6, 72) }
+    public var tabSize: Int { clamp(raw["editor"]["tab_size"].int ?? 2, 1, 16) }
     public var wordWrap: Bool { raw["editor"]["word_wrap"].bool ?? false }
     public var lineNumbers: Bool { raw["editor"]["line_numbers"].bool ?? true }
-    public var gridFontSize: Int { clamp(raw["grid"]["font_size"].int ?? 12, 9, 24) }
-    public var gridRowHeight: Int { clamp(raw["grid"]["row_height"].int ?? 22, 18, 48) }
+    public var gridFontSize: Int { clamp(raw["grid"]["font_size"].int ?? 13, 6, 72) }
+    public var gridRowHeight: Int { clamp(raw["grid"]["row_height"].int ?? 24, 12, 80) }
     public var pageSize: Int { clamp(raw["grid"]["page_size"].int ?? 500, 50, 100_000) }
     public var nullText: String { raw["grid"]["null_text"].string ?? "NULL" }
     public var dateFormat: String { raw["grid"]["date_format"].str }

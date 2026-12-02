@@ -99,7 +99,9 @@ final class TableTab: TabController {
         whereField.textView.setAccessibilityLabel("WHERE")
         orderField.textView.setAccessibilityLabel("ORDER BY")
         filterBar.orientation = .horizontal
-        filterBar.distribution = .fillProportionally
+        filterBar.distribution = .fill
+        filterBar.translatesAutoresizingMaskIntoConstraints = false
+        filterBar.heightAnchor.constraint(equalToConstant: Theme.s(36)).isActive = true
         filterBar.spacing = 8
         filterBar.edgeInsets = NSEdgeInsets(top: 5, left: 8, bottom: 5, right: 8)
         filterBar.arrangedSubviews[0].widthAnchor.constraint(equalTo: filterBar.arrangedSubviews[1].widthAnchor, multiplier: 1.8).isActive = true
@@ -137,7 +139,14 @@ final class TableTab: TabController {
 
         let body = NSView()
         body.pin(grid)
-        body.pin(errorView, insets: NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16))
+        // 错误提示只钉住上、左、右：多行标签钉住四边会把主体（以及整个窗口）的高度定死
+        errorView.translatesAutoresizingMaskIntoConstraints = false
+        body.addSubview(errorView)
+        NSLayoutConstraint.activate([
+            errorView.topAnchor.constraint(equalTo: body.topAnchor, constant: 16),
+            errorView.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 16),
+            errorView.trailingAnchor.constraint(lessThanOrEqualTo: body.trailingAnchor, constant: -16),
+        ])
         errorView.isHidden = true
         let v = vstack([toolbar, filterBar, body, statusBar], spacing: 0)
         for x in v.arrangedSubviews { x.translatesAutoresizingMaskIntoConstraints = false; x.widthAnchor.constraint(equalTo: v.widthAnchor).isActive = true }

@@ -31,7 +31,7 @@ public func errorText(_ e: Error) -> String {
         if !c.message.isEmpty { return c.message }
         return L10n.has(key) ? tr(key) : c.code
     }
-    if e is CancellationError { return tr("mac.core.canceled") }
+    if e is CancellationError { return tr("errors.canceled") }
     return (e as NSError).localizedDescription
 }
 
@@ -235,12 +235,12 @@ public final class Core {
         process = nil
         writer.attach(nil)
         stderrTail = tail.text(last: 30)
-        let err = CoreError(code: "core_not_ready", message: tr("mac.core.exited"))
+        let err = CoreError(code: "core_not_ready", message: tr("client.core.exited"))
         let waiting = pending
         pending.removeAll()
         for (_, c) in waiting { c.resume(throwing: err) }
         if expectingExit { setState(.idle); return }
-        setState(.exited(tr("mac.core.exitedCode", ["code": String(status)])))
+        setState(.exited(tr("client.core.exited_desc", ["code": String(status)])))
     }
 
     private func stopProcess() {
@@ -273,7 +273,7 @@ public final class Core {
     @discardableResult
     public func call(_ method: String, _ params: JSON = [:]) async throws -> JSON {
         if Task.isCancelled { throw CancellationError() }
-        guard process != nil else { throw CoreError(code: "core_not_ready", message: tr("mac.core.notReady")) }
+        guard process != nil else { throw CoreError(code: "core_not_ready", message: tr("errors.core_not_ready")) }
         let id = nextID
         nextID += 1
         var req: JSON = ["id": JSON(id), "m": JSON(method)]

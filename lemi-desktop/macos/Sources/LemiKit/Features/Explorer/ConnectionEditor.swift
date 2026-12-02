@@ -411,7 +411,7 @@ final class SQLiteFilePicker: NSStackView {
     private let form: FormView
     private let field: FormField
     private let onError: (String) -> Void
-    private let seg = NSSegmentedControl(labels: [tr("conn.sqliteUploaded"), tr("conn.sqliteServer")], trackingMode: .selectOne, target: nil, action: nil)
+    private let seg = SegmentBar(items: [tr("conn.sqliteUploaded"), tr("conn.sqliteServer")])
     private let list = NSStackView()
     private var files: [JSON] = [], dirs: [JSON] = []
     private var radios: [NSButton] = []
@@ -425,9 +425,8 @@ final class SQLiteFilePicker: NSStackView {
         list.orientation = .vertical
         list.alignment = .leading
         list.spacing = 3
-        seg.selectedSegment = current.isEmpty || current.hasPrefix("upload:") ? 0 : 1
-        seg.target = self
-        seg.action = #selector(render)
+        seg.selected = current.isEmpty || current.hasPrefix("upload:") ? 0 : 1
+        seg.onChange = { [weak self] _ in self?.render() }
         addArrangedSubview(seg)
         addArrangedSubview(list)
         reload()
@@ -460,7 +459,7 @@ final class SQLiteFilePicker: NSStackView {
     @objc private func render() {
         list.arrangedSubviews.forEach { $0.removeFromSuperview() }
         radios = []
-        if seg.selectedSegment == 0 {
+        if seg.selected == 0 {
             for f in files { list.addArrangedSubview(radio(f["name"].str, "upload:" + f["id"].str, Format.bytes(f["size"].double))) }
             if files.isEmpty { list.addArrangedSubview(NSTextField.secondary(tr("conn.sqliteNoUploads"))) }
             let upload = Button(title: tr("conn.sqliteUpload")) { [weak self] in self?.upload() }

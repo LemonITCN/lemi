@@ -9,7 +9,7 @@ final class ValuePanel: NSViewController {
     private let onSave: (JSON) -> Void
 
     private var mode = "text"
-    private let modes = NSSegmentedControl()
+    private let modes = SegmentBar()
     private var modeKeys: [String] = []
     private let nullBox = NSButton(checkboxWithTitle: "NULL", target: nil, action: nil)
     private let textView = NSTextView()
@@ -60,12 +60,8 @@ final class ValuePanel: NSViewController {
         let title = NSTextField.label(column.name, font: Theme.boldFont)
         let type = NSTextField.secondary(column.type.lowercased())
         modeKeys = isBinary ? ["hex", "image"] : (isDateKind ? ["text", "date"] : ["text", "json"])
-        modes.segmentCount = modeKeys.count
-        for (i, k) in modeKeys.enumerated() {
-            modes.setLabel(k == "text" ? tr("grid.text") : (k == "json" ? "JSON" : (k == "hex" ? "HEX" : (k == "image" ? tr("mac.value.image") : tr("mac.value.date")))), forSegment: i)
-        }
-        modes.target = self
-        modes.action = #selector(modeChanged)
+        modes.items = modeKeys.map { k in k == "text" ? tr("grid.text") : (k == "json" ? "JSON" : (k == "hex" ? "HEX" : (k == "image" ? tr("mac.value.image") : tr("mac.value.date")))) }
+        modes.onChange = { [weak self] _ in self?.modeChanged() }
         nullBox.target = self
         nullBox.action = #selector(nullChanged)
         nullBox.isEnabled = editable
@@ -127,7 +123,7 @@ final class ValuePanel: NSViewController {
         default: v = textScroll
         }
         body.pin(v)
-        modes.selectedSegment = modeKeys.firstIndex(of: mode) ?? 0
+        modes.selected = modeKeys.firstIndex(of: mode) ?? 0
     }
 
     private func fill() {
@@ -153,8 +149,8 @@ final class ValuePanel: NSViewController {
         textView.textColor = isNull ? .tertiaryLabelColor : .labelColor
     }
 
-    @objc private func modeChanged() {
-        let k = modeKeys[max(0, modes.selectedSegment)]
+    private func modeChanged() {
+        let k = modeKeys[max(0, modes.selected)]
         if k == "json" { prettyJSON() }
         if mode == "date", k == "text" { textView.string = formatDate(datePicker.dateValue) }
         if k == "date", let d = parseDate(textView.string) { datePicker.dateValue = d }

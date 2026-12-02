@@ -338,12 +338,13 @@ final class ToolCardView: ColorView, ChatItemView {
         status.frame = NSRect(x: pad, y: cy - 7, width: 14, height: 14)
         spin.frame = status.frame
         icon.frame = NSRect(x: pad + 20, y: cy - 7, width: 14, height: 14)
+        // 文本框固有尺寸按对齐矩形算，frame 要换算回去，否则正好放得下的文字也会被截断
         let tw = min(ceil(titleLabel.intrinsicContentSize.width), w * 0.4)
-        titleLabel.frame = NSRect(x: pad + 40, y: cy - 8, width: tw, height: 16)
+        titleLabel.frame = titleLabel.frame(forAlignmentRect: NSRect(x: pad + 40, y: cy - 8, width: tw, height: 16))
         let mw = ceil(meta.intrinsicContentSize.width)
         chevron.frame = NSRect(x: w - pad - 12, y: cy - 6, width: 12, height: 12)
-        meta.frame = NSRect(x: w - pad - 18 - mw, y: cy - 8, width: mw, height: 16)
-        brief.frame = NSRect(x: titleLabel.frame.maxX + 8, y: cy - 8, width: max(0, meta.frame.minX - titleLabel.frame.maxX - 14), height: 16)
+        meta.frame = meta.frame(forAlignmentRect: NSRect(x: w - pad - 18 - mw, y: cy - 8, width: mw, height: 16))
+        brief.frame = brief.frame(forAlignmentRect: NSRect(x: pad + 40 + tw + 8, y: cy - 8, width: max(0, w - pad - 18 - mw - (pad + 40 + tw) - 14), height: 16))
         var y = rowH
         if expanded {
             for b in body {

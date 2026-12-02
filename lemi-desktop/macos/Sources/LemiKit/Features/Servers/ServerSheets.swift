@@ -16,10 +16,30 @@ enum ServerSheets {
         EditServerSheet(server: s).present(on: window, size: NSSize(width: 460, height: 230))
     }
 
+    /// 服务器证书不受信或变了（状态 error、error_code = tls_untrusted）：显示证书信息，核对后 servers.trust。
+    static func trustCertificate(server: String, window: NSWindow?) {
+        guard let s = Store.shared.server(server) else { return }
+        let x = s.errorExtra
+        let changed = x["changed"].boolValue
+        var lines = [tr(changed ? "tls.changed_desc" : "tls.untrusted_desc"), ""]
+        for (k, v) in [("tls.subject", x["subject"].str), ("tls.issuer", x["issuer"].str), ("tls.not_after", Format.time(x["not_after"].double)),
+                       ("tls.fingerprint", x["fingerprint"].str), ("tls.pinned", x["pinned"].str)] where !v.isEmpty {
+            lines.append(tr(k) + "：" + v)
+        }
+        Task {
+            guard await Dialogs.confirm(tr(changed ? "tls.changed_title" : "tls.untrusted_title"), message: lines.joined(separator: "\n"), ok: tr("tls.trust"), danger: changed, in: window) else { return }
+            do {
+                _ = try await Core.shared.call("servers.trust", ["id": JSON(s.id), "url": JSON(s.url), "fingerprint": x["fingerprint"]])
+                _ = try? await Core.shared.call("servers.reconnect", ["id": JSON(s.id)])
+                await Store.shared.reloadServers()
+            } catch { Toast.error(error, in: window) }
+        }
+    }
+
     static func remove(server: String, window: NSWindow?) {
         guard let s = Store.shared.server(server) else { return }
         Task {
-            guard await Dialogs.confirm(tr("mac.server.removeTitle", ["name": s.name]), message: tr("mac.server.removeHint"), ok: tr("common.delete"), danger: true, in: window) else { return }
+            guard await Dialogs.confirm(tr("server.remove_confirm", ["name": s.name]), ok: tr("server.remove"), danger: true, in: window) else { return }
             do {
                 _ = try await Core.shared.call("servers.remove", ["id": JSON(server)])
                 for t in TabManager.shared.tabs where t.server == server { await TabManager.shared.close(t.id, force: true) }
@@ -61,11 +81,11 @@ final class AddServerSheet: SheetController {
         certBox.alignment = .leading
         certBox.spacing = 6
         certBox.isHidden = true
-        let content = vstack([grid([row(tr("common.name"), name), row(tr("mac.server.url"), url)]), certBox], spacing: 12)
+        let content = vstack([grid([row(tr("common.name"), name), row(tr("server.url"), url)]), certBox], spacing: 12)
         let cancel = Button(title: tr("common.cancel")) { [weak self] in self?.dismiss() }
         cancel.keyEquivalent = "\u{1b}"
         ok.handler = { [weak self] in self?.submit() }
-        view = layout(title: tr("mac.server.add"), content: content, buttons: [cancel, ok], message: msg)
+        view = layout(title: tr("server.add"), content: content, buttons: [cancel, ok], message: msg)
     }
 
     private func submit() {
@@ -92,18 +112,24 @@ final class AddServerSheet: SheetController {
                 // 自签名证书：显示指纹，用户核对后信任（之后证书变化即拒绝）
                 pendingFingerprint = e.extra["fingerprint"].str
                 certBox.arrangedSubviews.forEach { $0.removeFromSuperview() }
-                certBox.addArrangedSubview(NSTextField.wrapping(tr("mac.server.certUntrusted"), font: Theme.font, color: Palette.color("warning"), width: 420))
-                for (k, v) in [("mac.server.certSubject", e.extra["subject"].str), ("mac.server.certIssuer", e.extra["issuer"].str),
-                               ("mac.server.certExpires", e.extra["not_after"].str), ("mac.server.certFingerprint", e.extra["fingerprint"].str)] where !v.isEmpty {
-                    let l = NSTextField.label(tr(k) + "：" + v, font: k.hasSuffix("Fingerprint") ? Theme.mono(11) : Theme.smallFont, color: .secondaryLabelColor)
+                certBox.addArrangedSubview(NSTextField.wrapping(tr("tls.untrusted_desc"), font: Theme.font, color: Palette.color("warning"), width: 420))
+                for (k, v) in [("tls.subject", e.extra["subject"].str), ("tls.issuer", e.extra["issuer"].str),
+                               ("tls.not_after", Format.time(e.extra["not_after"].double)), ("tls.fingerprint", e.extra["fingerprint"].str)] where !v.isEmpty {
+                    let l = NSTextField.label(tr(k) + "：" + v, font: k.hasSuffix("fingerprint") ? Theme.mono(11) : Theme.smallFont, color: .secondaryLabelColor)
                     l.isSelectable = true
                     l.lineBreakMode = .byCharWrapping
                     certBox.addArrangedSubview(l)
                 }
                 certBox.isHidden = false
-                ok.title = tr("mac.server.trustAndAdd")
+                ok.title = tr("tls.trust")
                 msg.clear()
                 view.window?.setContentSize(NSSize(width: 520, height: 400))
+            } catch let e as CoreError where e.code.hasPrefix("http_3") && !e.extra["location"].str.isEmpty {
+                // 服务器返回跳转（例如 http 跳到 https）：核心不跟随，把跳转地址填进来让用户确认
+                if let u = URL(string: e.extra["location"].str), let scheme = u.scheme, let host = u.host {
+                    url.stringValue = scheme + "://" + host + (u.port.map { ":\($0)" } ?? "")
+                }
+                msg.show(tr("mac.server.redirected", ["url": e.extra["location"].str]), kind: "info")
             } catch {
                 msg.show(errorText(error))
             }
@@ -129,11 +155,11 @@ final class EditServerSheet: SheetController {
         name.stringValue = server.name
         url.stringValue = server.url
         let note = NSTextField.secondary(tr("mac.server.urlChangeHint"))
-        let content = vstack([grid([row(tr("common.name"), name), row(tr("mac.server.url"), url)]), note], spacing: 10)
+        let content = vstack([grid([row(tr("common.name"), name), row(tr("server.url"), url)]), note], spacing: 10)
         let cancel = Button(title: tr("common.cancel")) { [weak self] in self?.dismiss() }
         cancel.keyEquivalent = "\u{1b}"
         let ok = Button(title: tr("common.save"), primary: true) { [weak self] in self?.save() }
-        view = layout(title: tr("mac.server.edit"), content: content, buttons: [cancel, ok], message: msg)
+        view = layout(title: tr("server.edit"), content: content, buttons: [cancel, ok], message: msg)
     }
 
     private func save() {
@@ -185,8 +211,10 @@ final class LoginSheet: SheetController {
         for x in v.arrangedSubviews { x.translatesAutoresizingMaskIntoConstraints = false; x.widthAnchor.constraint(equalTo: v.widthAnchor, constant: -40).isActive = true }
         view = v
         let s = Store.shared.server(serverID)
-        username.stringValue = s?.user["username"].string ?? ""
-        show("login")
+        username.stringValue = s?.lastUsername.isEmpty == false ? s!.lastUsername : (s?.user["username"].string ?? "")
+        // 登录流程进行中关掉了登录框的，按服务器状态里的 stage 接着显示对应的一步（docs/desktop.md §3）
+        let st = s?.state == "auth_required" ? (s?.stage ?? "") : ""
+        show(["totp", "totp_setup", "must_change_password"].contains(st) ? st : "login")
     }
 
     private func show(_ st: String) {
@@ -197,7 +225,7 @@ final class LoginSheet: SheetController {
         let server = Store.shared.server(serverID)
         switch st {
         case "login":
-            titleLabel.stringValue = tr("mac.server.loginTo", ["name": server?.name ?? ""])
+            titleLabel.stringValue = tr("server.login_title", ["name": server?.name ?? ""])
             content.addArrangedSubview(NSTextField.secondary(server?.url ?? ""))
             content.addArrangedSubview(grid([row(tr("auth.username"), username), row(tr("auth.password"), password)]))
             ok.title = tr("auth.login")
@@ -249,7 +277,10 @@ final class LoginSheet: SheetController {
         case "must_change_password":
             titleLabel.stringValue = tr("auth.changePasswordTitle")
             content.addArrangedSubview(NSTextField.wrapping(tr("auth.mustChange") + "\n" + tr("auth.passwordHint"), font: Theme.font, color: .secondaryLabelColor, width: 420))
-            content.addArrangedSubview(grid([row(tr("auth.passwordNew"), newPassword), row(tr("auth.passwordConfirm"), newPassword2)]))
+            var rows: [[NSView]] = []
+            if password.stringValue.isEmpty { rows.append(row(tr("auth.passwordCurrent"), password)) }
+            rows += [row(tr("auth.passwordNew"), newPassword), row(tr("auth.passwordConfirm"), newPassword2)]
+            content.addArrangedSubview(grid(rows))
             ok.title = tr("common.save")
             view.window?.makeFirstResponder(newPassword)
         default:

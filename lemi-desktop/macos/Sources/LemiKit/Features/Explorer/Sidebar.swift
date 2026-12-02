@@ -22,7 +22,7 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
             guard let self, let add else { return }
             let m = NSMenu(items: [
                 menuItem(tr("explorer.newConnection"), icon: "database") { [weak self] in self?.newConnection(nil) },
-                menuItem(tr("mac.server.add"), icon: "server") { ServerSheets.addServer(window: self.view.window) },
+                menuItem(tr("server.add"), icon: "server") { ServerSheets.addServer(window: self.view.window) },
             ])
             m.popUp(positioning: nil, at: NSPoint(x: 0, y: add.bounds.height + 2), in: add)
         }
@@ -40,6 +40,8 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
         outline.rowHeight = Theme.rowHeight
         outline.indentationPerLevel = Theme.s(13)
         outline.style = .sourceList
+        // 行高与字体跟随界面缩放，不用系统「侧栏图标大小」
+        outline.rowSizeStyle = .custom
         outline.dataSource = self
         outline.delegate = self
         outline.target = self
@@ -49,6 +51,9 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
         outline.registerForDraggedTypes([Sidebar.dragType])
         outline.setDraggingSourceOperationMask(.move, forLocal: true)
         outline.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        // 列宽始终等于侧栏宽度（默认会按展开层级自动改列宽，名称被截断）
+        outline.autoresizesOutlineColumn = false
+        col.width = 1000
         outline.floatsGroupRows = false
         outline.setAccessibilityLabel(tr("explorer.title"))
         let scroll = NSScrollView()
@@ -68,6 +73,11 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
         st.healthChanged.on(self) { [weak self] _ in self?.redrawVisible() }
         st.serviceChanged.on(self) { [weak self] _ in self?.redrawVisible() }
         serversChanged()
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        outline.sizeLastColumnToFit()
     }
 
     // MARK: 数据
@@ -106,7 +116,7 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
 
     private func buildWorkspaceChildren(_ w: WorkspaceNode, reuse: [String: ConnNode]) -> [TreeNode] {
         guard let s = Store.shared.server(w.sid), let list = s.conns[w.ws] else { return [] }
-        let order = ClientSettings.shared.raw["tree_order"]["\(w.sid)/\(w.ws)"].stringArray
+        let order = ClientSettings.shared.ui("tree_order")["\(w.sid)/\(w.ws)"].stringArray
         let sorted = list.sorted { a, b in
             let ia = order.firstIndex(of: a.id) ?? Int.max, ib = order.firstIndex(of: b.id) ?? Int.max
             return ia != ib ? ia < ib : false
@@ -169,10 +179,20 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
 
     private func stateInfoNode(_ info: ServerInfo) -> InfoNode {
         switch info.state {
-        case "auth_required": return InfoNode(tr("mac.server.loginNeeded"), action: { [weak self] in ServerSheets.login(server: info.id, window: self?.view.window) })
-        case "offline": return InfoNode(tr("mac.server.offline"), error: true, action: { Task { _ = try? await Core.shared.call("servers.reconnect", ["id": JSON(info.id)]) } })
-        case "connecting": return InfoNode(tr("mac.server.connecting"))
-        default: return InfoNode(info.error.isEmpty ? tr("mac.server.error") : info.error, error: true, action: { Task { _ = try? await Core.shared.call("servers.reconnect", ["id": JSON(info.id)]) } })
+        case "auth_required": return InfoNode(tr("server.state.auth_required"), action: { [weak self] in ServerSheets.login(server: info.id, window: self?.view.window) })
+        case "offline": return InfoNode(tr("server.state.offline"), error: true, action: { Task { _ = try? await Core.shared.call("servers.reconnect", ["id": JSON(info.id)]) } })
+        case "connecting": return InfoNode(tr("server.state.connecting"))
+        default:
+            switch info.errorCode {
+            case "tls_untrusted":
+                // 证书不受信或变了：点开核对指纹后信任
+                let changed = info.errorExtra["changed"].boolValue
+                return InfoNode(tr(changed ? "tls.changed_title" : "tls.untrusted_title"), error: true, action: { [weak self] in ServerSheets.trustCertificate(server: info.id, window: self?.view.window) })
+            case "version_unsupported":
+                return InfoNode(tr("server.version_unsupported", ["version": info.version, "min": Core.shared.hello["min_server_version"].str]), error: true)
+            default:
+                return InfoNode(info.error.isEmpty ? tr("server.state.error") : info.error, error: true, action: { Task { _ = try? await Core.shared.call("servers.reconnect", ["id": JSON(info.id)]) } })
+            }
         }
     }
 
@@ -434,16 +454,16 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
         }
         if !info.isLocal {
             if info.state == "auth_required" || info.user.isNull {
-                out.append(menuItem(tr("mac.server.login"), icon: "user") { [weak self] in ServerSheets.login(server: s.id, window: self?.view.window) })
+                out.append(menuItem(tr("auth.login"), icon: "user") { [weak self] in ServerSheets.login(server: s.id, window: self?.view.window) })
             } else {
                 out.append(menuItem(tr("auth.logout"), icon: "logout") { Task { _ = try? await Core.shared.call("servers.logout", ["id": JSON(s.id)]); await Store.shared.reloadServers() } })
             }
-            out.append(menuItem(tr("mac.server.reconnect"), icon: "refresh") { Task { _ = try? await Core.shared.call("servers.reconnect", ["id": JSON(s.id)]) } })
+            out.append(menuItem(tr("server.reconnect"), icon: "refresh") { Task { _ = try? await Core.shared.call("servers.reconnect", ["id": JSON(s.id)]) } })
             out.append(.separator())
-            out.append(menuItem(tr("mac.server.edit"), icon: "edit") { [weak self] in ServerSheets.edit(server: s.id, window: self?.view.window) })
-            out.append(menuItem(tr("mac.server.remove"), icon: "trash", danger: true) { [weak self] in ServerSheets.remove(server: s.id, window: self?.view.window) })
+            out.append(menuItem(tr("server.edit"), icon: "edit") { [weak self] in ServerSheets.edit(server: s.id, window: self?.view.window) })
+            out.append(menuItem(tr("server.remove"), icon: "trash", danger: true) { [weak self] in ServerSheets.remove(server: s.id, window: self?.view.window) })
         } else {
-            out.append(menuItem(tr("mac.service.title"), icon: "globe") { PreferencesWindowController.show(page: "service", server: "local") })
+            out.append(menuItem(tr("service.title"), icon: "globe") { PreferencesWindowController.show(page: "service", server: "local") })
         }
         out.append(.separator())
         out.append(menuItem(tr("common.refresh"), icon: "refresh") { [weak self] in self?.refreshAll() })
@@ -639,11 +659,11 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
             var order = kids.compactMap { ($0 as? ConnNode)?.connId }.filter { $0 != conn.id }
             let before = kids.prefix(index).compactMap { ($0 as? ConnNode)?.connId }.filter { $0 != conn.id }.count
             order.insert(conn.id, at: min(order.count, before))
-            var all = ClientSettings.shared.raw["tree_order"]
+            var all = ClientSettings.shared.ui("tree_order")
             if !all.isObject { all = [:] }
             let others = (s.conns[w.ws] ?? []).map { $0.id }.filter { !order.contains($0) }
             all["\(w.sid)/\(w.ws)"] = JSON(order + others)
-            ClientSettings.shared.update(["tree_order": all])
+            ClientSettings.shared.setUI("tree_order", all)
             Store.shared.connsChanged.emit((w.sid, w.ws))
             return true
         }
@@ -664,7 +684,7 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
 
     static func stateText(_ s: ServerInfo?) -> String {
         guard let s else { return "" }
-        let t = tr("mac.server.state." + (s.state.isEmpty ? "error" : s.state))
+        let t = tr("server.state." + (s.state.isEmpty ? "error" : s.state))
         return s.error.isEmpty ? t : t + "：" + s.error
     }
 }

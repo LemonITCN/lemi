@@ -99,7 +99,7 @@ enum ExplainParser {
 final class ExplainView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate {
     private let outline = NSOutlineView()
     private let raw = CodeEditor(lineNumbers: false, editable: false)
-    private let modeSeg = NSSegmentedControl(labels: [tr("explain.tree"), tr("explain.raw")], trackingMode: .selectOne, target: nil, action: nil)
+    private let modeSeg = SegmentBar(items: [tr("explain.tree"), tr("explain.raw")])
     private var roots: [PlanNode] = []
     private let scroll = NSScrollView()
 
@@ -130,10 +130,7 @@ final class ExplainView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
         scroll.documentView = outline
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
-        modeSeg.selectedSegment = 0
-        modeSeg.controlSize = .small
-        modeSeg.target = self
-        modeSeg.action = #selector(modeChanged)
+        modeSeg.onChange = { [weak self] _ in self?.modeChanged() }
         let bar = hstack([NSTextField.label(tr("console.explain"), font: Theme.boldFont), spacer(), modeSeg], spacing: 8)
         let body = NSView()
         body.pin(scroll)
@@ -147,8 +144,8 @@ final class ExplainView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    @objc private func modeChanged() {
-        let tree = modeSeg.selectedSegment == 0
+    private func modeChanged() {
+        let tree = modeSeg.selected == 0
         scroll.isHidden = !tree
         raw.isHidden = tree
     }

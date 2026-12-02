@@ -130,7 +130,7 @@ final class ExportDialog: SheetController {
 
     override func loadView() {
         for f in ExportDialog.formats { format.addItem(withTitle: tr("dataio.formats." + f)); format.lastItem?.representedObject = f }
-        let remembered = ClientSettings.shared.raw["export_format"].string ?? "csv"
+        let remembered = ClientSettings.shared.ui("export_format").string ?? "csv"
         format.selectItem(at: ExportDialog.formats.firstIndex(of: remembered) ?? 0)
         format.target = self
         format.action = #selector(formatChanged)
@@ -161,7 +161,7 @@ final class ExportDialog: SheetController {
 
     private func run() {
         let f = (format.selectedItem?.representedObject as? String) ?? "csv"
-        ClientSettings.shared.update(["export_format": JSON(f)])
+        ClientSettings.shared.setUI("export_format", JSON(f))
         var body: JSON = ["db": JSON(db), "format": JSON(f), "header": JSON(header.state == .on), "null_text": JSON(nullText.stringValue)]
         if let s = sql { body["sql"] = JSON(s) } else {
             body["table"] = JSON(table ?? "")

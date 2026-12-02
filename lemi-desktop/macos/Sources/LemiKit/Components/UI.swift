@@ -57,6 +57,8 @@ public func hstack(_ views: [NSView], spacing: CGFloat = 6, align: NSLayoutConst
     s.orientation = .horizontal
     s.spacing = spacing
     s.alignment = align
+    // fill：多出来的空间给抱紧优先级最低的视图（spacer、可伸缩的主体），而不是留空
+    s.distribution = .fill
     return s
 }
 
@@ -65,6 +67,7 @@ public func vstack(_ views: [NSView], spacing: CGFloat = 8, align: NSLayoutConst
     s.orientation = .vertical
     s.spacing = spacing
     s.alignment = align
+    s.distribution = .fill
     return s
 }
 
@@ -502,6 +505,7 @@ public final class ToolbarView: ColorView {
         stack.orientation = .horizontal
         stack.spacing = 2
         stack.alignment = .centerY
+        stack.distribution = .fill
         stack.edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
         pin(stack)
         translatesAutoresizingMaskIntoConstraints = false

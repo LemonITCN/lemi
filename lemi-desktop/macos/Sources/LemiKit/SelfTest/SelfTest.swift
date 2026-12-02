@@ -17,7 +17,7 @@ enum SelfTest {
         do {
             try await Core.shared.start(dataDir: data.path, lang: "zh-CN")
         } catch {
-            fatal = tr("mac.core.startFailed") + "：" + errorText(error)
+            fatal = tr("client.core.start_failed") + "：" + errorText(error)
         }
         if fatal.isEmpty {
             await LemiApp.delegate?.loadCoreResources()
@@ -85,7 +85,7 @@ enum SelfTest {
         let conn = local.conns[ws]?.first { $0.id == seed["connection_id"].str } ?? local.conns[ws]?.first
         guard let c = conn else { record("connection", ok: false, error: "selftest.seed 没有建出连接"); return }
         Store.shared.setContext(server: local.id, ws: ws)
-        let db = seed["database"].string ?? "main"
+        let db = seed["db"].string ?? "main"
         let table = seed["tables"].stringArray.first ?? seed["table"].string ?? ""
 
         let w = MainWindowController(offscreen: true)
@@ -149,13 +149,16 @@ enum SelfTest {
         await settle(2500)
         _ = snapshot(content, "06-erd")
 
-        // 智能体面板：回放一段固定的对话（消息格式同 /agent/conversations/{id}）
+        // 智能体面板：selftest.seed 写进会话存储的一段可回放的对话（不调用模型）
         w.setAIOpen(true)
         if let st = w.agent.store {
-            st.messages = replayMessages(connID: c.id)
-            st.conv = ["id": "selftest", "title": "示例：订单分析", "settings": ["model": "", "effort": "", "mode": "normal"], "usage": [:]]
             st.configured = true
-            st.todos = [["content": "查看订单表结构", "status": "completed"], ["content": "统计每天订单数", "status": "in_progress"], ["content": "画趋势图", "status": "pending"]]
+            if let conv = seed["conversation_id"].string, !conv.isEmpty {
+                await st.open(conv)
+            } else {
+                st.messages = replayMessages(connID: c.id)
+                st.conv = ["id": "selftest", "title": "示例", "settings": ["model": "", "effort": "", "mode": "normal"], "usage": [:]]
+            }
             st.changed.emit()
         }
         await settle(2500)

@@ -7,9 +7,9 @@ final class PreferencesWindowController: NSWindowController, NSToolbarDelegate {
     private var page = "general"
     var server = "local"
     private let pages: [(id: String, icon: String, key: String)] = [
-        ("general", "settings", "mac.prefs.general"), ("editor", "code", "mac.prefs.editor"), ("servers", "server", "mac.prefs.servers"),
+        ("general", "settings", "client.settings.general"), ("editor", "code", "client.settings.editor"), ("servers", "server", "client.settings.servers"),
         ("account", "user", "settings.account"), ("security", "shield", "settings.security"), ("workspace", "users", "settings.workspace"),
-        ("service", "globe", "mac.service.title"),
+        ("service", "globe", "service.title"),
     ]
 
     static func show(page: String, server: String) {
@@ -52,7 +52,7 @@ final class PreferencesWindowController: NSWindowController, NSToolbarDelegate {
     func select(_ id: String) {
         page = id
         window?.toolbar?.selectedItemIdentifier = .init(id)
-        window?.title = tr(pages.first { $0.id == id }?.key ?? "mac.prefs.general")
+        window?.title = tr(pages.first { $0.id == id }?.key ?? "client.settings.general")
         let vc: NSViewController
         switch id {
         case "editor": vc = EditorPrefsPage()
@@ -171,7 +171,7 @@ class PrefsPage: NSViewController {
 final class GeneralPrefsPage: PrefsPage {
     override func build() {
         let st = ClientSettings.shared
-        let lang = popup([("", tr("mac.prefs.followSystem")), ("zh-CN", "中文"), ("en", "English")], selected: st.lang) { v in
+        let lang = popup([("", tr("client.settings.lang.system")), ("zh-CN", "中文"), ("en", "English")], selected: st.lang) { v in
             st.update(["lang": JSON(v)])
             Toast.show(tr("mac.prefs.restartForLang"))
         }
@@ -186,22 +186,28 @@ final class GeneralPrefsPage: PrefsPage {
             st.update(["zoom": JSON(z)])
             Theme.setZoom(CGFloat(z))
         }
-        let close = popup([("", tr("settings.close.default")), ("quit", tr("settings.close.quit")), ("dock", tr("settings.close.dock")), ("menubar", tr("settings.close.menubar"))],
+        let close = popup([("", tr("mac.prefs.closeDefault")), ("quit", tr("settings.close.quit")), ("dock", tr("settings.close.dock")), ("menubar", tr("settings.close.menubar"))],
                           selected: st.closeAction) { v in st.update(["close_action": JSON(v)]) }
-        section(tr("mac.prefs.general"))
+        section(tr("client.settings.general"))
         add(grid([
             (tr("settings.language"), lang),
             (tr("settings.appearance"), theme),
             (tr("settings.zoom"), hstack([zoom, InfoButton(tr("settings.zoomHint"))], spacing: 4)),
-            (tr("settings.close.title"), hstack([close, InfoButton(tr("settings.close.help"))], spacing: 4)),
-            ("", check(tr("mac.prefs.confirmQuit"), st.confirmQuit) { st.update(["confirm_quit": JSON($0)]) }),
-            ("", check(tr("mac.prefs.restoreTabs"), st.restoreTabs) { st.update(["restore_tabs": JSON($0)]) }),
-            ("", check(tr("mac.prefs.checkUpdate"), st.checkUpdate) { st.update(["check_update": JSON($0)]) }),
+            (tr("settings.close.title"), hstack([close, InfoButton([tr("settings.close.quit") + "：" + tr("settings.close.quit_desc"), tr("settings.close.dock") + "：" + tr("settings.close.dock_desc"), tr("settings.close.menubar") + "：" + tr("settings.close.menubar_desc")].joined(separator: "\n"))], spacing: 4)),
+            ("", check(tr("client.settings.confirm_quit"), st.confirmQuit) { st.update(["confirm_quit": JSON($0)]) }),
+            ("", check(tr("client.settings.restore_tabs"), st.restoreTabs) { st.update(["restore_tabs": JSON($0)]) }),
+            ("", check(tr("client.settings.check_update"), st.checkUpdate) { st.update(["check_update": JSON($0)]) }),
         ]))
         section(tr("settings.about"))
         add(grid([
             (tr("settings.version"), NSTextField.label("Lemi \(AppInfo.version) (\(AppInfo.build)) · core \(Core.shared.hello["version"].str)", font: Theme.font)),
-            (tr("settings.dataDir"), NSTextField.label(Core.shared.dataDir ?? "", font: Theme.mono(11), color: .secondaryLabelColor)),
+            (tr("settings.dataDir"), { () -> NSView in
+                let l = NSTextField.label(Core.shared.dataDir ?? "", font: Theme.mono(11), color: .secondaryLabelColor)
+                l.lineBreakMode = .byTruncatingMiddle
+                l.isSelectable = true
+                l.widthAnchor.constraint(lessThanOrEqualToConstant: 460).isActive = true
+                return l
+            }()),
         ]))
     }
 }
@@ -214,21 +220,21 @@ final class EditorPrefsPage: PrefsPage {
         let monoFonts = ["", "SF Mono", "Menlo", "Monaco", "JetBrains Mono", "Fira Code", "Source Code Pro"].filter { $0.isEmpty || NSFont(name: $0, size: 12) != nil }
         let font = popup(monoFonts.map { ($0, $0.isEmpty ? tr("mac.prefs.systemMono") : $0) }, selected: st.editorFontName) { st.update(section: "editor", key: "font", JSON($0)) }
         let sizes = (9...24).map { (String($0), "\($0)") }
-        section(tr("mac.prefs.editor"))
+        section(tr("client.settings.editor"))
         add(grid([
-            (tr("mac.prefs.font"), font),
-            (tr("mac.prefs.fontSize"), popup(sizes, selected: String(st.editorFontSize)) { st.update(section: "editor", key: "font_size", JSON(Int($0) ?? 12)) }),
-            (tr("mac.prefs.tabSize"), popup([("2", "2"), ("4", "4"), ("8", "8")], selected: String(st.tabSize)) { st.update(section: "editor", key: "tab_size", JSON(Int($0) ?? 4)) }),
-            ("", check(tr("mac.prefs.wordWrap"), st.wordWrap) { st.update(section: "editor", key: "word_wrap", JSON($0)) }),
-            ("", check(tr("mac.prefs.lineNumbers"), st.lineNumbers) { st.update(section: "editor", key: "line_numbers", JSON($0)) }),
+            (tr("client.settings.editor.font"), font),
+            (tr("client.settings.editor.font_size"), popup(sizes, selected: String(st.editorFontSize)) { st.update(section: "editor", key: "font_size", JSON(Int($0) ?? 12)) }),
+            (tr("client.settings.editor.tab_size"), popup([("2", "2"), ("4", "4"), ("8", "8")], selected: String(st.tabSize)) { st.update(section: "editor", key: "tab_size", JSON(Int($0) ?? 4)) }),
+            ("", check(tr("client.settings.editor.word_wrap"), st.wordWrap) { st.update(section: "editor", key: "word_wrap", JSON($0)) }),
+            ("", check(tr("client.settings.editor.line_numbers"), st.lineNumbers) { st.update(section: "editor", key: "line_numbers", JSON($0)) }),
         ]))
-        section(tr("mac.prefs.grid"))
+        section(tr("client.settings.grid"))
         add(grid([
-            (tr("mac.prefs.fontSize"), popup(sizes, selected: String(st.gridFontSize)) { st.update(section: "grid", key: "font_size", JSON(Int($0) ?? 12)) }),
-            (tr("mac.prefs.rowHeight"), popup([18, 20, 22, 24, 26, 28, 32].map { (String($0), "\($0)") }, selected: String(st.gridRowHeight)) { st.update(section: "grid", key: "row_height", JSON(Int($0) ?? 22)) }),
-            (tr("mac.prefs.pageSize"), popup([100, 500, 1000, 5000].map { (String($0), "\($0)") }, selected: String(st.pageSize)) { st.update(section: "grid", key: "page_size", JSON(Int($0) ?? 500)) }),
-            (tr("mac.prefs.nullText"), field(st.nullText, width: 120) { st.update(section: "grid", key: "null_text", JSON($0)) }),
-            (tr("mac.prefs.dateFormat"), field(st.dateFormat, width: 200, placeholder: "yyyy-MM-dd HH:mm:ss") { st.update(section: "grid", key: "date_format", JSON($0)) }),
+            (tr("client.settings.grid.font_size"), popup(sizes, selected: String(st.gridFontSize)) { st.update(section: "grid", key: "font_size", JSON(Int($0) ?? 12)) }),
+            (tr("client.settings.grid.row_height"), popup([18, 20, 22, 24, 26, 28, 32].map { (String($0), "\($0)") }, selected: String(st.gridRowHeight)) { st.update(section: "grid", key: "row_height", JSON(Int($0) ?? 22)) }),
+            (tr("client.settings.grid.page_size"), popup([100, 500, 1000, 5000].map { (String($0), "\($0)") }, selected: String(st.pageSize)) { st.update(section: "grid", key: "page_size", JSON(Int($0) ?? 500)) }),
+            (tr("client.settings.grid.null_text"), field(st.nullText, width: 120) { st.update(section: "grid", key: "null_text", JSON($0)) }),
+            (tr("client.settings.grid.date_format"), field(st.dateFormat, width: 200, placeholder: "yyyy-MM-dd HH:mm:ss") { st.update(section: "grid", key: "date_format", JSON($0)) }),
         ]))
     }
 }
@@ -239,8 +245,8 @@ final class ServersPrefsPage: PrefsPage, NSTableViewDataSource, NSTableViewDeleg
     private let table = NSTableView()
 
     override func build() {
-        section(tr("mac.prefs.servers"))
-        for (id, title, w) in [("name", tr("common.name"), 160.0), ("url", tr("mac.server.url"), 240.0), ("state", tr("common.status"), 120.0), ("user", tr("common.user"), 110.0)] {
+        section(tr("client.settings.servers"))
+        for (id, title, w) in [("name", tr("common.name"), 160.0), ("url", tr("server.url"), 240.0), ("state", tr("common.status"), 120.0), ("user", tr("common.user"), 110.0)] {
             let c = NSTableColumn(identifier: .init(id))
             c.title = title
             c.width = CGFloat(w)
@@ -262,10 +268,10 @@ final class ServersPrefsPage: PrefsPage, NSTableViewDataSource, NSTableViewDeleg
             guard let r = self?.table.selectedRow, r >= 0, r < Store.shared.servers.count else { return nil }
             return Store.shared.servers[r]
         }
-        let addBtn = Button(title: tr("mac.server.add") + "…") { [weak self] in ServerSheets.addServer(window: self?.view.window) }
-        let login = Button(title: tr("mac.server.login")) { [weak self] in if let s = selected(), !s.isLocal { ServerSheets.login(server: s.id, window: self?.view.window) } }
+        let addBtn = Button(title: tr("server.add") + "…") { [weak self] in ServerSheets.addServer(window: self?.view.window) }
+        let login = Button(title: tr("auth.login")) { [weak self] in if let s = selected(), !s.isLocal { ServerSheets.login(server: s.id, window: self?.view.window) } }
         let logout = Button(title: tr("auth.logout")) { if let s = selected(), !s.isLocal { Task { _ = try? await Core.shared.call("servers.logout", ["id": JSON(s.id)]); await Store.shared.reloadServers() } } }
-        let reconnect = Button(title: tr("mac.server.reconnect")) { if let s = selected() { Task { _ = try? await Core.shared.call("servers.reconnect", ["id": JSON(s.id)]) } } }
+        let reconnect = Button(title: tr("server.reconnect")) { if let s = selected() { Task { _ = try? await Core.shared.call("servers.reconnect", ["id": JSON(s.id)]) } } }
         let edit = Button(title: tr("common.edit")) { [weak self] in if let s = selected(), !s.isLocal { ServerSheets.edit(server: s.id, window: self?.view.window) } }
         let remove = Button(title: tr("common.delete")) { [weak self] in if let s = selected(), !s.isLocal { ServerSheets.remove(server: s.id, window: self?.view.window) } }
         add(hstack([addBtn, login, logout, reconnect, edit, remove], spacing: 6))
@@ -280,7 +286,7 @@ final class ServersPrefsPage: PrefsPage, NSTableViewDataSource, NSTableViewDeleg
         switch col?.identifier.rawValue {
         case "name": v = hstack([NSImageView(image: Icons.image(s.isLocal ? "monitor" : "server", size: 14)), NSTextField.label(s.name, font: Theme.font)], spacing: 6)
         case "url": v = NSTextField.label(s.isLocal ? tr("mac.server.localDesc") : s.url, font: Theme.smallFont, color: .secondaryLabelColor)
-        case "state": v = hstack([Dot(color: Sidebar.stateColor(s.state)), NSTextField.label(tr("mac.server.state." + (s.state.isEmpty ? "error" : s.state)), font: Theme.smallFont)], spacing: 5)
+        case "state": v = hstack([Dot(color: Sidebar.stateColor(s.state)), NSTextField.label(tr("server.state." + (s.state.isEmpty ? "error" : s.state)), font: Theme.smallFont)], spacing: 5)
         default: v = NSTextField.label(s.user["display_name"].string ?? s.user["username"].str, font: Theme.smallFont, color: .secondaryLabelColor)
         }
         v.toolTip = s.error.isEmpty ? nil : s.error
@@ -308,7 +314,7 @@ final class AccountPrefsPage: PrefsPage {
             (tr("auth.username"), NSTextField.label(u["username"].str, font: Theme.font)),
             (tr("auth.displayName"), field(name) { name = $0 }),
             (tr("auth.email"), field(email) { email = $0 }),
-            (tr("settings.language"), popup([("", tr("mac.prefs.followSystem")), ("zh-CN", "中文"), ("en", "English")], selected: locale) { locale = $0 }),
+            (tr("settings.language"), popup([("", tr("client.settings.lang.system")), ("zh-CN", "中文"), ("en", "English")], selected: locale) { locale = $0 }),
         ]))
         if s.isLocal { add(NSTextField.secondary(tr("mac.prefs.localOwner"))) }
         add(hstack([Button(title: tr("common.save")) { [weak self] in
@@ -605,11 +611,11 @@ final class ServicePrefsPage: PrefsPage {
         var tlsMode = s["tls_mode"].string ?? "off"
         var cert = "", key = "", domains = s["acme_domains"].str, email = s["acme_email"].str
         let msg = MessageBar()
-        section(tr("mac.service.title"))
-        add(NSTextField.wrapping(tr("mac.service.desc"), font: Theme.font, color: .secondaryLabelColor, width: 640))
+        section(tr("service.title"))
+        add(NSTextField.wrapping(tr("service.desc"), font: Theme.font, color: .secondaryLabelColor, width: 640))
         if !s["admin_exists"].boolValue {
-            section(tr("mac.service.adminTitle"))
-            add(NSTextField.wrapping(tr("mac.service.adminHint"), font: Theme.smallFont, color: .secondaryLabelColor, width: 640))
+            section(tr("service.admin_title"))
+            add(NSTextField.wrapping(tr("service.admin_desc"), font: Theme.smallFont, color: .secondaryLabelColor, width: 640))
             var u = "", p = "", p2 = "", e = ""
             add(grid([(tr("auth.username"), field("") { u = $0 }), (tr("auth.password"), field("", secure: true) { p = $0 }),
                       (tr("auth.passwordConfirm"), field("", secure: true) { p2 = $0 }), (tr("auth.email"), field("") { e = $0 })]))
@@ -625,16 +631,16 @@ final class ServicePrefsPage: PrefsPage {
             }, msg], spacing: 10))
             return
         }
-        let tls = popup([("off", tr("mac.service.tlsOff")), ("manual", tr("mac.service.tlsManual")), ("acme", "ACME / Let's Encrypt")], selected: tlsMode) { tlsMode = $0 }
+        let tls = popup([("off", tr("service.tls.off")), ("manual", tr("service.tls.manual")), ("acme", "ACME / Let's Encrypt")], selected: tlsMode) { tlsMode = $0 }
         add(grid([
-            ("", check(tr("mac.service.enable"), enabled) { enabled = $0 }),
+            ("", check(tr("service.enable"), enabled) { enabled = $0 }),
             (tr("settings.listen"), field(listen, width: 200) { listen = $0 }),
-            (tr("mac.service.publicURL"), field(publicURL, width: 320, placeholder: "https://lemi.example.com") { publicURL = $0 }),
-            (tr("mac.service.tls"), tls),
-            (tr("mac.service.cert"), field("", width: 320, placeholder: "/path/to/cert.pem") { cert = $0 }),
-            (tr("mac.service.key"), field("", width: 320, placeholder: "/path/to/key.pem") { key = $0 }),
-            (tr("mac.service.acmeDomains"), field(domains, width: 320, placeholder: "lemi.example.com") { domains = $0 }),
-            (tr("mac.service.acmeEmail"), field(email, width: 320) { email = $0 }),
+            (tr("service.public_url"), field(publicURL, width: 320, placeholder: "https://lemi.example.com") { publicURL = $0 }),
+            (tr("service.tls_mode"), tls),
+            (tr("service.tls_cert"), field("", width: 320, placeholder: "/path/to/cert.pem") { cert = $0 }),
+            (tr("service.tls_key"), field("", width: 320, placeholder: "/path/to/key.pem") { key = $0 }),
+            (tr("service.acme_domains"), field(domains, width: 320, placeholder: "lemi.example.com") { domains = $0 }),
+            (tr("service.acme_email"), field(email, width: 320) { email = $0 }),
         ]))
         if let e = s["error"].string, !e.isEmpty { add(NSTextField.wrapping(e, font: Theme.font, color: Palette.color("danger"), width: 640)) }
         for u in s["urls"].stringArray {

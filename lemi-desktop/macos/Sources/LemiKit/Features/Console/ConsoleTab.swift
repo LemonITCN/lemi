@@ -7,7 +7,7 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
     private let split = NSSplitView()
     private let toolbar = ToolbarView()
     private let resultsBox = NSView()
-    private let resultTabs = NSSegmentedControl()
+    private let resultTabs = SegmentBar()
     private let resultBody = NSView()
     private let statusBar = ToolbarView(height: 26)
     private let statusLabel = NSTextField.label("", font: Theme.smallFont, color: .secondaryLabelColor)
@@ -64,7 +64,7 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
             guard let self, let more else { return }
             let m = NSMenu(items: [
                 menuItem(tr("dataio.runSqlFile"), icon: "play", enabled: self.conn?.canWrite ?? false) { [weak self] in self?.runSQLFile() },
-                menuItem(tr("mac.console.saveAs")) { [weak self] in self?.saveFile(as: true) },
+                menuItem(tr("menu.save_as")) { [weak self] in self?.saveFile(as: true) },
                 menuItem(tr("mac.console.addFavorite"), icon: "star") { [weak self] in self?.addFavorite() },
             ])
             m.popUp(positioning: nil, at: NSPoint(x: 0, y: more.bounds.height + 2), in: more)
@@ -90,10 +90,7 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
         }
 
         // 结果区
-        resultTabs.segmentStyle = .texturedRounded
-        resultTabs.controlSize = .small
-        resultTabs.target = self
-        resultTabs.action = #selector(resultTabChanged)
+        resultTabs.onChange = { [weak self] i in self?.activeResult = i; self?.showActive() }
         fetchMoreBtn.controlSize = .small
         fetchMoreBtn.bezelStyle = .inline
         fetchMoreBtn.handler = { [weak self] in self?.fetchMore() }
@@ -421,7 +418,7 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
         resultBody.addSubview(s)
         s.centerXAnchor.constraint(equalTo: resultBody.centerXAnchor).isActive = true
         s.centerYAnchor.constraint(equalTo: resultBody.centerYAnchor).isActive = true
-        resultTabs.segmentCount = 0
+        resultTabs.items = []
         statusBar.isHidden = true
     }
 
@@ -436,22 +433,15 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
     private func showResults() {
         guard !results.isEmpty else { showEmptyResult(); return }
         let n = min(results.count, 30)
-        resultTabs.segmentCount = n
-        for i in 0..<n {
-            let r = results[i]
-            resultTabs.setLabel(tabLabel(r, i), forSegment: i)
-            let icon = r["kind"].str == "error" ? "error" : (r["kind"].str == "rows" ? "table" : "check")
-            resultTabs.setImage(Icons.image(icon, size: 12, color: r["kind"].str == "error" ? Palette.color("danger") : nil), forSegment: i)
-            resultTabs.setWidth(0, forSegment: i)
+        resultTabs.items = (0..<n).map { tabLabel(results[$0], $0) }
+        resultTabs.icons = (0..<n).map { i in
+            let k = results[i]["kind"].str
+            return k == "error" ? ("error", Palette.color("danger")) : (k == "rows" ? ("table", nil) : ("check", Palette.color("success")))
         }
-        resultTabs.selectedSegment = min(activeResult, n - 1)
+        resultTabs.selected = min(activeResult, n - 1)
         showActive()
     }
 
-    @objc private func resultTabChanged() {
-        activeResult = resultTabs.selectedSegment
-        showActive()
-    }
 
     private func showActive() {
         resultBody.removeAllSubviews()
@@ -499,7 +489,7 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
         let v = ExplainView(format: r["format"].str, result: r["result"], language: language)
         explainView = v
         resultBody.pin(v)
-        resultTabs.segmentCount = 0
+        resultTabs.items = []
         statusBar.isHidden = true
     }
 

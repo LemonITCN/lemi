@@ -81,7 +81,7 @@ final class ERDTab: TabController, NSTableViewDataSource, NSTableViewDelegate, N
         for x in row.arrangedSubviews { x.translatesAutoresizingMaskIntoConstraints = false; x.heightAnchor.constraint(equalTo: row.heightAnchor).isActive = true }
         root.pin(row)
         view = root
-        let saved = ClientSettings.shared.raw["erd_layouts"][layoutKey]
+        let saved = ClientSettings.shared.raw["layouts"][layoutKey]
         for (k, v) in saved.object?.pairs ?? [] { let a = v.arrayValue.compactMap { $0.double }; if a.count == 2 { positions[k] = a } }
         Task { await loadList() }
     }
@@ -261,13 +261,11 @@ final class ERDTab: TabController, NSTableViewDataSource, NSTableViewDelegate, N
         }
     }
 
+    /// 布局存在客户端设置的 layouts 里（按「服务器/连接/库」，docs/desktop.md §9.6）。
     private func saveLayout() {
-        var all = ClientSettings.shared.raw["erd_layouts"]
-        if !all.isObject { all = [:] }
         var mine = JSONObject()
         for (k, v) in positions { mine[k] = JSON(v.map { JSON($0) }) }
-        all[layoutKey] = .object(mine)
-        ClientSettings.shared.update(["erd_layouts": all])
+        ClientSettings.shared.setEntry("layouts", layoutKey, mine.isEmpty ? .null : .object(mine))
     }
 
     private func resetLayout() {

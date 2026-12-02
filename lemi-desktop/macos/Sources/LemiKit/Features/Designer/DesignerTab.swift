@@ -8,7 +8,7 @@ final class DesignerTab: TabController {
     private var info: JSON = .null
     private var tables: [String] = []
     private var section = "columns"
-    private let sections = NSSegmentedControl()
+    private let sections = SegmentBar()
     private let body = NSView()
     private let colsTable = EditTable()
     private let idxTable = EditTable()
@@ -30,12 +30,10 @@ final class DesignerTab: TabController {
     override func loadView() {
         let root = ColorView(color: .textBackgroundColor)
         let keys = ["columns", "indexes", "fks", "options"]
-        sections.segmentCount = keys.count
-        for (i, k) in keys.enumerated() { sections.setLabel(tr("designer.sec." + k), forSegment: i); sections.setWidth(0, forSegment: i) }
-        sections.selectedSegment = keys.firstIndex(of: tab.params["section"].string ?? "columns") ?? 0
-        section = keys[sections.selectedSegment]
-        sections.target = self
-        sections.action = #selector(sectionChanged)
+        sections.items = keys.map { tr("designer.sec." + $0) }
+        sections.selected = keys.firstIndex(of: tab.params["section"].string ?? "columns") ?? 0
+        section = keys[sections.selected]
+        sections.onChange = { [weak self] _ in self?.sectionChanged() }
         addBtn.controlSize = .small
         addBtn.image = Icons.image("plus", size: 12)
         addBtn.imagePosition = .imageLeading
@@ -297,9 +295,9 @@ final class DesignerTab: TabController {
 
     // MARK: 分区与增删
 
-    @objc private func sectionChanged() {
+    private func sectionChanged() {
         let keys = ["columns", "indexes", "fks", "options"]
-        section = keys[sections.selectedSegment]
+        section = keys[sections.selected]
         setParam("section", JSON(section))
         showSection()
     }
@@ -401,7 +399,7 @@ final class DesignerTab: TabController {
         if let first = probs.first {
             problems.show(first.1 + (probs.count > 1 ? "  " + tr("designer.moreProblems", n: probs.count - 1) : ""))
             let keys = ["columns", "indexes", "fks", "options"]
-            sections.selectedSegment = keys.firstIndex(of: first.0) ?? 0
+            sections.selected = keys.firstIndex(of: first.0) ?? 0
             sectionChanged()
             return
         }
