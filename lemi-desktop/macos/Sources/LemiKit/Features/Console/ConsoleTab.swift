@@ -29,6 +29,8 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
     private var sid = ""
     private var readOnly = false
     private(set) var inTx = false
+    /// 打开的 .sql 文件原来带 UTF-8 BOM：保存时原样写回
+    private var fileBOM = false
     private(set) var running = false
     private(set) var results: [JSON] = []
     private var activeResult = 0
@@ -574,26 +576,23 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
         p.allowedFileTypes = ["sql", "txt", "js", "json"]
         p.beginSheetModal(for: w) { [weak self] r in
             guard r == .OK, let url = p.url else { return }
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                do {
-                    let t = try await Core.shared.call("file.read_text", ["path": JSON(url.path)])
-                    self.editor.string = t["text"].str
-                    self.setParam("file", JSON(url.path))
-                    self.tab.title = url.lastPathComponent
-                    ClientSettings.shared.addRecentFile(url.path)
-                } catch { Toast.error(error, in: w) }
+            MainActor.assumeIsolated {
+                self?.loadFile(url.path)
+                ClientSettings.shared.addRecentFile(url.path)
             }
         }
     }
 
+    /// 读 .sql 文件（file.read_text）：记住有没有 BOM，保存时原样带回；不是 UTF-8 的提示一下（无法识别的字符已被替换）。
     func loadFile(_ path: String) {
         Task {
             do {
                 let t = try await Core.shared.call("file.read_text", ["path": JSON(path)])
                 editor.string = t["text"].str
+                fileBOM = t["bom"].boolValue
                 setParam("file", JSON(path))
                 tab.title = (path as NSString).lastPathComponent
+                if t["valid_utf8"].bool == false { Toast.show(tr("mac.console.notUTF8"), in: view.window) }
             } catch { Toast.error(error, in: view.window) }
         }
     }
@@ -614,7 +613,7 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
     private func write(to path: String) {
         Task {
             do {
-                _ = try await Core.shared.call("file.write_text", ["path": JSON(path), "text": JSON(editor.string)])
+                _ = try await Core.shared.call("file.write_text", ["path": JSON(path), "text": JSON(editor.string), "bom": JSON(fileBOM)])
                 setParam("file", JSON(path))
                 tab.title = (path as NSString).lastPathComponent
                 ClientSettings.shared.addRecentFile(path)

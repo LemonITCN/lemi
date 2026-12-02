@@ -270,7 +270,7 @@ final class ServersPrefsPage: PrefsPage, NSTableViewDataSource, NSTableViewDeleg
         }
         let addBtn = Button(title: tr("server.add") + "…") { [weak self] in ServerSheets.addServer(window: self?.view.window) }
         let login = Button(title: tr("auth.login")) { [weak self] in if let s = selected(), !s.isLocal { ServerSheets.login(server: s.id, window: self?.view.window) } }
-        let logout = Button(title: tr("auth.logout")) { if let s = selected(), !s.isLocal { Task { _ = try? await Core.shared.call("servers.logout", ["id": JSON(s.id)]); await Store.shared.reloadServers() } } }
+        let logout = Button(title: tr("auth.logout")) { if let s = selected(), !s.isLocal { Task { await Store.shared.logout(s.id) } } }
         let reconnect = Button(title: tr("server.reconnect")) { if let s = selected() { Task { _ = try? await Core.shared.call("servers.reconnect", ["id": JSON(s.id)]) } } }
         let edit = Button(title: tr("common.edit")) { [weak self] in if let s = selected(), !s.isLocal { ServerSheets.edit(server: s.id, window: self?.view.window) } }
         let remove = Button(title: tr("common.delete")) { [weak self] in if let s = selected(), !s.isLocal { ServerSheets.remove(server: s.id, window: self?.view.window) } }

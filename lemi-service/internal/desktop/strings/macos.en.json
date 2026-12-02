@@ -7,6 +7,7 @@
   "mac.console.favoriteName": "Name",
   "mac.console.favorites": "Saved SQL",
   "mac.console.history": "Query History",
+  "mac.console.notUTF8": "This file is not UTF-8. Unrecognized characters were replaced, and saving writes UTF-8.",
   "mac.console.openFile": "Open SQL File",
   "mac.console.pendingTx": "\"{name}\" has an uncommitted transaction",
   "mac.console.pickConnection": "Select a connection on the left first",

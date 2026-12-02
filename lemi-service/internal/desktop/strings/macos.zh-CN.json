@@ -7,6 +7,7 @@
   "mac.console.favoriteName": "收藏的名称",
   "mac.console.favorites": "收藏的 SQL",
   "mac.console.history": "查询历史",
+  "mac.console.notUTF8": "这个文件不是 UTF-8 编码，无法识别的字符已替换，保存时会存成 UTF-8",
   "mac.console.openFile": "打开 SQL 文件",
   "mac.console.pendingTx": "「{name}」有未提交的事务",
   "mac.console.pickConnection": "先在左侧选择一个连接",

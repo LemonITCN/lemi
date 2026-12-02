@@ -179,17 +179,20 @@ final class EditServerSheet: SheetController {
 
 final class LoginSheet: SheetController {
     private let serverID: String
-    private var stage = "login"
+    private(set) var stage = "login"
     private let content = NSStackView()
     private let msg = MessageBar()
     private let ok = Button(title: tr("auth.login"), primary: true)
+    private let cancel = Button(title: tr("common.cancel"))
     private let titleLabel = NSTextField.label("", font: .systemFont(ofSize: 14, weight: .semibold))
-    private let username = NSTextField.input()
-    private let password = NSTextField.input("", secure: true)
-    private let code = NSTextField.input("", placeholder: "000000")
+    let username = NSTextField.input()
+    let password = NSTextField.input("", secure: true)
+    let code = NSTextField.input("", placeholder: "000000")
     private let newPassword = NSTextField.input("", secure: true)
     private let newPassword2 = NSTextField.input("", secure: true)
-    private var recovery: [String] = []
+    private(set) var recovery: [String] = []
+    /// 绑定两步验证时核心给的密钥（界面分组显示，测试据此算验证码）
+    private(set) var setupSecret = ""
     private var afterRecovery = ""
 
     init(server: String) {
@@ -202,7 +205,7 @@ final class LoginSheet: SheetController {
         content.orientation = .vertical
         content.alignment = .leading
         content.spacing = 12
-        let cancel = Button(title: tr("common.cancel")) { [weak self] in self?.dismiss() }
+        cancel.handler = { [weak self] in self?.dismiss() }
         cancel.keyEquivalent = "\u{1b}"
         ok.handler = { [weak self] in self?.submit() }
         let bottom = hstack([msg, spacer(), cancel, ok], spacing: 8)
@@ -222,6 +225,8 @@ final class LoginSheet: SheetController {
         content.arrangedSubviews.forEach { $0.removeFromSuperview() }
         msg.clear()
         ok.isEnabled = true
+        // 恢复码只显示这一次：这一步不给「取消」，免得没保存就关掉
+        cancel.isHidden = st == "recovery"
         let server = Store.shared.server(serverID)
         switch st {
         case "login":
@@ -252,12 +257,13 @@ final class LoginSheet: SheetController {
             content.addArrangedSubview(grid([row(tr("auth.code"), code)]))
             ok.title = tr("auth.totpBind")
             ok.isEnabled = false
-            view.window?.setContentSize(NSSize(width: 520, height: 470))
             Task {
                 do {
                     let r = try await Core.shared.call("servers.totp_setup", ["id": JSON(serverID)])
                     qr.set(r["qr"])
+                    setupSecret = r["secret"].str
                     secret.stringValue = r["secret"].str.enumerated().map { $0.offset > 0 && $0.offset % 4 == 0 ? " \($0.element)" : String($0.element) }.joined()
+                    fitWindow()
                     ok.isEnabled = true
                     view.window?.makeFirstResponder(code)
                 } catch { msg.show(errorText(error)) }
@@ -265,14 +271,19 @@ final class LoginSheet: SheetController {
         case "recovery":
             titleLabel.stringValue = tr("auth.recoveryTitle")
             content.addArrangedSubview(NSTextField.wrapping(tr("auth.recoveryHint"), font: Theme.font, color: .secondaryLabelColor, width: 420))
-            let codes = NSTextField.label(recovery.joined(separator: "\n"), font: Theme.mono(13))
-            codes.isSelectable = true
-            codes.maximumNumberOfLines = 0
+            // 两列排，复制时一行一个
+            let half = (recovery.count + 1) / 2
+            let columns = [Array(recovery.prefix(half)), Array(recovery.dropFirst(half))].map { part -> NSTextField in
+                let l = NSTextField.label(part.joined(separator: "\n"), font: Theme.mono(13))
+                l.isSelectable = true
+                l.maximumNumberOfLines = 0
+                return l
+            }
             let copy = Button(title: tr("common.copy")) { [weak self] in
                 Clipboard.copy(self?.recovery.joined(separator: "\n") ?? "")
                 Toast.show(tr("common.copied"), in: self?.view.window)
             }
-            content.addArrangedSubview(hstack([codes, copy], spacing: 16, align: .top))
+            content.addArrangedSubview(hstack(columns + [copy], spacing: 28, align: .top))
             ok.title = tr("auth.recoverySaved")
         case "must_change_password":
             titleLabel.stringValue = tr("auth.changePasswordTitle")
@@ -286,6 +297,20 @@ final class LoginSheet: SheetController {
         default:
             break
         }
+        fitWindow()
+    }
+
+    override func viewDidAppear() {
+        super.viewDidAppear()
+        fitWindow()
+    }
+
+    /// 每一步内容高度不同：窗口高度跟内容走，宽度不小于 460
+    private func fitWindow() {
+        guard let w = view.window else { return }
+        view.layoutSubtreeIfNeeded()
+        let fit = view.fittingSize
+        w.setContentSize(NSSize(width: max(460, fit.width), height: max(160, fit.height)))
     }
 
     /// 设置页「重新绑定两步验证」：直接进入绑定步骤。
@@ -305,7 +330,7 @@ final class LoginSheet: SheetController {
         show(st)
     }
 
-    private func submit() {
+    func submit() {
         ok.isEnabled = false
         Task {
             defer { ok.isEnabled = true }

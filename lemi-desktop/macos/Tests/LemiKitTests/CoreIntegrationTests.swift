@@ -1,0 +1,257 @@
+import AppKit
+import CommonCrypto
+import XCTest
+@testable import LemiKit
+
+/// 接真核心的联调测试：环境变量 LEMI_CORE 指向编好的 lemi-core（没有就跳过）。
+/// 另起一个 `lemi-core serve` 当远程服务器，界面这边用 Core.shared 拉起 `lemi-core desktop --rpc stdio`，走一遍：
+/// 本机所有者免登录 → 添加远程服务器 → 登录框（口令 → 绑定两步验证 → 恢复码）→ 已连接 → api 调用与错误映射 →
+/// 事件 → 文件读写（BOM、非 UTF-8）→ 对外服务状态 → 客户端设置的自由内容 → 主动退出登录不弹登录框。
+/// 登录框在不显示的窗口里离屏画成 PNG（输出目录 LEMI_RENDER_OUT），不截屏、不显示任何窗口。
+final class CoreIntegrationTests: XCTestCase {
+    private static let adminPassword = "Lemi-Desktop-IT-2026"
+
+    @MainActor func testRealCore() async throws {
+        guard let bin = ProcessInfo.processInfo.environment["LEMI_CORE"], FileManager.default.isExecutableFile(atPath: bin) else {
+            throw XCTSkip("没有设置 LEMI_CORE，跳过接真核心的联调测试")
+        }
+        _ = NSApplication.shared
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory.appendingPathComponent("lemi-it-" + UUID().uuidString)
+        try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+
+        // 远程服务器：另一个 lemi-core serve，首次启动按环境变量建实例管理员
+        let port = freePort()
+        let remote = Process()
+        remote.executableURL = URL(fileURLWithPath: bin)
+        remote.arguments = ["serve", "--data", tmp.appendingPathComponent("remote").path, "--listen", "127.0.0.1:\(port)"]
+        var env = ProcessInfo.processInfo.environment
+        env["LEMI_ADMIN_USERNAME"] = "admin"
+        env["LEMI_ADMIN_PASSWORD"] = Self.adminPassword
+        remote.environment = env
+        fm.createFile(atPath: tmp.appendingPathComponent("remote.log").path, contents: nil)
+        let log = try FileHandle(forWritingTo: tmp.appendingPathComponent("remote.log"))
+        remote.standardOutput = log
+        remote.standardError = log
+        try remote.run()
+
+        var failure: Error?
+        do {
+            try await run(port: port, tmp: tmp)
+        } catch {
+            failure = error
+        }
+        await Core.shared.shutdown()
+        remote.terminate()
+        remote.waitUntilExit()
+        try? log.close()
+        if failure != nil, let text = try? String(contentsOf: tmp.appendingPathComponent("remote.log"), encoding: .utf8) {
+            print("远程服务器日志：\n" + text.suffix(4000))
+        }
+        try? fm.removeItem(at: tmp)
+        if let failure { throw failure }
+    }
+
+    @MainActor private func run(port: Int, tmp: URL) async throws {
+        let core = Core.shared
+        let store = Store.shared
+        // 事件可能早于 core.hello 的响应到达：先订阅
+        store.attach()
+        var states: [JSON] = []
+        let collector = NSObject()
+        core.on("server.state", owner: collector) { p in states.append(p) }
+        try await core.start(dataDir: tmp.appendingPathComponent("client").path, lang: "zh-CN")
+        XCTAssertFalse(core.hello["protocol"].isNull && core.hello["version"].isNull, "core.hello 应返回版本信息：\(core.hello.encoded())")
+        let s = try await core.call("core.strings", ["lang": "zh-CN"])
+        L10n.load(s["strings"].isObject ? s["strings"] : s, lang: "zh-CN")
+        XCTAssertTrue(L10n.has("server.login_title"), "客户端通用文案应由核心合并下发")
+        XCTAssertTrue(L10n.has("mac.tree.loadMore"), "Mac 专用文案应由核心合并下发")
+        store.load(servers: core.hello["servers"])
+
+        // 本机所有者免登录
+        try await waitUntil("本机连上") { store.local?.isConnected == true }
+        let boot = try await API.get("local", "/bootstrap")
+        XCTAssertFalse(boot["user"]["username"].str.isEmpty, "本机应以本机所有者身份免登录：\(boot.encoded())")
+
+        // 添加远程服务器：带路径的地址拒绝；服务器起来之前可能连不上，重试到成功
+        let base = "http://127.0.0.1:\(port)"
+        do {
+            _ = try await core.call("servers.add", ["url": JSON(base + "/lemi")])
+            XCTFail("带路径的地址应被拒绝")
+        } catch let e as CoreError {
+            XCTAssertEqual(e.code, "bad_request")
+        }
+        var added: JSON = .null
+        let deadline = Date().addingTimeInterval(30)
+        while added.isNull {
+            do {
+                added = try await core.call("servers.add", ["name": "联调服务器", "url": JSON(base)])
+            } catch let e as CoreError where e.code == "server_offline" && Date() < deadline {
+                try await Task.sleep(nanoseconds: 300_000_000)
+            }
+        }
+        let id = added["server"]["id"].str
+        XCTAssertEqual(added["server"]["state"].str, "auth_required")
+        await store.reloadServers()
+        XCTAssertNotNil(store.server(id))
+
+        // 口令错误
+        do {
+            _ = try await core.call("servers.login", ["id": JSON(id), "username": "admin", "password": "wrong-password-x"])
+            XCTFail("口令错误应失败")
+        } catch let e as CoreError {
+            XCTAssertEqual(e.code, "bad_credentials")
+        }
+
+        // 登录框：口令 → 必须绑定两步验证（二维码）→ 恢复码 → 完成
+        let sheet = LoginSheet(server: id)
+        let win = NSWindow(contentViewController: sheet)
+        win.setContentSize(NSSize(width: 460, height: 260))
+        XCTAssertEqual(sheet.stage, "login")
+        sheet.username.stringValue = "admin"
+        sheet.password.stringValue = Self.adminPassword
+        sheet.submit()
+        try await waitUntil("进入绑定两步验证") { sheet.stage == "totp_setup" && !sheet.setupSecret.isEmpty }
+        try snapshot(sheet.view, "login-totp-setup")
+        sheet.code.stringValue = totp(sheet.setupSecret)
+        sheet.submit()
+        try await waitUntil("显示恢复码") { sheet.stage == "recovery" }
+        XCTAssertEqual(sheet.recovery.count, 10)
+        try snapshot(sheet.view, "login-recovery")
+        sheet.submit()
+        try await waitUntil("服务器已连接") { store.server(id)?.isConnected == true }
+        XCTAssertEqual(store.server(id)?.user["username"].str, "admin")
+        XCTAssertTrue(states.contains { $0["server"].str == id && $0["state"].str == "connected" }, "应收到 server.state connected 事件")
+        _ = win
+
+        // api：远程 POST（核心带上 CSRF 与 Origin）、错误体映射成 e
+        let ws = try await API.post(id, "/workspaces", ["name": "远程空间"])
+        XCTAssertEqual(ws["name"].str, "远程空间")
+        do {
+            _ = try await API.get(id, "/workspaces/nope")
+            XCTFail("不存在的工作空间应报错")
+        } catch let e as CoreError {
+            XCTAssertEqual(e.code, "not_found")
+            XCTAssertEqual(e.status, 404)
+        }
+        await store.refreshBootstrap(id)
+        XCTAssertTrue(store.server(id)?.workspaces.contains { $0.name == "远程空间" } == true)
+
+        // 文件：BOM 原样往返；不是 UTF-8 的要标出来
+        let sqlPath = tmp.appendingPathComponent("a.sql").path
+        _ = try await core.call("file.write_text", ["path": JSON(sqlPath), "text": "SELECT '中文';\n", "bom": true])
+        let raw = try Data(contentsOf: URL(fileURLWithPath: sqlPath))
+        XCTAssertEqual(Array(raw.prefix(3)), [0xEF, 0xBB, 0xBF])
+        let read = try await core.call("file.read_text", ["path": JSON(sqlPath)])
+        XCTAssertEqual(read["text"].str, "SELECT '中文';\n")
+        XCTAssertEqual(read["bom"].bool, true)
+        XCTAssertEqual(read["valid_utf8"].bool, true)
+        let gbkPath = tmp.appendingPathComponent("gbk.sql")
+        try Data([0x53, 0x45, 0x4C, 0xD6, 0xD0, 0xCE, 0xC4]).write(to: gbkPath)
+        let gbk = try await core.call("file.read_text", ["path": JSON(gbkPath.path)])
+        XCTAssertEqual(gbk["valid_utf8"].bool, false)
+
+        // 对外服务状态
+        await store.reloadService()
+        XCTAssertNotNil(store.service["enabled"].bool, "service.get 应带 enabled：\(store.service.encoded())")
+
+        // 客户端设置：ui / layouts 自由内容，第一层合并，null 删除
+        let settings = ClientSettings.shared
+        settings.load(try await core.call("core.settings.get"))
+        settings.setUI("it_marker", "x")
+        settings.setEntry("layouts", "\(id)/c1/db", ["t1": [10, 20]])
+        try await waitUntil("设置写入核心") {
+            false
+        } orAsync: {
+            let g = try await core.call("core.settings.get")
+            return g["ui"]["it_marker"].str == "x" && g["layouts"]["\(id)/c1/db"]["t1"][0].int == 10
+        }
+        settings.setEntry("layouts", "\(id)/c1/db", .null)
+        try await waitUntil("设置删除") {
+            false
+        } orAsync: {
+            let g = try await core.call("core.settings.get")
+            return g["layouts"]["\(id)/c1/db"].isNull
+        }
+
+        // 主动退出登录：状态变成 auth_required，但不算会话失效，不弹登录框
+        var expired: [String] = []
+        store.sessionExpired.on(collector) { expired.append($0) }
+        await store.logout(id)
+        try await waitUntil("退出登录") { store.server(id)?.state == "auth_required" }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertTrue(expired.isEmpty, "主动退出登录不应触发会话失效")
+        XCTAssertEqual(store.server(id)?.lastUsername, "admin", "登录框应能预填最近的用户名")
+    }
+
+    // MARK: - 工具
+
+    @MainActor private func waitUntil(_ what: String, timeout: Double = 20, _ cond: () -> Bool,
+                                      orAsync: (() async throws -> Bool)? = nil) async throws {
+        let end = Date().addingTimeInterval(timeout)
+        while Date() < end {
+            if cond() { return }
+            if let f = orAsync, (try? await f()) == true { return }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        XCTFail("等待超时：" + what)
+        throw CoreError(code: "timeout", message: what)
+    }
+
+    @MainActor private func snapshot(_ v: NSView, _ name: String) throws {
+        let dir = ProcessInfo.processInfo.environment["LEMI_RENDER_OUT"].map { URL(fileURLWithPath: $0) }
+            ?? FileManager.default.temporaryDirectory.appendingPathComponent("lemi-render-tests")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // 固定浅色外观，先铺窗口底色（表单本身不画底色，系统深色模式下白字画在透明底上会看不见）
+        v.appearance = NSAppearance(named: .aqua)
+        v.layoutSubtreeIfNeeded()
+        guard let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSAppearance(named: .aqua)?.performAsCurrentDrawingAppearance {
+            NSColor.windowBackgroundColor.setFill()
+            NSRect(origin: .zero, size: rep.size).fill()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        v.cacheDisplay(in: v.bounds, to: rep)
+        try rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent(name + ".png"))
+    }
+
+    /// 取一个空闲端口（绑 0 号端口再关掉；与服务器启动之间有极小的竞争窗口，测试里可以接受）。
+    private func freePort() -> Int {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        defer { close(fd) }
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        addr.sin_port = 0
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.bind(fd, $0, len) } }
+        _ = withUnsafeMutablePointer(to: &addr) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &len) } }
+        return Int(UInt16(bigEndian: addr.sin_port))
+    }
+
+    /// RFC 6238 TOTP（SHA-1、6 位、30 秒），与服务端 auth.CodeAt 相同。
+    private func totp(_ secret: String, at date: Date = Date()) -> String {
+        let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")
+        var key = [UInt8]()
+        var buffer = 0, bits = 0
+        for ch in secret.uppercased() where ch != "=" && ch != " " {
+            guard let v = alphabet.firstIndex(of: ch) else { continue }
+            buffer = (buffer << 5) | v
+            bits += 5
+            if bits >= 8 {
+                key.append(UInt8((buffer >> (bits - 8)) & 0xFF))
+                bits -= 8
+            }
+        }
+        var counter = UInt64(date.timeIntervalSince1970 / 30).bigEndian
+        let msg = withUnsafeBytes(of: &counter) { Array($0) }
+        var mac = [UInt8](repeating: 0, count: Int(CC_SHA1_DIGEST_LENGTH))
+        CCHmac(CCHmacAlgorithm(kCCHmacAlgSHA1), key, key.count, msg, msg.count, &mac)
+        let off = Int(mac[mac.count - 1] & 0x0F)
+        let code = (UInt32(mac[off] & 0x7F) << 24) | (UInt32(mac[off + 1]) << 16) | (UInt32(mac[off + 2]) << 8) | UInt32(mac[off + 3])
+        return String(format: "%06d", code % 1_000_000)
+    }
+}

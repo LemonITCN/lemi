@@ -148,6 +148,14 @@ public final class Store {
         if let r = try? await Core.shared.call("servers.list") { load(servers: r["servers"]) }
     }
 
+    /// 用户主动退出登录：这次变成 auth_required 不算会话失效，不自动弹登录框。
+    private var loggingOut: Set<String> = []
+    public func logout(_ id: String) async {
+        loggingOut.insert(id)
+        do { _ = try await Core.shared.call("servers.logout", ["id": JSON(id)]) } catch { loggingOut.remove(id) }
+        await reloadServers()
+    }
+
     public func reloadService() async {
         if let r = try? await Core.shared.call("service.get") {
             service = r
@@ -168,6 +176,8 @@ public final class Store {
         if s.isConnected && !wasConnected {
             // 刚连上（重连或登录完成）：重新取服务器信息（bootstrap 里的工作空间）
             Task { await reloadServers() }
+        } else if s.state == "auth_required" && loggingOut.remove(s.id) != nil {
+            // 主动退出登录
         } else if wasConnected && s.state == "auth_required" && !s.isLocal {
             sessionExpired.emit(s.id)
         }

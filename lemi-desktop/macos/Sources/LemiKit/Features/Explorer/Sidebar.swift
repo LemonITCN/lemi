@@ -456,7 +456,7 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
             if info.state == "auth_required" || info.user.isNull {
                 out.append(menuItem(tr("auth.login"), icon: "user") { [weak self] in ServerSheets.login(server: s.id, window: self?.view.window) })
             } else {
-                out.append(menuItem(tr("auth.logout"), icon: "logout") { Task { _ = try? await Core.shared.call("servers.logout", ["id": JSON(s.id)]); await Store.shared.reloadServers() } })
+                out.append(menuItem(tr("auth.logout"), icon: "logout") { Task { await Store.shared.logout(s.id) } })
             }
             out.append(menuItem(tr("server.reconnect"), icon: "refresh") { Task { _ = try? await Core.shared.call("servers.reconnect", ["id": JSON(s.id)]) } })
             out.append(.separator())
