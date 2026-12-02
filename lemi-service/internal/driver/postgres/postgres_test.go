@@ -447,9 +447,96 @@ func TestMetaAndDDL(t *testing.T) {
 		if err != nil || len(parts) != 1 || !strings.Contains(parts[0].Detail, "2026-01-01") {
 			t.Fatalf("分区：%+v %v", parts, err)
 		}
-		comp, err := c.Completion(ctx, "app")
+		comp, err := c.Completion(ctx, "", "app")
 		if err != nil || len(comp["users"]) != 6 {
 			t.Fatalf("补全：%v %v", comp, err)
+		}
+		// 对象树：根层是模式；模式下是分组文件夹（带 children）；分区表可展开；函数按参数类型区分重载
+		nav := func(req driver.NavRequest) []driver.NavNode {
+			t.Helper()
+			r, err := c.Navigate(ctx, req)
+			if err != nil {
+				t.Fatalf("对象树 %v：%v", req.Path, err)
+			}
+			return r.Nodes
+		}
+		var appNode *driver.NavNode
+		for _, n := range nav(driver.NavRequest{}) {
+			if n.Name == "app" {
+				n := n
+				appNode = &n
+			}
+		}
+		if appNode == nil || appNode.Kind != driver.NavDatabase || appNode.Ref.DB != "app" || appNode.Ref.Catalog != "" || len(appNode.Path) != 1 {
+			t.Fatalf("根层：%+v", appNode)
+		}
+		groups := map[string]driver.NavNode{}
+		for _, n := range nav(driver.NavRequest{Path: []string{"app"}}) {
+			groups[n.Group] = n
+		}
+		for _, g := range []string{"tables", "views", "matviews", "functions", "procedures", "sequences", "types", "triggers"} {
+			if groups[g].Kind != driver.NavFolder || len(groups[g].Children) == 0 {
+				t.Fatalf("分组 %s：%+v", g, groups[g])
+			}
+		}
+		var events driver.NavNode
+		for _, n := range groups["tables"].Children {
+			if n.Name == "events" {
+				events = n
+			}
+		}
+		if !events.Expandable || events.Open != driver.ActData || events.Badge == "" {
+			t.Fatalf("分区表节点：%+v", events)
+		}
+		parts2 := nav(driver.NavRequest{Path: events.Path})
+		if len(parts2) != 1 || parts2[0].Kind != driver.NavPartition || parts2[0].Ref.Table != "events_2026" || parts2[0].Ref.DB != "app" {
+			t.Fatalf("分区：%+v", parts2)
+		}
+		fns := groups["functions"].Children
+		refs := map[string]bool{}
+		for _, n := range fns {
+			refs[n.Ref.Table] = true
+		}
+		if !refs["add(integer, integer)"] || !refs["add(text, text)"] {
+			t.Fatalf("函数重载：%+v", fns)
+		}
+		ddl, err := c.DDL(ctx, "app", "function", "add(text, text)")
+		if err != nil || !strings.Contains(ddl, "a || b") || strings.Contains(ddl, "a + b") {
+			t.Fatalf("按参数类型取函数定义：%s %v", ddl, err)
+		}
+		if mv := groups["matviews"].Children; len(mv) != 1 || mv[0].Open != driver.ActData || mv[0].Kind != driver.NavMatView {
+			t.Fatalf("物化视图：%+v", mv)
+		}
+		if got := nav(driver.NavRequest{Path: []string{"app", "views"}}); len(got) != 1 || got[0].Name != "v_users" {
+			t.Fatalf("单个分组：%+v", got)
+		}
+		if _, err := c.Navigate(ctx, driver.NavRequest{Path: []string{"nope_schema"}}); !errors.Is(err, driver.ErrNotFound) {
+			t.Fatalf("不存在的模式应返回 ErrNotFound：%v", err)
+		}
+		if got := nav(driver.NavRequest{Path: []string{"app", "tables"}, Filter: "ORD"}); len(got) != 1 || got[0].Name != "orders" {
+			t.Fatalf("名称过滤：%+v", got)
+		}
+		// 带 catalog 请求根层：这个数据库里的模式，节点键与 ref 带上 catalog
+		for _, n := range nav(driver.NavRequest{Catalog: db}) {
+			if n.Ref.Catalog != db || !strings.HasPrefix(n.Key, db+"/") {
+				t.Fatalf("带 catalog 的模式节点：%+v", n)
+			}
+		}
+		// 显示全部数据库：根层是 catalog 节点
+		all := srv.open(t, db, func(cfg *driver.ConnConfig) { cfg.Params["show_all_databases"] = true })
+		r, err := all.Navigate(ctx, driver.NavRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hasDB := false
+		for _, n := range r.Nodes {
+			if n.Kind != driver.NavCatalog || len(n.Path) != 0 {
+				t.Fatalf("catalog 节点：%+v", n)
+			}
+			hasDB = hasDB || (n.Name == db && n.Ref.Catalog == db)
+		}
+		if !hasDB {
+			t.Fatalf("根层应有当前数据库：%+v", r.Nodes)
 		}
 		ti, err := c.Table(ctx, "app", "users")
 		if err != nil {
@@ -630,47 +717,85 @@ func TestMonitorAndUsers(t *testing.T) {
 		_, _ = a.Exec(ctx, "CREATE TABLE big (id int PRIMARY KEY, v text)")
 		_, _ = a.Exec(ctx, "INSERT INTO big SELECT g, repeat('x', 100) FROM generate_series(1, 1000) g")
 		c := srv.open(t, db)
-		procs, err := c.Processes(ctx)
-		if err != nil || len(procs) == 0 || procs[0]["id"] == nil {
-			t.Fatalf("进程：%v %v", procs, err)
+		// 不再走 MySQL 专用的 Monitor / UserAdmin，主干按通用接口渲染
+		var x any = c
+		if _, ok := x.(driver.Monitor); ok {
+			t.Fatal("PostgreSQL 不应实现 driver.Monitor")
 		}
-		st, err := c.Status(ctx)
-		if err != nil || st["xact_commit"] == "" || st["uptime"] == "" || st["connections"] == "" {
-			t.Fatalf("状态：%v %v", st, err)
+		if _, ok := x.(driver.UserAdmin); ok {
+			t.Fatal("PostgreSQL 不应实现 driver.UserAdmin")
 		}
-		vars, err := c.Variables(ctx)
-		if err != nil || vars["max_connections"] == "" {
-			t.Fatalf("变量：%v", err)
+		secs, err := c.MonitorSections(ctx)
+		if err != nil || len(secs) != 5 {
+			t.Fatalf("分区：%+v %v", secs, err)
 		}
-		sizes, err := c.TableSizes(ctx, 10)
-		if err != nil || len(sizes) == 0 || sizes[0]["name"] != "big" {
-			t.Fatalf("表大小：%v %v", sizes, err)
+		data := func(sec string) *driver.MonitorData {
+			t.Helper()
+			d, err := c.MonitorData(ctx, sec, map[string]string{"limit": "10"})
+			if err != nil {
+				t.Fatalf("%s：%v", sec, err)
+			}
+			return d
 		}
-		if _, err := c.SlowQueries(ctx, 10); err != nil {
+		if d := data("processes"); len(d.Rows) == 0 || d.Rows[0]["id"] == nil || len(d.Columns) == 0 {
+			t.Fatalf("进程：%+v", d)
+		}
+		st := data("status").Values
+		if st["xact_commit"] == "" || st["uptime"] == "" || st["connections"] == "" || st["tup_read"] == "" || st["cache_hit_pct"] == "" {
+			t.Fatalf("状态：%v", st)
+		}
+		for _, m := range secs[1].Metrics {
+			if _, ok := st[m.Key]; !ok && m.Key != "wal_bytes" {
+				t.Fatalf("指标 %s 没有值：%v", m.Key, st)
+			}
+		}
+		if v := data("variables").Values; v["max_connections"] == "" {
+			t.Fatal("设置")
+		}
+		if d := data("sizes"); len(d.Rows) == 0 || d.Rows[0]["name"] != "big" {
+			t.Fatalf("表大小：%+v", d.Rows)
+		}
+		if _, err := c.MonitorData(ctx, "slow", nil); err != nil {
 			t.Logf("慢查询（服务器没加载 pg_stat_statements 时预期失败）：%v", err)
 		}
-		// 杀掉另一个连接的查询
+		if _, err := c.MonitorData(ctx, "nope", nil); !errors.Is(err, driver.ErrUnsupported) {
+			t.Fatalf("未知分区：%v", err)
+		}
+		// 取消另一个连接的查询
 		other := srv.admin(t, db)
 		var pid int
 		_ = other.QueryRow(ctx, "SELECT pg_backend_pid()").Scan(&pid)
 		go func() { _, _ = other.Exec(ctx, "SELECT pg_sleep(20)") }()
 		time.Sleep(300 * time.Millisecond)
-		if err := c.KillProcess(ctx, strconv.Itoa(pid), true); err != nil {
+		if err := c.MonitorAction(ctx, "processes", "cancel", strconv.Itoa(pid)); err != nil {
 			t.Fatal(err)
 		}
-		// 账号：建角色（SCRAM 校验值）→ 用新角色登录 → 只读角色只能读
+		if err := c.MonitorAction(ctx, "processes", "explode", strconv.Itoa(pid)); !errors.Is(err, driver.ErrUnsupported) {
+			t.Fatalf("未知动作：%v", err)
+		}
+		// 账号：一键只读角色（预览打码、执行后能登录、只能读）
 		role := fmt.Sprintf("lemi_ro_%d", rand.Intn(1e6))
-		stmts, err := c.UserSQL("readonly", map[string]any{"user": role, "password": "Str0ng-Passw0rd!", "database": "public"})
-		if err != nil {
-			t.Fatal(err)
+		run := func(op string, p map[string]any) []string {
+			t.Helper()
+			plan, err := c.PlanAccount(ctx, op, p)
+			if err != nil {
+				t.Fatalf("%s：%v", op, err)
+			}
+			var texts []string
+			for _, st := range plan.Steps {
+				if strings.Contains(st.Text, "Passw0rd") || strings.Contains(st.Text, "SCRAM-SHA-256") {
+					t.Fatalf("预览里不能有口令：%s", st.Text)
+				}
+				if err := st.Run(ctx); err != nil {
+					t.Fatalf("%s：%v", st.Text, err)
+				}
+				texts = append(texts, st.Text)
+			}
+			return texts
 		}
-		for _, q := range stmts {
-			if strings.Contains(q, "Str0ng") {
-				t.Fatalf("语句里不能有明文口令：%s", q)
-			}
-			if _, err := c.DB().ExecContext(ctx, q); err != nil {
-				t.Fatalf("%s：%v", q, err)
-			}
+		texts := run("readonly", map[string]any{"user": role, "password": "Str0ng-Passw0rd!", "database": "public"})
+		if len(texts) < 3 || !strings.Contains(texts[0], "PASSWORD '******'") {
+			t.Fatalf("只读角色语句：%v", texts)
 		}
 		t.Cleanup(func() {
 			for _, q := range []string{"REASSIGN OWNED BY " + role + " TO CURRENT_USER", "DROP OWNED BY " + role, "DROP ROLE " + role} {
@@ -692,46 +817,48 @@ func TestMonitorAndUsers(t *testing.T) {
 		if _, err := rc.Exec(ctx, "DELETE FROM big"); err == nil {
 			t.Fatal("只读角色不应能删除")
 		}
-		users, err := c.Users(ctx)
+		info, err := c.AccountsInfo(ctx)
+		if err != nil || len(info.Key) != 1 || info.Key[0] != "user" || len(info.Ops) < 8 {
+			t.Fatalf("账号页：%+v %v", info, err)
+		}
+		list, err := c.ListAccounts(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var found bool
-		for _, x := range users {
-			if x.User == role && !x.Locked {
+		for _, x := range list {
+			if x["user"] == role && x["login"] == true && x["superuser"] == false {
 				found = true
 			}
 		}
 		if !found {
-			t.Fatalf("角色列表：%+v", users)
+			t.Fatalf("角色列表：%+v", list)
 		}
-		grants, err := c.Grants(ctx, role, "")
-		if err != nil || len(grants) < 3 {
-			t.Fatalf("权限：%v %v", grants, err)
+		det, err := c.AccountDetail(ctx, map[string]string{"user": role})
+		if err != nil || det.Language != "sql:postgres" || len(det.Lines) < 4 || !strings.Contains(strings.Join(det.Lines, "\n"), "GRANT SELECT") {
+			t.Fatalf("权限：%+v %v", det, err)
 		}
-		for _, op := range []struct {
-			op string
-			p  map[string]any
-		}{
-			{"lock", map[string]any{"user": role}},
-			{"unlock", map[string]any{"user": role}},
-			{"password", map[string]any{"user": role, "password": "An0ther-Passw0rd"}},
-			{"grant", map[string]any{"user": role, "privileges": []any{"INSERT"}, "database": "public", "table": "big"}},
-			{"revoke", map[string]any{"user": role, "privileges": []any{"INSERT"}, "database": "public", "table": "big"}},
-			{"attrs", map[string]any{"user": role, "attrs": []any{"NOCREATEDB"}, "conn_limit": "5"}},
-		} {
-			stmts, err := c.UserSQL(op.op, op.p)
-			if err != nil {
-				t.Fatalf("%s：%v", op.op, err)
-			}
-			for _, q := range stmts {
-				if _, err := c.DB().ExecContext(ctx, q); err != nil {
-					t.Fatalf("%s：%v", q, err)
-				}
-			}
+		if _, err := c.AccountDetail(ctx, map[string]string{"user": "no_such_role_x"}); !errors.Is(err, driver.ErrNotFound) {
+			t.Fatalf("不存在的角色：%v", err)
 		}
-		if _, err := c.UserSQL("grant", map[string]any{"user": role, "privileges": []any{"SELECT; DROP"}}); err == nil {
+		run("lock", map[string]any{"user": role})
+		run("unlock", map[string]any{"user": role})
+		run("password", map[string]any{"user": role, "password": "An0ther-Passw0rd"})
+		run("grant", map[string]any{"user": role, "privileges": "insert, update", "object": "table", "database": "public", "table": "big", "with_grant": false})
+		run("revoke", map[string]any{"user": role, "privileges": "INSERT", "object": "table", "database": "public", "table": "big"})
+		// 属性：不变 / 是 / 否三态，没选的不改
+		run("attrs", map[string]any{"user": role, "createdb": "yes", "login": "", "conn_limit": float64(5)})
+		var createdb, login bool
+		var limit int
+		if err := c.DB().QueryRowContext(ctx, "SELECT rolcreatedb, rolcanlogin, rolconnlimit FROM pg_roles WHERE rolname = $1", role).Scan(&createdb, &login, &limit); err != nil ||
+			!createdb || !login || limit != 5 {
+			t.Fatalf("属性：%v %v %d %v", createdb, login, limit, err)
+		}
+		if _, err := c.PlanAccount(ctx, "grant", map[string]any{"user": role, "privileges": "SELECT; DROP", "object": "table", "database": "public", "table": "big"}); err == nil {
 			t.Fatal("权限名不在白名单应报错")
+		}
+		if _, err := c.PlanAccount(ctx, "explode", map[string]any{"user": role}); err == nil {
+			t.Fatal("未知操作应报错")
 		}
 	})
 }

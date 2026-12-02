@@ -8,6 +8,9 @@ import (
 	"github.com/LemonITCN/lemi/lemi-service/internal/backup"
 	"github.com/LemonITCN/lemi/lemi-service/internal/dumptools"
 	"github.com/LemonITCN/lemi/lemi-service/internal/tools"
+
+	// PostgreSQL 的备份方式（pg_dump、lemi）在单独的包里注册
+	_ "github.com/LemonITCN/lemi/lemi-service/internal/driver/postgres/pgbackup"
 )
 
 // 备份服务给智能体与 MCP 提供 list_backups / backup_status / health_status。

@@ -3,7 +3,8 @@ package sqldump
 // PostgreSQL 导入（docs/drivers/postgres.md §13）：能导入 Lemi、Navicat、pg_dump plain 三种文件。
 //   - COPY … FROM stdin 段用 CopyFrom 原样流给服务器；只接受 STDIN 形式。
 //   - psql 元命令：\restrict、\unrestrict、\set 等跳过；\connect 报错（多库文件请分库导入）。
-//   - CREATE EXTENSION：目标库已有该扩展时跳过，没有时按语句错误处理（Lemi 不执行 CREATE EXTENSION）。
+//   - CREATE EXTENSION：目标库已有该扩展时跳过，没有时按语句错误处理（Lemi 不执行 CREATE EXTENSION）；
+//     备份的还原校验（CreateExtensions）在临时库里按名字与模式重新拼出语句创建。
 //   - 事务：尊重文件自己的 BEGIN/COMMIT；否则每 1000 条语句或 16 MiB 提交一次。出错即停时，出错批次里之前成功的
 //     语句重新执行并提交（与逐条自动提交的结果一致）；「跳过并记录」时每条语句包在 SAVEPOINT 里。
 //   - 不能在事务里执行的语句（CREATE DATABASE、VACUUM、… CONCURRENTLY 等）先提交当前批次再单独执行。
@@ -62,6 +63,7 @@ type pgImporter struct {
 var (
 	reCopyStdin   = regexp.MustCompile(`(?is)^\s*COPY\s+.+\s+FROM\s+STDIN\b`)
 	reCreateExt   = regexp.MustCompile(`(?is)^\s*CREATE\s+EXTENSION\s+(?:IF\s+NOT\s+EXISTS\s+)?("(?:[^"]|"")*"|[^\s;]+)`)
+	reExtSchema   = regexp.MustCompile(`(?is)\bSCHEMA\s+("(?:[^"]|"")*"|[A-Za-z_][A-Za-z0-9_$]*)`)
 	reSearchPath  = regexp.MustCompile(`(?is)^(\s*SET\s+(?:SESSION\s+|LOCAL\s+)?search_path\s*(?:=|TO)\s*)(.*)$`)
 	reSetConfigSP = regexp.MustCompile(`(?is)^(\s*SELECT\s+(?:pg_catalog\.)?set_config\(\s*'search_path'\s*,\s*')((?:[^']|'')*)('.*)$`)
 )
@@ -124,6 +126,14 @@ func importPostgres(ctx context.Context, conn *sql.Conn, r io.Reader, opts Impor
 func (im *pgImporter) exec(q string) error {
 	_, err := im.conn.ExecContext(im.ctx, q)
 	return err
+}
+
+// execRaw 绕过驱动层的禁止项，直接在这条连接上执行（只用于还原校验时创建扩展，语句由导入器自己拼）。
+func (im *pgImporter) execRaw(q string) error {
+	return withPgConn(im.conn, func(pc *pgconn.PgConn) error {
+		_, err := pc.Exec(im.ctx, q).ReadAll()
+		return err
+	})
 }
 
 func (im *pgImporter) progress(force bool) {
@@ -366,6 +376,27 @@ func (im *pgImporter) run() error {
 					continue
 				}
 				res.Statements++
+				if im.opts.CreateExtensions {
+					stmt := "CREATE EXTENSION IF NOT EXISTS " + pg.QuoteIdent(name)
+					if sm := reExtSchema.FindStringSubmatch(text[len(m[0]):]); sm != nil {
+						schema := sm[1]
+						if strings.HasPrefix(schema, `"`) {
+							schema = strings.ReplaceAll(schema[1:len(schema)-1], `""`, `"`)
+						}
+						stmt += " WITH SCHEMA " + pg.QuoteIdent(schema)
+					}
+					if im.autoTx {
+						if err := im.commit(); err != nil {
+							return isCanceled(im.ctx, err)
+						}
+					}
+					if err := im.execRaw(stmt); err != nil {
+						if ferr := im.fail(st, res.Statements, fmt.Errorf("创建扩展 %s 失败：%w", name, err), pgFatal(err)); ferr != nil {
+							return ferr
+						}
+					}
+					continue
+				}
 				if ferr := im.fail(st, res.Statements, fmt.Errorf("需要扩展 %s：Lemi 不执行 CREATE EXTENSION，请由数据库管理员先在目标库创建该扩展", name), false); ferr != nil {
 					return ferr
 				}

@@ -345,8 +345,11 @@ func sqlLiteral(sc driver.SQLConn, v any, kind string) string {
 		return "NULL"
 	case driver.BinValue:
 		b, _ := base64.StdEncoding.DecodeString(x.B64)
-		if sc.Dialect() == "sqlite" {
+		switch sc.Dialect() {
+		case "sqlite":
 			return "X'" + hex.EncodeToString(b) + "'"
+		case "postgres":
+			return `'\x` + hex.EncodeToString(b) + "'"
 		}
 		if len(b) == 0 {
 			return "''"

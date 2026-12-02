@@ -1,6 +1,6 @@
 package postgres
 
-// 服务器监控与账号权限（docs/drivers/postgres.md §11、§12）。
+// 服务器监控与账号权限的查询与语句生成（docs/drivers/postgres.md §11、§12）；对外的通用接口在 generic.go。
 
 import (
 	"context"
@@ -47,8 +47,8 @@ func scanMaps(rows *sql.Rows) ([]map[string]any, error) {
 	return out, rows.Err()
 }
 
-// Processes pg_stat_activity。键与 MySQL 进程列表对齐（id、user、host、db、command、time、state、info），另带 PostgreSQL 字段。
-func (c *Conn) Processes(ctx context.Context) ([]map[string]any, error) {
+// processes pg_stat_activity。键与 MySQL 进程列表对齐（id、user、host、db、command、time、state、info），另带 PostgreSQL 字段。
+func (c *Conn) processes(ctx context.Context) ([]map[string]any, error) {
 	rows, err := c.db.QueryContext(ctx, `SELECT a.pid AS id, a.usename AS "user",
 		CASE WHEN a.client_addr IS NOT NULL THEN host(a.client_addr) || ':' || a.client_port
 		     WHEN a.backend_type = 'client backend' THEN 'local' ELSE '' END AS host,
@@ -68,8 +68,8 @@ func (c *Conn) Processes(ctx context.Context) ([]map[string]any, error) {
 	return scanMaps(rows)
 }
 
-// KillProcess 取消查询（pg_cancel_backend）或结束连接（pg_terminate_backend）。
-func (c *Conn) KillProcess(ctx context.Context, id string, queryOnly bool) error {
+// killProcess 取消查询（pg_cancel_backend）或结束连接（pg_terminate_backend）。
+func (c *Conn) killProcess(ctx context.Context, id string, queryOnly bool) error {
 	pid, err := strconv.ParseInt(id, 10, 32)
 	if err != nil || pid <= 0 {
 		return errors.New("进程 ID 不正确")
@@ -88,8 +88,8 @@ func (c *Conn) KillProcess(ctx context.Context, id string, queryOnly bool) error
 	return nil
 }
 
-// Status 指标（累计值或当前值），界面按相邻两次差值算速率。
-func (c *Conn) Status(ctx context.Context) (map[string]string, error) {
+// status 指标（累计值或当前值），界面按相邻两次差值算速率。
+func (c *Conn) status(ctx context.Context) (map[string]string, error) {
 	out := map[string]string{}
 	var uptime, conns, active, idleTx, waiting, maxConn, commit, rollback, blksRead, blksHit, tupRet, tupFetch, tupIns, tupUpd, tupDel,
 		deadlocks, tempFiles, tempBytes, conflicts, dbSize sql.NullString
@@ -127,8 +127,8 @@ func (c *Conn) Status(ctx context.Context) (map[string]string, error) {
 	return out, nil
 }
 
-// Variables pg_settings：名称 → 值（带单位）。
-func (c *Conn) Variables(ctx context.Context) (map[string]string, error) {
+// variables pg_settings：名称 → 值（带单位）。
+func (c *Conn) variables(ctx context.Context) (map[string]string, error) {
 	rows, err := c.db.QueryContext(ctx, `SELECT name, COALESCE(setting, '') || COALESCE(CASE WHEN unit IS NOT NULL AND unit <> '' THEN ' ' || unit END, '') FROM pg_settings`)
 	if err != nil {
 		return nil, err
@@ -144,8 +144,8 @@ func (c *Conn) Variables(ctx context.Context) (map[string]string, error) {
 	return out, rows.Err()
 }
 
-// TableSizes 当前库按总大小排行。
-func (c *Conn) TableSizes(ctx context.Context, limit int) ([]map[string]any, error) {
+// tableSizes 当前库按总大小排行。
+func (c *Conn) tableSizes(ctx context.Context, limit int) ([]map[string]any, error) {
 	if limit <= 0 || limit > 1000 {
 		limit = 50
 	}
@@ -163,8 +163,8 @@ func (c *Conn) TableSizes(ctx context.Context, limit int) ([]map[string]any, err
 	return scanMaps(rows)
 }
 
-// SlowQueries pg_stat_statements（当前库装了该扩展时）。
-func (c *Conn) SlowQueries(ctx context.Context, limit int) ([]map[string]any, error) {
+// slowQueries pg_stat_statements（当前库装了该扩展时）。
+func (c *Conn) slowQueries(ctx context.Context, limit int) ([]map[string]any, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 50
 	}
@@ -192,45 +192,8 @@ func (c *Conn) SlowQueries(ctx context.Context, limit int) ([]map[string]any, er
 
 // ---------------- 账号与权限 ----------------
 
-// Users 角色列表（不含 pg_ 开头的内置角色）。
-func (c *Conn) Users(ctx context.Context) ([]driver.DBUser, error) {
-	rows, err := c.db.QueryContext(ctx, `SELECT r.rolname, r.rolcanlogin, r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolreplication, r.rolbypassrls,
-		r.rolinherit, r.rolconnlimit, COALESCE(r.rolvaliduntil::text, ''),
-		COALESCE(to_json(ARRAY(SELECT g.rolname FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid WHERE m.member = r.oid ORDER BY g.rolname))::text, '[]')
-		FROM pg_roles r WHERE r.rolname NOT LIKE 'pg\_%' ORDER BY r.rolname`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []driver.DBUser
-	for rows.Next() {
-		var u driver.DBUser
-		var login, super, createdb, createrole, repl, bypass, inherit bool
-		var connLimit int
-		var member string
-		if err := rows.Scan(&u.User, &login, &super, &createdb, &createrole, &repl, &bypass, &inherit, &connLimit, &u.ValidUntil, &member); err != nil {
-			return nil, err
-		}
-		u.Locked = !login
-		for _, a := range []struct {
-			on   bool
-			name string
-		}{{login, "LOGIN"}, {super, "SUPERUSER"}, {createdb, "CREATEDB"}, {createrole, "CREATEROLE"}, {repl, "REPLICATION"}, {bypass, "BYPASSRLS"}, {!inherit, "NOINHERIT"}} {
-			if a.on {
-				u.Attrs = append(u.Attrs, a.name)
-			}
-		}
-		if connLimit >= 0 {
-			u.Attrs = append(u.Attrs, "CONNECTION LIMIT "+strconv.Itoa(connLimit))
-		}
-		u.MemberOf = jsonStrings(member)
-		out = append(out, u)
-	}
-	return out, rows.Err()
-}
-
-// Grants 角色在当前库的权限，拼成可执行的 GRANT 语句。
-func (c *Conn) Grants(ctx context.Context, user, _ string) ([]string, error) {
+// grants 角色在当前库的权限，拼成可执行的 GRANT 语句。
+func (c *Conn) grants(ctx context.Context, user string) ([]string, error) {
 	if user == "" {
 		return nil, errors.New("请指定角色")
 	}
@@ -345,9 +308,9 @@ func passwordClause(pw string, min int) (string, error) {
 	return "PASSWORD " + QuoteString(v), nil
 }
 
-// UserSQL 生成角色操作语句（docs/drivers/postgres.md §12）。
+// userSQL 生成角色操作语句（docs/drivers/postgres.md §12），口令写成 SCRAM-SHA-256 校验值。
 // op：create | drop | password | lock | unlock | attrs | grant | revoke | member | unmember | readonly。
-func (c *Conn) UserSQL(op string, p map[string]any) ([]string, error) {
+func (c *Conn) userSQL(op string, p map[string]any) ([]string, error) {
 	user := pstr(p, "user")
 	if user == "" {
 		return nil, errors.New("请填写角色名")
@@ -545,7 +508,5 @@ func (c *Conn) UserSQL(op string, p map[string]any) ([]string, error) {
 
 var (
 	_ driver.SQLConn       = (*Conn)(nil)
-	_ driver.Monitor       = (*Conn)(nil)
-	_ driver.UserAdmin     = (*Conn)(nil)
 	_ driver.NetworkDriver = (*Driver)(nil)
 )

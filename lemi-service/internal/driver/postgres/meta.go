@@ -57,6 +57,12 @@ func (c *Conn) Catalogs(ctx context.Context) ([]driver.DatabaseInfo, error) {
 
 // Objects 一个模式里的对象。
 func (c *Conn) Objects(ctx context.Context, schema string) (*driver.ObjectList, error) {
+	out, _, err := c.objects(ctx, schema)
+	return out, err
+}
+
+// objects 一个模式里的对象，另外返回函数与过程（对象树要用参数类型区分重载）。
+func (c *Conn) objects(ctx context.Context, schema string) (*driver.ObjectList, []*Routine, error) {
 	out := &driver.ObjectList{Tables: []driver.ObjectInfo{}, Views: []driver.ObjectInfo{}, Procedures: []driver.ObjectInfo{}, Functions: []driver.ObjectInfo{},
 		Triggers: []driver.ObjectInfo{}, Events: []driver.ObjectInfo{}, MatViews: []driver.ObjectInfo{}, Sequences: []driver.ObjectInfo{},
 		Types: []driver.ObjectInfo{}, Extensions: []driver.ObjectInfo{}}
@@ -70,7 +76,7 @@ func (c *Conn) Objects(ctx context.Context, schema string) (*driver.ObjectList, 
 		WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'f', 'v', 'm') AND NOT c.relispartition
 		ORDER BY c.relname`, schema)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for rows.Next() {
 		var o driver.ObjectInfo
@@ -78,7 +84,7 @@ func (c *Conn) Objects(ctx context.Context, schema string) (*driver.ObjectList, 
 		var children int
 		if err := rows.Scan(&o.Name, &kind, &o.Comment, &o.Rows, &o.SizeBytes, &o.Engine, &children); err != nil {
 			rows.Close()
-			return nil, err
+			return nil, nil, err
 		}
 		switch kind {
 		case "v":
@@ -102,7 +108,7 @@ func (c *Conn) Objects(ctx context.Context, schema string) (*driver.ObjectList, 
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if seqs, err := LoadSequences(ctx, c.db, schema, ""); err == nil {
 		for _, s := range seqs {
@@ -118,8 +124,9 @@ func (c *Conn) Objects(ctx context.Context, schema string) (*driver.ObjectList, 
 			out.Sequences = append(out.Sequences, o)
 		}
 	}
-	if list, err := LoadRoutines(ctx, c.db, schema, "", false); err == nil {
-		for _, r := range list {
+	routines, err := LoadRoutines(ctx, c.db, schema, "", false)
+	if err == nil {
+		for _, r := range routines {
 			o := driver.ObjectInfo{Name: r.Name, Comment: r.Comment, Detail: "(" + r.Args + ")"}
 			switch r.Kind {
 			case "p":
@@ -178,11 +185,17 @@ func (c *Conn) Objects(ctx context.Context, schema string) (*driver.ObjectList, 
 			out.Extensions = append(out.Extensions, driver.ObjectInfo{Name: e.Name, Comment: e.Comment, Detail: e.Version})
 		}
 	}
-	return out, nil
+	return out, routines, nil
 }
 
-// Partitions 分区表的直接子分区（名字、分区边界、估计行数）。子分区在别的模式里时名字写成 模式.表。
-func (c *Conn) Partitions(ctx context.Context, schema, table string) ([]driver.ObjectInfo, error) {
+// partition 是一个子分区。
+type partition struct {
+	Schema, Name, Bound, Kind, Comment string
+	Rows                               int64
+}
+
+// partitions 分区表的直接子分区（模式、名字、分区边界、relkind、注释、估计行数）。
+func (c *Conn) partitions(ctx context.Context, schema, table string) ([]partition, error) {
 	rows, err := c.db.QueryContext(ctx, `SELECT cn.nspname, ch.relname, COALESCE(pg_get_expr(ch.relpartbound, ch.oid), ''), GREATEST(ch.reltuples, 0)::bigint,
 		ch.relkind::text, COALESCE(obj_description(ch.oid, 'pg_class'), '')
 		FROM pg_inherits i JOIN pg_class ch ON ch.oid = i.inhrelid JOIN pg_namespace cn ON cn.oid = ch.relnamespace
@@ -192,24 +205,36 @@ func (c *Conn) Partitions(ctx context.Context, schema, table string) ([]driver.O
 		return nil, err
 	}
 	defer rows.Close()
-	out := []driver.ObjectInfo{}
+	var out []partition
 	for rows.Next() {
-		var ns, kind string
-		var o driver.ObjectInfo
-		if err := rows.Scan(&ns, &o.Name, &o.Detail, &o.Rows, &kind, &o.Comment); err != nil {
+		var x partition
+		if err := rows.Scan(&x.Schema, &x.Name, &x.Bound, &x.Rows, &x.Kind, &x.Comment); err != nil {
 			return nil, err
 		}
-		o.Name = qualifyIfOther(schema, QName{ns, o.Name})
-		if kind == "p" {
-			o.Engine = "partitioned"
-		}
-		out = append(out, o)
+		out = append(out, x)
 	}
 	return out, rows.Err()
 }
 
-// Completion 补全用的结构快照：表与视图 → 列。
-func (c *Conn) Completion(ctx context.Context, schema string) (map[string][]string, error) {
+// Partitions 分区表的直接子分区（名字、分区边界、估计行数）。子分区在别的模式里时名字写成 模式.表。
+func (c *Conn) Partitions(ctx context.Context, schema, table string) ([]driver.ObjectInfo, error) {
+	list, err := c.partitions(ctx, schema, table)
+	if err != nil {
+		return nil, err
+	}
+	out := []driver.ObjectInfo{}
+	for _, x := range list {
+		o := driver.ObjectInfo{Name: qualifyIfOther(schema, QName{x.Schema, x.Name}), Detail: x.Bound, Rows: x.Rows, Comment: x.Comment}
+		if x.Kind == "p" {
+			o.Engine = "partitioned"
+		}
+		out = append(out, o)
+	}
+	return out, nil
+}
+
+// Completion 实现 driver.Completer：补全用的结构快照（模式里的表、视图、物化视图 → 列）。catalog 由连接池决定（主干按它打开）。
+func (c *Conn) Completion(ctx context.Context, catalog, schema string) (map[string][]string, error) {
 	rows, err := c.db.QueryContext(ctx, `SELECT c.relname, a.attname FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace
 		WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'f', 'v', 'm') AND NOT c.relispartition AND a.attnum > 0 AND NOT a.attisdropped
 		ORDER BY c.relname, a.attnum`, schema)

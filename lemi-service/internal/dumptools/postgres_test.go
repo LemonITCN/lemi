@@ -21,63 +21,64 @@ import (
 	"time"
 )
 
-const testPGManifest = `{"postgres": {"versions": [
+const testPGManifest = `{"versions": [], "families": {"postgres": {"versions": [
  {"version": "13.22", "tag": "tools-postgres-13", "files": {"linux-amd64": {"name": "postgres-client-13.22-linux-amd64.tar.gz", "sha256": "` + sha64 + `"}}},
  {"version": "16.10", "series": "16", "tag": "tools-postgres-16", "files": {"linux-amd64": {"name": "postgres-client-16.10-linux-amd64.tar.gz", "sha256": "` + sha64 + `"},
    "darwin-arm64": {"name": "postgres-client-16.10-darwin-arm64.tar.gz", "sha256": "` + sha64 + `"}}},
  {"version": "16.9", "tag": "tools-postgres-16", "files": {"linux-amd64": {"name": "postgres-client-16.9-linux-amd64.tar.gz", "sha256": "` + sha64 + `"}}},
  {"version": "18.1", "tag": "tools-postgres-18", "files": {"linux-amd64": {"name": "postgres-client-18.1-linux-amd64.tar.gz", "sha256": "` + sha64 + `"}}}
-]}}`
+]}}}`
 
 const sha64 = "0000000000000000000000000000000000000000000000000000000000000000"
 
 func TestPGManifestAndPick(t *testing.T) {
-	if _, err := ParsePGManifest(pgManifestJSON); err != nil {
-		t.Fatalf("内置清单：%v", err)
+	if f, ok := FamilyByID("postgres"); !ok || f.Verify == nil || strings.Join(f.Programs, ",") != "pg_dump,pg_restore,psql" {
+		t.Fatalf("postgres 工具族：%+v", f)
 	}
-	m, err := ParsePGManifest([]byte(testPGManifest))
+	if b := Builtin(); b.Families == nil {
+		t.Fatal("内置清单应有 families.postgres")
+	}
+	m, err := ParseManifest([]byte(testPGManifest))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.Versions[0].Series != "13" {
-		t.Fatalf("主版本应从版本号推出：%+v", m.Versions[0])
-	}
 	cases := []struct {
-		major    int
+		server   string
 		platform string
 		want     string
 		warn     bool
 		err      bool
 	}{
-		{9, "linux-amd64", "13.22", true, false},
-		{12, "linux-amd64", "13.22", false, false},
-		{13, "linux-amd64", "13.22", false, false},
-		{14, "linux-amd64", "16.10", true, false},  // 没有 14：用不低于它的最老版本
-		{16, "linux-amd64", "16.10", false, false}, // 同主版本取最新
-		{18, "linux-amd64", "18.1", false, false},
-		{19, "linux-amd64", "", false, true}, // 比清单新
-		{13, "darwin-arm64", "16.10", true, false},
-		{17, "darwin-arm64", "", false, true},
-		{16, "windows-amd64", "", false, true},
+		{"9.6.24", "linux-amd64", "13.22", true, false},
+		{"12.20", "linux-amd64", "13.22", false, false},
+		{"13.5", "linux-amd64", "13.22", false, false},
+		{"140005", "linux-amd64", "16.10", true, false}, // 没有 14：用不低于它的最老版本；也接受 server_version_num
+		{"16.4", "linux-amd64", "16.10", false, false},  // 同主版本取最新（16.10 比 16.9 新）
+		{"18.1", "linux-amd64", "18.1", false, false},
+		{"19.0", "linux-amd64", "", false, true}, // 比清单新
+		{"13.1", "darwin-arm64", "16.10", true, false},
+		{"17.2", "darwin-arm64", "", false, true},
+		{"16.4", "windows-amd64", "", false, true},
+		{"x", "linux-amd64", "", false, true},
 	}
 	for _, c := range cases {
-		v, warns, err := m.PickPG(c.major, c.platform)
+		v, warns, err := m.PickFamily("postgres", "PostgreSQL", c.server, c.platform)
 		if (err != nil) != c.err {
-			t.Errorf("%d/%s：错误 %v", c.major, c.platform, err)
+			t.Errorf("%s/%s：错误 %v", c.server, c.platform, err)
 			continue
 		}
 		if err == nil && v.Version != c.want {
-			t.Errorf("%d/%s：选了 %s，应为 %s", c.major, c.platform, v.Version, c.want)
+			t.Errorf("%s/%s：选了 %s，应为 %s", c.server, c.platform, v.Version, c.want)
 		}
 		if (len(warns) > 0) != c.warn {
-			t.Errorf("%d/%s：警告 %v", c.major, c.platform, warns)
+			t.Errorf("%s/%s：警告 %v", c.server, c.platform, warns)
 		}
 	}
 	if PGServerMajor(160004) != 16 || PGServerMajor(90624) != 9 || PGServerMajor(130022) != 13 {
 		t.Fatal("PGServerMajor")
 	}
 	bad := strings.Replace(testPGManifest, `"tag": "tools-postgres-13"`, `"tag": "../x"`, 1)
-	if _, err := ParsePGManifest([]byte(bad)); err == nil {
+	if _, err := ParseManifest([]byte(bad)); err == nil {
 		t.Fatal("标签里有路径分隔符应报错")
 	}
 }
@@ -160,6 +161,17 @@ func TestPreparePG(t *testing.T) {
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatal("临时目录没删掉")
 	}
+	// 经本机转发：hostaddr 是转发地址，host 仍是真实主机名，verify-full 不降级
+	fwd, err := tool.preparePG(context.Background(), PGConn{Host: "db.example", Port: 5432, SSLMode: "verify-full", SSLCA: "CA",
+		Dial: (&net.Dialer{}).DialContext}, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(fwd.conninfo, "host='db.example'") || !strings.Contains(fwd.conninfo, "hostaddr='127.0.0.1'") ||
+		!strings.Contains(fwd.conninfo, "sslmode=verify-full") || len(fwd.warnings) != 0 {
+		t.Fatalf("经转发的连接串：%s %v", fwd.conninfo, fwd.warnings)
+	}
+	fwd.close()
 	// 老客户端 + verify-full 没有 CA：报错
 	if _, err := tool.preparePG(context.Background(), PGConn{Host: "h", SSLMode: "verify-full"}, root); err == nil {
 		t.Fatal("13 的客户端没有 CA 时应报错")
@@ -209,14 +221,18 @@ func TestPGInstallRealPackage(t *testing.T) {
 	series := ver[:strings.Index(ver, ".")]
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(b) }))
 	defer srv.Close()
-	m := NewPGManager(t.TempDir(), srv.URL)
-	m.Manifest = &Manifest{Versions: []Version{{Version: ver, Series: series, Tag: "tools-postgres-" + series,
-		Files: map[string]File{platform: {Name: name, SHA256: hex.EncodeToString(sum[:])}}}}}
-	major, _ := strconv.Atoi(series)
-	tool, warns, err := m.Resolve(context.Background(), major*10000, true, nil)
+	m := NewManager(t.TempDir(), srv.URL)
+	m.Manifest = &Manifest{Families: map[string]FamilyManifest{"postgres": {Versions: []Version{{Version: ver, Series: series, Tag: "tools-postgres-" + series,
+		Files: map[string]File{platform: {Name: name, SHA256: hex.EncodeToString(sum[:])}}}}}}}
+	ft, warns, err := m.ResolveFamily(context.Background(), "postgres", "PostgreSQL", series+".0", true, nil)
 	if err != nil {
 		t.Fatal(err, warns)
 	}
+	tool, err := PGToolFrom(ft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	major, _ := strconv.Atoi(series)
 	if v, mj, err := DetectPGVersion(context.Background(), tool.Psql); err != nil || v != ver || mj != major {
 		t.Fatalf("psql --version：%s %d %v", v, mj, err)
 	}
@@ -297,7 +313,7 @@ INSERT INTO "`+schema+`".t VALUES (1, 'a:b\c''d', '\x00ff'), (2, NULL, NULL);
 	}
 }
 
-// 安装流程：下载、校验、解压后先在本机运行一次 pg_dump --version，跑不起来（glibc 太旧等）不标记为已安装。
+// 安装流程：下载、校验、解压后先在本机运行一次 pg_dump --version（postgres 族的 Verify），跑不起来（glibc 太旧等）不标记为已安装。
 func TestPGInstall(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("用 shell 脚本冒充客户端程序")
@@ -339,29 +355,31 @@ func TestPGInstall(t *testing.T) {
 	defer srv.Close()
 	manifest := func(name string, body []byte) *Manifest {
 		sum := sha256.Sum256(body)
-		return &Manifest{Versions: []Version{{Version: "17.2", Series: "17", Tag: "tools-postgres-17",
-			Files: map[string]File{platform: {Name: name, SHA256: hex.EncodeToString(sum[:])}}}}}
+		return &Manifest{Families: map[string]FamilyManifest{"postgres": {Versions: []Version{{Version: "17.2", Series: "17", Tag: "tools-postgres-17",
+			Files: map[string]File{platform: {Name: name, SHA256: hex.EncodeToString(sum[:])}}}}}}}
 	}
-	m := NewPGManager(t.TempDir(), srv.URL)
+	m := NewManager(t.TempDir(), srv.URL)
 	m.Manifest = manifest("good.tar.gz", good)
-	tool, _, err := m.Resolve(context.Background(), 170004, true, nil)
+	ft, _, err := m.ResolveFamily(context.Background(), "postgres", "PostgreSQL", "17.4", true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tool.Version != "17.2" || tool.Major != 17 || !strings.HasPrefix(tool.PgDump, m.Dir) {
-		t.Fatalf("%+v", tool)
+	tool, err := PGToolFrom(ft)
+	if err != nil || tool.Version != "17.2" || tool.Major != 17 || !strings.HasPrefix(tool.PgDump, m.Dir) {
+		t.Fatalf("%+v %v", tool, err)
 	}
 	for name, body := range map[string][]byte{"broken.tar.gz": broken, "wrong.tar.gz": wrong} {
-		m2 := NewPGManager(t.TempDir(), srv.URL)
+		m2 := NewManager(t.TempDir(), srv.URL)
 		m2.Manifest = manifest(name, body)
-		_, _, err := m2.Resolve(context.Background(), 170004, true, nil)
+		_, _, err := m2.ResolveFamily(context.Background(), "postgres", "PostgreSQL", "17.4", true, nil)
 		if err == nil {
 			t.Fatalf("%s：应报错", name)
 		}
 		if name == "broken.tar.gz" && !strings.Contains(err.Error(), "GLIBC_2.38") {
 			t.Fatalf("错误里应带上程序的输出：%v", err)
 		}
-		if m2.Installed(&m2.Manifest.Versions[0], platform) != nil {
+		v := m2.Manifest.FindIn("postgres", "17.2")
+		if m2.InstalledFamily("postgres", v, platform) != nil {
 			t.Fatalf("%s：自检失败不应标记为已安装", name)
 		}
 	}

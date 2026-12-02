@@ -1,98 +1,56 @@
 package dumptools
 
-// PostgreSQL 工具族（docs/drivers/postgres.md §14）：pg_dump / pg_restore / psql 13–18，按服务器主版本选择，
-// 清单单独放在 manifest_postgres.json（{"postgres": {"versions": […]}}，与主干分节后的 manifest.json 形状一致，合并时挪进去）。
-// 口令经临时 PGPASSFILE（0600，用完删除），连接参数全部在 --dbname 连接串里，子进程环境去掉全部 PG* 变量；
-// 经 SSH 隧道或代理的连接在本机回环地址开临时转发。
+// PostgreSQL 工具族（docs/drivers/postgres.md §14）：pg_dump / pg_restore / psql 13–18，清单在 manifest.json 的
+// families.postgres（下载、校验、安全解压、预装目录用 family.go 的通用实现），这里注册版本选择与安装后的自检，
+// 并负责运行：口令经临时 PGPASSFILE（0600，用完删除），连接参数全部在 --dbname 连接串里，子进程环境去掉全部 PG* 变量；
+// 经 SSH 隧道、代理或网络策略的连接在本机回环地址开临时转发（libpq 的 hostaddr 指向转发端口、host 仍是真实主机名，
+// verify-full 照样校验证书里的主机名）。
 
 import (
 	"context"
-	_ "embed"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
-
-//go:embed manifest_postgres.json
-var pgManifestJSON []byte
 
 // PGMinMajor 是工具族里最老的客户端主版本（更老的服务器用它）。
 const PGMinMajor = 13
 
-// ParsePGManifest 解析 PostgreSQL 工具清单（{"postgres": {"versions": […]}}）。
-func ParsePGManifest(b []byte) (*Manifest, error) {
-	var doc struct {
-		Postgres Manifest `json:"postgres"`
-	}
-	if err := json.Unmarshal(b, &doc); err != nil {
-		return nil, fmt.Errorf("PostgreSQL 工具清单格式不正确：%w", err)
-	}
-	m := &doc.Postgres
-	for i, v := range m.Versions {
-		if !validVersion(v.Version) || v.Tag == "" || strings.ContainsAny(v.Tag, "/\\") {
-			return nil, fmt.Errorf("PostgreSQL 工具清单第 %d 项不正确", i+1)
-		}
-		if v.Series == "" {
-			m.Versions[i].Series = strings.SplitN(v.Version, ".", 2)[0]
-		}
-		if _, err := strconv.Atoi(m.Versions[i].Series); err != nil {
-			return nil, fmt.Errorf("PostgreSQL 工具清单 %s 的主版本不正确", v.Version)
-		}
-		for p, f := range v.Files {
-			if f.Name == "" || strings.ContainsAny(f.Name, "/\\") || len(f.SHA256) != 64 {
-				return nil, fmt.Errorf("PostgreSQL 工具清单 %s/%s 不正确", v.Version, p)
-			}
-		}
-	}
-	return m, nil
-}
-
-// BuiltinPG 返回随程序发布的 PostgreSQL 工具清单。
-func BuiltinPG() *Manifest {
-	m, err := ParsePGManifest(pgManifestJSON)
-	if err != nil {
-		panic(err)
-	}
-	return m
+func init() {
+	RegisterFamily(&Family{ID: "postgres", Name: "pg_dump", Programs: []string{"pg_dump", "pg_restore", "psql"}, Pick: PickPG, Verify: verifyPG})
 }
 
 // PGServerMajor 由 server_version_num（例如 160004）取主版本；9.x 及更早返回 9（按最老的客户端处理）。
 func PGServerMajor(versionNum int) int { return versionNum / 10000 }
 
-// PickPG 为服务器主版本选客户端：pg_dump 不能导出比自己新的服务器，所以用不低于服务器主版本的最老客户端
-// （12 及以下用 13）；服务器比清单里最新的客户端还新时返回错误。
-func (m *Manifest) PickPG(serverMajor int, platform string) (*Version, []string, error) {
+// PickPG 是 postgres 族的版本选择：pg_dump 不能导出比自己新的服务器，所以用「不低于服务器主版本的最老主版本」，
+// 同一主版本里取最新的小版本（12 及以下用 13）；服务器比清单里最新的客户端还新时返回错误。
+// cands 已按版本号升序、都有本平台的包；serverVersion 是服务器版本（例如 16.4，也接受 server_version_num 160004）。
+func PickPG(cands []*Version, product, serverVersion string) (*Version, []string, error) {
+	serverMajor := pgMajorOf(serverVersion)
+	if serverMajor == 0 {
+		return nil, nil, fmt.Errorf("无法识别服务器版本 %q", serverVersion)
+	}
 	var warns []string
 	want := serverMajor
 	if want < PGMinMajor {
-		if serverMajor > 0 && serverMajor < 12 {
+		if serverMajor < 12 {
 			warns = append(warns, fmt.Sprintf("服务器是 PostgreSQL %d，低于 Lemi 支持的 12，改用 %d 的客户端，可能有不兼容", serverMajor, PGMinMajor))
 		}
 		want = PGMinMajor
 	}
-	var cands []*Version
-	for i := range m.Versions {
-		if _, ok := m.Versions[i].Files[platform]; ok {
-			cands = append(cands, &m.Versions[i])
-		}
-	}
 	if len(cands) == 0 {
-		return nil, warns, fmt.Errorf("PostgreSQL 工具清单里没有适用于本平台（%s）的客户端，请改用 Lemi 自研导出器，或由实例管理员指定服务器上已安装的 pg_dump", platform)
+		return nil, warns, errors.New("PostgreSQL 工具清单里没有适用于本平台的客户端，请改用 Lemi 自研导出器")
 	}
-	sort.Slice(cands, func(i, j int) bool { return CompareVersions(cands[i].Version, cands[j].Version) < 0 })
-	major := func(v *Version) int { n, _ := strconv.Atoi(v.Series); return n }
+	major := func(v *Version) int { return pgMajorOf(v.Version) }
 	var best *Version
 	for _, v := range cands {
 		if major(v) == want {
@@ -117,162 +75,29 @@ func (m *Manifest) PickPG(serverMajor int, platform string) (*Version, []string,
 		warns = append(warns, fmt.Sprintf("工具清单里没有 PostgreSQL %d 的客户端，改用 %s", want, best.Version))
 		return best, warns, nil
 	}
-	return nil, warns, fmt.Errorf("服务器 PostgreSQL %d 比工具清单里最新的客户端（%s）还新，pg_dump 不能导出更新的服务器，请改用 Lemi 自研导出器", serverMajor, cands[len(cands)-1].Version)
+	return nil, warns, fmt.Errorf("服务器 PostgreSQL %d 比工具清单里最新的客户端（%s）还新，pg_dump 不能导出更新的服务器，请改用 Lemi 自研导出器",
+		serverMajor, cands[len(cands)-1].Version)
 }
 
-// PGTool 是一套可用的 PostgreSQL 客户端。
-type PGTool struct {
-	Version   string `json:"version"`
-	Major     int    `json:"major"`
-	PgDump    string `json:"pg_dump"`
-	PgRestore string `json:"pg_restore"`
-	Psql      string `json:"psql"`
-	Source    string `json:"source"` // bundled | preinstalled | custom
+// pgMajorOf 主版本：16.4 → 16，160004 → 16，9.6.24 → 9。
+func pgMajorOf(v string) int {
+	v = strings.TrimSpace(v)
+	head, _, _ := strings.Cut(v, ".")
+	n, err := strconv.Atoi(head)
+	if err != nil || n <= 0 {
+		return 0
+	}
+	if n >= 10000 {
+		return n / 10000
+	}
+	return n
 }
 
-// PGCustom 是管理员指定的服务器上已安装的客户端。
-type PGCustom struct {
-	PgDump    string `json:"pg_dump_path"`
-	PgRestore string `json:"pg_restore_path"`
-	Psql      string `json:"psql_path"`
-}
-
-// PGManager 管理 PostgreSQL 客户端的下载与查找（布局同 mysql：<Dir>/postgres-<版本>/<平台>/bin/…）。
-type PGManager struct {
-	Dir          string
-	BaseURL      string
-	Client       *http.Client
-	Manifest     *Manifest
-	Preinstalled string
-	Custom       func() PGCustom
-	mu           sync.Mutex
-	locks        map[string]*sync.Mutex
-}
-
-// NewPGManager 创建管理器。
-func NewPGManager(dir, baseURL string) *PGManager {
-	return &PGManager{Dir: dir, BaseURL: strings.TrimRight(baseURL, "/"), Manifest: BuiltinPG(), Client: &http.Client{Timeout: downloadTimout}}
-}
-
-func (m *PGManager) lock(key string) *sync.Mutex {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.locks == nil {
-		m.locks = map[string]*sync.Mutex{}
-	}
-	l := m.locks[key]
-	if l == nil {
-		l = &sync.Mutex{}
-		m.locks[key] = l
-	}
-	return l
-}
-
-// InstallDir 某版本某平台的解压目录。
-func (m *PGManager) InstallDir(version, platform string) string {
-	return filepath.Join(m.Dir, "postgres-"+version, platform)
-}
-
-func pgToolAt(dir string, v *Version, platform string, needMarker bool) *PGTool {
-	major, _ := strconv.Atoi(v.Series)
-	t := &PGTool{Version: v.Version, Major: major, Source: "bundled",
-		PgDump: filepath.Join(dir, "bin", exeName("pg_dump", platform)), PgRestore: filepath.Join(dir, "bin", exeName("pg_restore", platform)),
-		Psql: filepath.Join(dir, "bin", exeName("psql", platform))}
-	for _, p := range []string{t.PgDump, t.PgRestore, t.Psql} {
-		if fi, err := os.Stat(p); err != nil || !fi.Mode().IsRegular() {
-			return nil
-		}
-	}
-	if needMarker {
-		if _, err := os.Stat(filepath.Join(dir, ".lemi-ok")); err != nil {
-			return nil
-		}
-	}
-	return t
-}
-
-// Installed 已安装的工具：先看数据目录里下载的（带完成标记），再看只读的预装目录。
-func (m *PGManager) Installed(v *Version, platform string) *PGTool {
-	if t := pgToolAt(m.InstallDir(v.Version, platform), v, platform, true); t != nil {
-		return t
-	}
-	if m.Preinstalled != "" {
-		if t := pgToolAt(filepath.Join(m.Preinstalled, "postgres-"+v.Version, platform), v, platform, false); t != nil {
-			t.Source = "preinstalled"
-			return t
-		}
-	}
-	return nil
-}
-
-// Install 下载、校验 SHA-256 并安全解压一个版本（已安装则直接返回）。
-func (m *PGManager) Install(ctx context.Context, v *Version, platform string, progress func(done, total int64)) (*PGTool, error) {
-	f, ok := v.Files[platform]
-	if !ok {
-		return nil, fmt.Errorf("PostgreSQL 客户端 %s 没有本平台（%s）的工具包", v.Version, platform)
-	}
-	l := m.lock(v.Version + "/" + platform)
-	l.Lock()
-	defer l.Unlock()
-	if t := m.Installed(v, platform); t != nil {
-		return t, nil
-	}
-	if err := os.MkdirAll(m.Dir, 0o700); err != nil {
-		return nil, err
-	}
-	tmpDir, err := os.MkdirTemp(m.Dir, ".download-")
-	if err != nil {
-		return nil, err
-	}
-	defer os.RemoveAll(tmpDir)
-	archive := filepath.Join(tmpDir, "pkg")
-	dl := &Manager{BaseURL: m.BaseURL, Client: m.Client}
-	if err := dl.download(ctx, v.Tag, f, archive, progress); err != nil {
-		return nil, err
-	}
-	stage := filepath.Join(tmpDir, "stage")
-	if err := os.MkdirAll(stage, 0o700); err != nil {
-		return nil, err
-	}
-	if strings.HasSuffix(f.Name, ".zip") {
-		err = extractZip(archive, stage)
-	} else {
-		err = extractTarGz(archive, stage)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("解压 PostgreSQL 客户端工具包失败：%w", err)
-	}
-	for _, name := range []string{"pg_dump", "pg_restore", "psql"} {
-		p := filepath.Join(stage, "bin", exeName(name, platform))
-		if fi, err := os.Stat(p); err != nil || !fi.Mode().IsRegular() {
-			return nil, fmt.Errorf("PostgreSQL 客户端工具包里缺少 bin/%s", exeName(name, platform))
-		}
-		_ = os.Chmod(p, 0o755)
-	}
-	if err := pgSelfTest(ctx, filepath.Join(stage, "bin", exeName("pg_dump", platform)), v.Version); err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(filepath.Join(stage, ".lemi-ok"), []byte(f.SHA256+"\n"), 0o600); err != nil {
-		return nil, err
-	}
-	final := m.InstallDir(v.Version, platform)
-	_ = os.RemoveAll(final)
-	if err := os.MkdirAll(filepath.Dir(final), 0o700); err != nil {
-		return nil, err
-	}
-	if err := os.Rename(stage, final); err != nil {
-		return nil, err
-	}
-	t := m.Installed(v, platform)
-	if t == nil {
-		return nil, errors.New("安装 PostgreSQL 客户端后找不到程序")
-	}
-	return t, nil
-}
-
-// pgSelfTest 在本机运行一次解压出来的 pg_dump --version 再标记安装完成：Linux 包要求 glibc 不低于提取时的发行版
-// （docs/drivers/postgres.md §14），系统太旧、数据目录挂载为 noexec 等情况在这里就报出来，而不是等到备份时。
-func pgSelfTest(ctx context.Context, exe, version string) error {
+// verifyPG 是 postgres 族安装后的自检：在本机运行一次解压出来的 pg_dump --version，版本与清单一致才算装好。
+// Linux 包要求 glibc 不低于提取时的发行版（docs/drivers/postgres.md §14），系统太旧、数据目录挂载为 noexec
+// 等情况在安装时就给出带程序原始输出的错误，而不是等到备份时。
+func verifyPG(ctx context.Context, dir string, v *Version, platform string) error {
+	exe := filepath.Join(dir, "bin", exeName("pg_dump", platform))
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "--version")
@@ -289,21 +114,39 @@ func pgSelfTest(ctx context.Context, exe, version string) error {
 			msg = err.Error()
 		}
 		return fmt.Errorf("下载的 PostgreSQL 客户端 %s 在本机无法运行：%s（Linux 版对 glibc 版本有最低要求，见工具包里的 README-lemi.txt；"+
-			"可改用 Lemi 自研导出器，或由实例管理员指定服务器上已安装的 pg_dump）", version, msg)
+			"可改用 Lemi 自研导出器）", v.Version, msg)
 	}
 	got, _, perr := parsePGVersion(msg)
-	if perr != nil || got != version {
-		return fmt.Errorf("PostgreSQL 客户端工具包里的 pg_dump 自报版本与清单（%s）不符：%s", version, msg)
+	if perr != nil || got != v.Version {
+		return fmt.Errorf("PostgreSQL 客户端工具包里的 pg_dump 自报版本与清单（%s）不符：%s", v.Version, msg)
 	}
 	return nil
 }
 
-// Remove 删除已安装的版本（所有平台）。
-func (m *PGManager) Remove(version string) error {
-	if !validVersion(version) {
-		return errors.New("版本号不正确")
+// PGTool 是一套可用的 PostgreSQL 客户端。
+type PGTool struct {
+	Version   string `json:"version"`
+	Major     int    `json:"major"`
+	PgDump    string `json:"pg_dump"`
+	PgRestore string `json:"pg_restore"`
+	Psql      string `json:"psql"`
+	Source    string `json:"source"` // bundled | preinstalled
+}
+
+// PGToolFrom 由工具族里的一套客户端得到 PGTool。
+func PGToolFrom(t *FamilyTool) (*PGTool, error) {
+	if t == nil || t.Family != "postgres" {
+		return nil, errors.New("不是 PostgreSQL 客户端")
 	}
-	return os.RemoveAll(filepath.Join(m.Dir, "postgres-"+version))
+	major := pgMajorOf(t.Version)
+	if major == 0 {
+		return nil, fmt.Errorf("PostgreSQL 客户端版本 %q 不正确", t.Version)
+	}
+	pt := &PGTool{Version: t.Version, Major: major, PgDump: t.Program("pg_dump"), PgRestore: t.Program("pg_restore"), Psql: t.Program("psql"), Source: t.Source}
+	if pt.PgDump == "" || pt.PgRestore == "" || pt.Psql == "" {
+		return nil, errors.New("PostgreSQL 客户端工具包不完整")
+	}
+	return pt, nil
 }
 
 var rePGVer = regexp.MustCompile(`\(PostgreSQL\)\s+(\d+)(?:\.(\d+))?`)
@@ -344,78 +187,6 @@ func parsePGVersion(s string) (string, int, error) {
 	return v, major, nil
 }
 
-// CustomPGTool 校验并返回管理员指定的客户端（都没填返回 nil）。
-func CustomPGTool(ctx context.Context, c PGCustom) (*PGTool, error) {
-	if c.PgDump == "" && c.PgRestore == "" && c.Psql == "" {
-		return nil, nil
-	}
-	if c.PgDump == "" || c.PgRestore == "" || c.Psql == "" {
-		return nil, errors.New("请同时指定 pg_dump、pg_restore 与 psql 的路径")
-	}
-	v, major, err := DetectPGVersion(ctx, c.PgDump)
-	if err != nil {
-		return nil, fmt.Errorf("pg_dump：%w", err)
-	}
-	for _, p := range []string{c.PgRestore, c.Psql} {
-		if _, _, err := DetectPGVersion(ctx, p); err != nil {
-			return nil, fmt.Errorf("%s：%w", filepath.Base(p), err)
-		}
-	}
-	return &PGTool{Version: v, Major: major, PgDump: c.PgDump, PgRestore: c.PgRestore, Psql: c.Psql, Source: "custom"}, nil
-}
-
-// Resolve 为服务器选一套客户端：管理员指定了路径就用它（主版本低于服务器时报错）；否则按清单选，没装且 autoInstall 时下载安装。
-func (m *PGManager) Resolve(ctx context.Context, serverVersionNum int, autoInstall bool, progress func(done, total int64)) (*PGTool, []string, error) {
-	major := PGServerMajor(serverVersionNum)
-	if m.Custom != nil {
-		if c := m.Custom(); c.PgDump != "" || c.PgRestore != "" || c.Psql != "" {
-			t, err := CustomPGTool(ctx, c)
-			if err != nil {
-				return nil, nil, fmt.Errorf("系统设置里指定的 PostgreSQL 客户端不可用：%w", err)
-			}
-			if t.Major < major {
-				return nil, nil, fmt.Errorf("系统设置里指定的 pg_dump 是 %d，低于服务器的 %d，pg_dump 不能导出更新的服务器", t.Major, major)
-			}
-			return t, nil, nil
-		}
-	}
-	platform, err := Platform()
-	if err != nil {
-		return nil, nil, err
-	}
-	v, warns, err := m.Manifest.PickPG(major, platform)
-	if err != nil {
-		return nil, warns, err
-	}
-	if t := m.Installed(v, platform); t != nil {
-		return t, warns, nil
-	}
-	if !autoInstall {
-		return nil, warns, fmt.Errorf("PostgreSQL 客户端 %s 尚未下载", v.Version)
-	}
-	t, err := m.Install(ctx, v, platform, progress)
-	return t, warns, err
-}
-
-// Available 当前平台是否可能用 pg_dump。
-func (m *PGManager) Available() (bool, string) {
-	if m.Custom != nil {
-		if c := m.Custom(); c.PgDump != "" {
-			return true, ""
-		}
-	}
-	platform, err := Platform()
-	if err != nil {
-		return false, err.Error()
-	}
-	for _, v := range m.Manifest.Versions {
-		if _, ok := v.Files[platform]; ok {
-			return true, ""
-		}
-	}
-	return false, fmt.Sprintf("PostgreSQL 工具清单里还没有本平台（%s）的 pg_dump，请改用 Lemi 自研导出器，或由实例管理员指定服务器上已安装的 pg_dump", platform)
-}
-
 // ---------------- 运行 ----------------
 
 // PGConn 是 PostgreSQL 客户端的连接参数（密钥已解密）。
@@ -432,7 +203,10 @@ type PGConn struct {
 	SSLKey  string // PEM
 	AppName string
 	// Dial 非空时客户端连本机回环地址上的临时转发，转发经 Dial 拨真实目标（SSH 隧道、代理、网络策略都在 Dial 里）。
+	// 这时连接串里 hostaddr 是转发地址、host 仍是真实主机名，verify-full 照样按 host 校验证书。
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
+	// Forwarded 调用方已经开好的本机转发地址（127.0.0.1:端口，例如备份引擎的 Env.Forward），用法同 Dial；两个都给时用它。
+	Forwarded string
 }
 
 type pgSession struct {
@@ -494,21 +268,32 @@ func (t *PGTool) preparePG(ctx context.Context, c PGConn, tmpRoot string) (*pgSe
 			s.close()
 		}
 	}()
-	host, port := c.Host, c.Port
+	host, port := strings.TrimSpace(c.Host), c.Port
 	if port == 0 {
 		port = 5432
+	}
+	if host == "" {
+		return nil, errors.New("没有填写主机")
 	}
 	if c.Database == "" {
 		c.Database = "postgres"
 	}
-	if c.Dial != nil {
+	hostaddr := ""
+	if c.Forwarded != "" {
+		h, p, err := net.SplitHostPort(c.Forwarded)
+		if err != nil || net.ParseIP(h) == nil {
+			return nil, fmt.Errorf("本机转发地址 %q 不正确", c.Forwarded)
+		}
+		hostaddr = h
+		port, _ = strconv.Atoi(p)
+	} else if c.Dial != nil {
 		fwd, err := Forward(c.Dial, net.JoinHostPort(host, strconv.Itoa(port)))
 		if err != nil {
 			return nil, err
 		}
 		s.fwd = fwd
 		h, p, _ := net.SplitHostPort(fwd.Addr())
-		host = h
+		hostaddr = h
 		port, _ = strconv.Atoi(p)
 	}
 	mode := c.SSLMode
@@ -520,18 +305,15 @@ func (t *PGTool) preparePG(ctx context.Context, c PGConn, tmpRoot string) (*pgSe
 	default:
 		return nil, fmt.Errorf("未知的加密方式 %q", c.SSLMode)
 	}
-	if mode == "verify-full" && c.Dial != nil {
-		mode = "verify-ca"
-		s.warnings = append(s.warnings, "经 SSH 隧道或代理时 PostgreSQL 客户端无法校验证书主机名，本次只校验 CA")
-	}
 	writePEM := func(name, pem string) (string, error) {
 		p := filepath.Join(dir, name)
 		return p, os.WriteFile(p, []byte(pem), 0o600)
 	}
-	parts := []string{
-		"host=" + connValue(host), "port=" + strconv.Itoa(port), "dbname=" + connValue(c.Database), "user=" + connValue(c.User),
-		"sslmode=" + mode, "connect_timeout=30",
+	parts := []string{"host=" + connValue(host)}
+	if hostaddr != "" {
+		parts = append(parts, "hostaddr="+connValue(hostaddr))
 	}
+	parts = append(parts, "port="+strconv.Itoa(port), "dbname="+connValue(c.Database), "user="+connValue(c.User), "sslmode="+mode, "connect_timeout=30")
 	app := c.AppName
 	if app == "" {
 		app = "Lemi"
@@ -581,11 +363,19 @@ func (t *PGTool) preparePG(ctx context.Context, c PGConn, tmpRoot string) (*pgSe
 type PGDumpOptions struct {
 	Format  string   // plain（默认）| custom
 	Schemas []string // 空 = 整个数据库
+	// Clean 先删除再创建（--clean --if-exists）：还原到已有这些对象的库时覆盖它们（与 mysqldump 的 DROP TABLE IF EXISTS 相当）。
+	Clean bool
+	// FixedSession 用固定的会话设置导出（PGTZ=UTC、bytea_output=hex），COPY 数据的文本与 Lemi 自研导出器、TableChecksum 一致，
+	// 备份清单里才能记下与还原后比对得上的内容哈希。
+	FixedSession bool
 }
 
 // PGDumpArgs 返回 pg_dump 参数。
 func PGDumpArgs(conninfo string, o PGDumpOptions) ([]string, error) {
 	args := []string{"--dbname=" + conninfo, "--no-password", "--no-owner", "--no-privileges", "--encoding=UTF8"}
+	if o.Clean {
+		args = append(args, "--clean", "--if-exists")
+	}
 	switch o.Format {
 	case "", "plain":
 		args = append(args, "--format=plain")
@@ -617,6 +407,9 @@ func (t *PGTool) Dump(ctx context.Context, c PGConn, o PGDumpOptions, tmpRoot st
 	}
 	cmd := exec.CommandContext(ctx, t.PgDump, args...)
 	cmd.Env = s.env
+	if o.FixedSession {
+		cmd.Env = append(append([]string{}, s.env...), "PGTZ=UTC", "PGOPTIONS=-c bytea_output=hex")
+	}
 	cmd.Dir = s.dir
 	cmd.Stdout = out
 	stderr := &limitedBuffer{max: 64 << 10}

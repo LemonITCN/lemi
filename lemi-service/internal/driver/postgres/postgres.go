@@ -43,9 +43,17 @@ var tlsModes = []driver.Option{
 func (d *Driver) Info() driver.Info {
 	tlsShow := map[string][]string{"tls_mode": {"require", "verify-ca", "verify-full", "prefer", "allow"}}
 	return driver.Info{
-		ID: "postgres", Name: "PostgreSQL", Category: "relational", QueryLanguage: "sql:postgres", DefaultPort: 5432,
+		ID: "postgres", Name: "PostgreSQL", Category: driver.ModelRelational, QueryLanguage: "sql:postgres", DefaultPort: 5432,
+		Model:    driver.ModelRelational,
+		Levels:   driver.Levels{Catalog: "数据库", DB: "模式", Table: "表"},
+		LevelsEN: driver.Levels{Catalog: "Database", DB: "Schema", Table: "Table"},
+		Console: driver.ConsoleInfo{Language: "sql:postgres", Split: true, Explain: true, Transactions: true,
+			Example: "SELECT * FROM users LIMIT 100;"},
+		EditKeyHint: "主键或非空唯一键",
+		// 备份方式在 internal/driver/postgres/pgbackup 注册（避免 driver → backup → sqldump → driver 的循环引用）
+		Methods: []string{"pg_dump", "lemi"},
 		Capabilities: []string{driver.CapNavigate, driver.CapIntrospect, driver.CapQuery, driver.CapEdit, driver.CapDDL,
-			driver.CapDump, driver.CapMonitor, driver.CapUsers, driver.CapReadOnly},
+			driver.CapDump, driver.CapBackup, driver.CapMonitor, driver.CapUsers, driver.CapReadOnly},
 		Form: []driver.FormField{
 			{Key: "host", Label: "主机", LabelEN: "Host", Type: "text", Group: "basic", Required: true, Placeholder: "127.0.0.1"},
 			{Key: "port", Label: "端口", LabelEN: "Port", Type: "number", Group: "basic", Required: true, Default: 5432},
@@ -65,6 +73,15 @@ func (d *Driver) Info() driver.Info {
 			{Key: "connect_timeout", Label: "连接超时（秒）", LabelEN: "Connect timeout (s)", Type: "number", Group: "advanced", Default: 15},
 		},
 	}
+}
+
+// DefaultCatalog 实现 driver.CatalogDriver：连接设置里的默认数据库（没填为 postgres）。
+func (d *Driver) DefaultCatalog(p map[string]any) string {
+	cfg := &driver.ConnConfig{Params: p}
+	if s := strings.TrimSpace(cfg.Str("database")); s != "" {
+		return s
+	}
+	return "postgres"
 }
 
 // HostPort 实现 driver.NetworkDriver。
@@ -321,10 +338,7 @@ func buildConfig(cfg *driver.ConnConfig, catalog string) (*pgx.ConnConfig, error
 func (d *Driver) Open(ctx context.Context, cfg *driver.ConnConfig) (driver.Conn, error) {
 	catalog := strings.TrimSpace(cfg.Catalog)
 	if catalog == "" {
-		catalog = strings.TrimSpace(cfg.Str("database"))
-	}
-	if catalog == "" {
-		catalog = "postgres"
+		catalog = d.DefaultCatalog(cfg.Params)
 	}
 	pcfg, err := buildConfig(cfg, catalog)
 	if err != nil {
