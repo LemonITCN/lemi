@@ -173,9 +173,8 @@ func ParseError(status int, body []byte) *Error {
 	}
 	e.Raw = raw
 	var v struct {
-		Error  json.RawMessage `json:"error"`
-		Status int             `json:"status"`
-		// OpenSearch 安全插件、部分接口：{"status": "FORBIDDEN", "message": "..."}
+		Error json.RawMessage `json:"error"`
+		// OpenSearch 安全插件、部分接口：{"status": "FORBIDDEN", "message": "..."}（status 可能是字符串）
 		Message string `json:"message"`
 		Reason  string `json:"reason"`
 	}

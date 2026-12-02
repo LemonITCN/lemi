@@ -96,7 +96,22 @@ func (c *Conn) MonitorAction(ctx context.Context, section, action, id string) er
 	if strings.TrimSpace(id) == "" || strings.ContainsAny(id, "/?#") {
 		return errors.New("任务 ID 不正确")
 	}
-	return c.callPath(ctx, http.MethodPost, []string{"_tasks", id, "_cancel"}, nil, nil, nil)
+	var out struct {
+		NodeFailures []struct {
+			Reason string          `json:"reason"`
+			Caused json.RawMessage `json:"caused_by"`
+		} `json:"node_failures"`
+		TaskFailures []struct {
+			Reason json.RawMessage `json:"reason"`
+		} `json:"task_failures"`
+	}
+	if err := c.callPath(ctx, http.MethodPost, []string{"_tasks", id, "_cancel"}, nil, nil, &out); err != nil {
+		return err
+	}
+	if len(out.NodeFailures) > 0 || len(out.TaskFailures) > 0 {
+		return errors.New("取消失败：任务不存在、已经结束或不能取消")
+	}
+	return nil
 }
 
 func (c *Conn) monitorStatus(ctx context.Context) (*driver.MonitorData, error) {

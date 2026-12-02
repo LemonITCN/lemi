@@ -42,7 +42,8 @@ func (c *Conn) security(ctx context.Context) (*securityInfo, error) {
 		si.enabled = true
 	case errors.As(err, &ee):
 		msg := strings.ToLower(ee.Error())
-		if ee.Status == http.StatusNotFound || strings.Contains(msg, "no handler found") || strings.Contains(msg, "security must be explicitly enabled") ||
+		// 没有开启安全功能时：ES 8 对这个接口回 405，ES 7 / 基础许可回 security must be explicitly enabled，没有插件时回 404 / no handler
+		if ee.Status == http.StatusNotFound || ee.Status == http.StatusMethodNotAllowed || strings.Contains(msg, "no handler found") || strings.Contains(msg, "security must be explicitly enabled") ||
 			strings.Contains(msg, "security is not enabled") || strings.Contains(msg, "security is disabled") {
 			si.reason = "这个集群没有开启安全功能，没有用户、角色与 API Key"
 			if si.os {

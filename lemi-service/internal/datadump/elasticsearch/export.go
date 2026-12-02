@@ -25,7 +25,11 @@ type ExportOptions struct {
 	ChunkBytes int
 	// Progress 每读完一批调用：当前对象、已完成对象数、对象总数、这一批的篇数。
 	Progress func(name string, done, total int, docs int)
+	// Include 只导出名称满足条件的索引、数据流与模板（nil = 全部）。
+	Include func(name string) bool
 }
+
+func (o ExportOptions) includes(name string) bool { return o.Include == nil || o.Include(name) }
 
 // ExportResult 是导出的结果：每个对象的文档数与哈希、警告。
 type ExportResult struct {
@@ -139,7 +143,7 @@ func Export(ctx context.Context, r esapi.Requester, w io.Writer, o ExportOptions
 	}
 	closed := map[string]bool{}
 	for _, x := range res.Indices {
-		if x.DataStream != "" || isSystemName(x.Name) || hasAttr(x.Attributes, "system") {
+		if x.DataStream != "" || isSystemName(x.Name) || hasAttr(x.Attributes, "system") || !o.includes(x.Name) {
 			continue
 		}
 		h.Indices = append(h.Indices, x.Name)
@@ -149,12 +153,23 @@ func Export(ctx context.Context, r esapi.Requester, w io.Writer, o ExportOptions
 	if err != nil {
 		return nil, err
 	}
+	kept := streams[:0]
 	for _, d := range streams {
-		h.DataStreams = append(h.DataStreams, d.Name)
+		if o.includes(d.Name) {
+			kept = append(kept, d)
+			h.DataStreams = append(h.DataStreams, d.Name)
+		}
 	}
-	tpls, err := listTemplates(ctx, r)
+	streams = kept
+	all, err := listTemplates(ctx, r)
 	if err != nil {
 		return nil, err
+	}
+	var tpls []tplItem
+	for _, t := range all {
+		if o.includes(t.name) {
+			tpls = append(tpls, t)
+		}
 	}
 	for _, t := range tpls {
 		switch t.kind {
@@ -179,12 +194,22 @@ func Export(ctx context.Context, r esapi.Requester, w io.Writer, o ExportOptions
 	}
 	for _, name := range h.Indices {
 		if err := e.index(name, closed[name]); err != nil {
+			if gone(err) {
+				e.warn(fmt.Sprintf("索引 %s 在备份过程中被删除，已跳过", name))
+				e.done++
+				continue
+			}
 			return nil, fmt.Errorf("导出索引 %s 失败：%w", name, err)
 		}
 		e.done++
 	}
 	for _, d := range streams {
 		if err := e.stream(d); err != nil {
+			if gone(err) {
+				e.warn(fmt.Sprintf("数据流 %s 在备份过程中被删除，已跳过", d.Name))
+				e.done++
+				continue
+			}
 			return nil, fmt.Errorf("导出数据流 %s 失败：%w", d.Name, err)
 		}
 		e.done++
@@ -196,6 +221,12 @@ func Export(ctx context.Context, r esapi.Requester, w io.Writer, o ExportOptions
 		return nil, err
 	}
 	return e.res, nil
+}
+
+// gone 对象在列出之后、读取之前被删掉了（ILM 滚动删除、别人删除）：跳过而不是让整个备份失败。
+// 已经写进包里的部分（定义、前几段文档）没有对应的 summary 项，导入时照常建出来。
+func gone(err error) bool {
+	return esapi.IsType(err, "index_not_found_exception")
 }
 
 func hasAttr(list []string, a string) bool {
