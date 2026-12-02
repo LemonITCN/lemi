@@ -609,7 +609,8 @@ final class ServicePrefsPage: PrefsPage {
         var listen = s["listen"].string ?? "0.0.0.0:7700"
         var publicURL = s["public_url"].str
         var tlsMode = s["tls_mode"].string ?? "off"
-        var cert = "", key = "", domains = s["acme_domains"].str, email = s["acme_email"].str
+        var cert = s["tls_cert"].str, key = s["tls_key"].str, email = s["acme_email"].str
+        var domains = s["acme_domains"].stringArray.joined(separator: ", ")
         let msg = MessageBar()
         section(tr("service.title"))
         add(NSTextField.wrapping(tr("service.desc"), font: Theme.font, color: .secondaryLabelColor, width: 640))
@@ -637,8 +638,8 @@ final class ServicePrefsPage: PrefsPage {
             (tr("settings.listen"), field(listen, width: 200) { listen = $0 }),
             (tr("service.public_url"), field(publicURL, width: 320, placeholder: "https://lemi.example.com") { publicURL = $0 }),
             (tr("service.tls_mode"), tls),
-            (tr("service.tls_cert"), field("", width: 320, placeholder: "/path/to/cert.pem") { cert = $0 }),
-            (tr("service.tls_key"), field("", width: 320, placeholder: "/path/to/key.pem") { key = $0 }),
+            (tr("service.tls_cert"), field(cert, width: 320, placeholder: "/path/to/cert.pem") { cert = $0 }),
+            (tr("service.tls_key"), field(key, width: 320, placeholder: "/path/to/key.pem") { key = $0 }),
             (tr("service.acme_domains"), field(domains, width: 320, placeholder: "lemi.example.com") { domains = $0 }),
             (tr("service.acme_email"), field(email, width: 320) { email = $0 }),
         ]))
@@ -649,7 +650,12 @@ final class ServicePrefsPage: PrefsPage {
         add(hstack([Button(title: tr("common.apply")) {
             var p: JSON = ["enabled": JSON(enabled), "listen": JSON(listen), "public_url": JSON(publicURL), "tls_mode": JSON(tlsMode)]
             if tlsMode == "manual" { p["tls_cert"] = JSON(cert); p["tls_key"] = JSON(key) }
-            if tlsMode == "acme" { p["acme_domains"] = JSON(domains); p["acme_email"] = JSON(email) }
+            if tlsMode == "acme" {
+                // 核心要的是数组：逗号、空格、换行分隔都认
+                let list = domains.components(separatedBy: CharacterSet(charactersIn: ", \n")).filter { !$0.isEmpty }
+                p["acme_domains"] = JSON(list)
+                p["acme_email"] = JSON(email)
+            }
             Task {
                 do {
                     _ = try await Core.shared.call("service.set", p)
