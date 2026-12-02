@@ -26,9 +26,20 @@ type Console struct {
 	WorkspaceID string
 	Source      string
 	ReadOnly    bool
-	Dialect     string
-	S           *driver.Session
-	Created     time.Time
+	// Dialect SQL 方言（mysql | sqlite | postgres）；非关系库为空。
+	Dialect string
+	// Language 查询语言（驱动的 query_language）：语句按它切分、分类。
+	Language string
+	// Model 驱动的数据模型。
+	Model string
+	// Catalog 会话所在的 catalog（归一后的，默认 catalog 为空）。
+	Catalog string
+	// Q 查询会话（所有驱动）。
+	Q driver.QuerySession
+	// S 关系库的 SQL 会话（与 Q 是同一个对象；非关系库为 nil）。需要底层连接的地方（导入、备份、测试）用它。
+	S       *driver.Session
+	Created time.Time
+	pool    PoolKey
 }
 
 type registry struct {
@@ -58,11 +69,11 @@ func (r *registry) remove(id string) *Console {
 	return c
 }
 
-func (r *registry) usesConn(connID string) bool {
+func (r *registry) usesPool(k PoolKey) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, c := range r.m {
-		if c.ConnID == connID {
+		if c.pool == k {
 			return true
 		}
 	}
@@ -80,7 +91,7 @@ func (r *registry) closeConn(connID string) {
 	}
 	r.mu.Unlock()
 	for _, c := range list {
-		c.S.Close()
+		c.Q.Close()
 	}
 }
 
@@ -93,7 +104,7 @@ func (r *registry) closeAll() {
 	r.m = map[string]*Console{}
 	r.mu.Unlock()
 	for _, c := range list {
-		c.S.Close()
+		c.Q.Close()
 	}
 }
 
@@ -102,37 +113,66 @@ func (r *registry) reap(idle time.Duration, au *audit.Log) {
 	r.mu.Lock()
 	var list []*Console
 	for id, c := range r.m {
-		if !c.S.Running() && time.Since(c.S.LastUsed) > idle {
+		if !c.Q.Running() && time.Since(c.Q.LastActivity()) > idle {
 			list = append(list, c)
 			delete(r.m, id)
 		}
 	}
 	r.mu.Unlock()
 	for _, c := range list {
-		if c.S.InTx() && au != nil {
+		if c.Q.InTx() && au != nil {
 			au.Record(audit.Entry{UserID: c.UserID, Username: c.Username, WorkspaceID: c.WorkspaceID, ConnectionID: c.ConnID, Source: audit.SrcSystem,
 				Action: "sql.tx_rolled_back_idle"}, map[string]any{"session": c.ID})
 		}
-		c.S.Close()
+		c.Q.Close()
 	}
 }
 
-// OpenConsole 为用户在连接上开一个会话。用户对连接只有读权限、或连接设为只读时，会话在数据库层强制只读。
+// Target 是会话、表格、结构接口定位到的 catalog 与库。
+type Target struct {
+	Catalog  string
+	Database string
+}
+
+// OpenConsole 为用户在连接上开一个会话（默认 catalog）。用户对连接只有读权限、或连接设为只读时，会话在数据库层强制只读。
 func (s *Service) OpenConsole(ctx context.Context, u *accounts.User, c *Connection, level, database, source string, forceReadOnly bool, timeoutSec int) (*Console, error) {
-	sc, err := s.SQL(ctx, c)
+	return s.OpenConsoleAt(ctx, u, c, level, Target{Database: database}, source, forceReadOnly, timeoutSec)
+}
+
+// OpenConsoleAt 在连接的某个 catalog 上开一个会话：关系库用通用 SQL 会话引擎，非关系库用驱动自己的会话（driver.QueryConn）。
+// 只读会话在驱动要求时用只读凭据的另一组连接池（driver.ReadOnlyPooler）。
+func (s *Service) OpenConsoleAt(ctx context.Context, u *accounts.User, c *Connection, level string, t Target, source string, forceReadOnly bool, timeoutSec int) (*Console, error) {
+	info, ok := s.Info(c)
+	if !ok {
+		return nil, apperr.Bad("不支持的数据库类型")
+	}
+	ro := forceReadOnly || !CanWrite(c, level)
+	conn, key, err := s.OpenAt(ctx, c, t.Catalog, ro)
 	if err != nil {
 		return nil, err
 	}
-	ro := forceReadOnly || !CanWrite(c, level)
 	if timeoutSec == 0 {
 		timeoutSec = s.set.System(ctx).QueryTimeoutSec
 	}
 	id := ids.New()
-	ds, err := driver.OpenSession(ctx, sc, id, driver.SessionOptions{ReadOnly: ro, Database: database, Timeout: timeoutSec})
+	qs, err := driver.OpenQuerySession(ctx, conn, id, driver.SessionOptions{ReadOnly: ro, Database: t.Database, Timeout: timeoutSec, Catalog: key.Catalog})
+	if errors.Is(err, driver.ErrUnsupported) {
+		return nil, apperr.Bad("该数据库类型不支持查询控制台")
+	}
 	if err != nil {
 		return nil, apperr.Wrap("session_failed", err)
 	}
-	cs := &Console{ID: id, UserID: u.ID, Username: u.Username, ConnID: c.ID, WorkspaceID: c.WorkspaceID, Source: source, ReadOnly: ro, Dialect: sc.Dialect(), S: ds, Created: time.Now()}
+	cs := &Console{ID: id, UserID: u.ID, Username: u.Username, ConnID: c.ID, WorkspaceID: c.WorkspaceID, Source: source, ReadOnly: ro,
+		Language: info.QueryLanguage, Model: info.Model, Catalog: key.Catalog, Q: qs, Created: time.Now(), pool: key}
+	if ss, ok := qs.(*driver.Session); ok {
+		cs.S = ss
+		if sc, ok := conn.(driver.SQLConn); ok {
+			cs.Dialect = sc.Dialect()
+		}
+	}
+	if cs.Language == "" && cs.Dialect != "" {
+		cs.Language = "sql:" + cs.Dialect
+	}
 	s.sessions.add(cs)
 	return cs, nil
 }
@@ -149,7 +189,7 @@ func (s *Service) Console(u *accounts.User, id string) (*Console, error) {
 // CloseConsole 关闭会话。
 func (s *Service) CloseConsole(id string) {
 	if cs := s.sessions.remove(id); cs != nil {
-		cs.S.Close()
+		cs.Q.Close()
 	}
 }
 
@@ -168,19 +208,36 @@ type ExecOptions struct {
 // ErrSkipped 被 Check 拒绝的语句。
 var ErrSkipped = errors.New("未执行")
 
-// Exec 执行一段 SQL（可含多条语句），逐条返回结果；每条都记审计与查询历史。
+// Split 按会话的查询语言切分语句。
+func (cs *Console) Split(text string) []sqlsplit.Statement {
+	return sqlsplit.SplitLang(cs.Language, text)
+}
+
+// Classify 按会话的查询语言分类一条语句。
+func (cs *Console) Classify(stmt string) sqlclass.Info {
+	return sqlclass.ClassifyLang(cs.Language, stmt)
+}
+
+// Exec 执行一段查询文本（可含多条语句，按会话的语言切分），逐条返回结果；每条都记审计与查询历史。
+// 分类结果有 Forbidden 的语句一律不执行；非关系库的只读会话在这里按分类拒绝写命令（关系库由 SQL 会话引擎检查）。
 func (s *Service) Exec(ctx context.Context, cs *Console, sql string, o ExecOptions) []*driver.Result {
-	stmts := sqlsplit.Split(sql, sqlsplit.Dialect(cs.Dialect))
+	stmts := cs.Split(sql)
 	if o.MaxRows <= 0 {
 		o.MaxRows = 500
 	}
 	var out []*driver.Result
 	sys := s.set.System(ctx)
 	for i, st := range stmts {
-		info := sqlclass.Classify(st.Text, cs.Dialect)
+		info := cs.Classify(st.Text)
 		var res *driver.Result
 		var err error
-		if o.Check != nil {
+		if info.Forbidden != "" {
+			err = errors.New("出于安全原因，Lemi 不执行这条语句：" + info.Forbidden)
+		}
+		if err == nil && cs.S == nil && cs.ReadOnly && !info.ReadOnlyOK() {
+			err = driver.ErrReadOnly
+		}
+		if err == nil && o.Check != nil {
 			err = o.Check(ctx, st.Text, info)
 		}
 		start := time.Now()
@@ -189,10 +246,19 @@ func (s *Service) Exec(ctx context.Context, cs *Console, sql string, o ExecOptio
 			if len(stmts) == 1 {
 				params = o.Params
 			}
-			res, err = cs.S.Exec(ctx, st.Text, params, o.MaxRows)
+			res, err = cs.Q.Exec(ctx, st.Text, params, o.MaxRows)
+			if err == nil && res == nil {
+				res = &driver.Result{Kind: driver.KindExec, DurationMS: time.Since(start).Milliseconds()}
+			}
 		}
 		if err != nil {
 			res = &driver.Result{Statement: st.Text, Kind: "error", Error: friendlyDBErr(err), Class: info, DurationMS: time.Since(start).Milliseconds()}
+		}
+		if res.Statement == "" {
+			res.Statement = st.Text
+		}
+		if res.Class.Kind == "" {
+			res.Class = info // 非关系库的会话不一定自己填分类
 		}
 		if res.Kind == "rows" && i < len(stmts)-1 && res.HasMore {
 			// 不是最后一条：游标会被下一条关闭，标记为不可续取
@@ -233,9 +299,19 @@ func (s *Service) record(ctx context.Context, cs *Console, stmt string, info sql
 		rows = int64(len(res.Rows))
 	}
 	if s.audit != nil {
+		detail := map[string]any{"sql": text, "rows": rows, "session": cs.ID}
+		if cs.S == nil {
+			// 非关系库：记下语言与 catalog（审计检索时能分清是哪种命令）
+			detail["lang"] = cs.Language
+			if cs.Catalog != "" {
+				detail["catalog"] = cs.Catalog
+			}
+		} else if cs.Catalog != "" {
+			detail["catalog"] = cs.Catalog
+		}
 		s.audit.Record(audit.Entry{UserID: cs.UserID, Username: cs.Username, WorkspaceID: cs.WorkspaceID, ConnectionID: cs.ConnID, Source: src,
 			Action: "sql." + string(info.Kind), Target: info.Keyword, IP: o.IP, OK: res.Kind != "error", Error: res.Error, DurationMS: res.DurationMS},
-			map[string]any{"sql": text, "rows": rows, "session": cs.ID})
+			detail)
 	}
 	if src == audit.SrcUI {
 		_, _ = s.st.Exec(context.WithoutCancel(ctx), `INSERT INTO query_history (user_id, connection_id, database, sql, source, at, duration_ms, ok, rows, error) VALUES (?,?,?,?,?,?,?,?,?,?)`,

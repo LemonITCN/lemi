@@ -36,6 +36,9 @@ func (d *Driver) Info() driver.Info {
 	tlsShow := map[string][]string{"tls_mode": {"required", "verify-ca", "verify-full"}}
 	return driver.Info{
 		ID: "mysql", Name: "MySQL / MariaDB", Category: "relational", QueryLanguage: "sql:mysql", DefaultPort: 3306,
+		Model: driver.ModelRelational, Levels: driver.Levels{DB: "库", Table: "表"}, LevelsEN: driver.Levels{DB: "Database", Table: "Table"},
+		Console:     driver.ConsoleInfo{Language: "sql:mysql", Split: true, Explain: true, Transactions: true, Example: "SELECT * FROM users LIMIT 100;"},
+		EditKeyHint: "主键或非空唯一键", Methods: []string{"mysqldump", "lemi"},
 		Capabilities: []string{driver.CapNavigate, driver.CapIntrospect, driver.CapQuery, driver.CapEdit, driver.CapDDL,
 			driver.CapDump, driver.CapBackup, driver.CapMonitor, driver.CapUsers, driver.CapReadOnly},
 		Form: []driver.FormField{

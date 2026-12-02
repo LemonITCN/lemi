@@ -18,14 +18,17 @@ import (
 	"github.com/LemonITCN/lemi/lemi-service/internal/sqlsplit"
 )
 
-// DataQuery 是表格页的查询条件。
+// DataQuery 是表格页的查询条件。where / order_by 按驱动的数据模型解释（关系库为 SQL 片段，见 docs/drivers.md §5）。
 type DataQuery struct {
-	Database string `json:"db"`
-	Table    string `json:"table"`
-	Where    string `json:"where"`
-	OrderBy  string `json:"order_by"`
-	Limit    int    `json:"limit"`
-	Offset   int    `json:"offset"`
+	Catalog    string `json:"catalog,omitempty"`
+	Database   string `json:"db"`
+	Table      string `json:"table"`
+	Where      string `json:"where"`
+	OrderBy    string `json:"order_by"`
+	Projection string `json:"projection,omitempty"`
+	Limit      int    `json:"limit"`
+	Offset     int    `json:"offset"`
+	Cursor     string `json:"cursor,omitempty"`
 }
 
 // fragmentOK 用户输入的 WHERE / ORDER BY 片段只能是一个表达式，不能带分号拼第二条语句。
@@ -33,10 +36,16 @@ func fragmentOK(frag, dialect string) error {
 	if strings.TrimSpace(frag) == "" {
 		return nil
 	}
-	if n := len(sqlsplit.Split(frag+";", sqlsplit.Dialect(dialect))); n > 1 {
+	if n := len(sqlsplit.SplitLang("sql:"+dialect, frag+";")); n > 1 {
 		return apperr.Bad("筛选条件里不能包含多条语句")
 	}
 	return nil
+}
+
+// relational 连接的驱动是否关系库（不认识的驱动按关系库处理，后续调用会报「不支持」）。
+func (s *Service) relational(c *Connection) bool {
+	info, ok := s.Info(c)
+	return !ok || info.Relational()
 }
 
 func qualified(sc driver.SQLConn, db, table string) string {
@@ -46,9 +55,9 @@ func qualified(sc driver.SQLConn, db, table string) string {
 	return sc.QuoteIdent(db) + "." + sc.QuoteIdent(table)
 }
 
-// TableData 查询表格页数据（永远在只读会话里执行：筛选条件是用户写的 SQL 片段）。
+// TableData 查询关系库表格页数据（永远在只读会话里执行：筛选条件是用户写的 SQL 片段）。非关系库用 BrowseData。
 func (s *Service) TableData(ctx context.Context, u *accounts.User, c *Connection, level string, q DataQuery) (*driver.Result, *driver.TableInfo, error) {
-	sc, err := s.SQL(ctx, c)
+	sc, err := s.SQLAt(ctx, c, q.Catalog)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -87,7 +96,7 @@ func (s *Service) TableData(ctx context.Context, u *accounts.User, c *Connection
 	if q.Offset > 0 {
 		stmt += " OFFSET " + strconv.Itoa(q.Offset)
 	}
-	cs, err := s.OpenConsole(ctx, u, c, level, "", audit.SrcGrid, true, 0)
+	cs, err := s.OpenConsoleAt(ctx, u, c, level, Target{Catalog: q.Catalog}, audit.SrcGrid, true, 0)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -143,9 +152,20 @@ func annotate(res *driver.Result, t *driver.TableInfo, db string) {
 	}
 }
 
-// CountRows 精确行数。
+// CountRows 精确行数（非关系库交给驱动的 CountData）。
 func (s *Service) CountRows(ctx context.Context, u *accounts.User, c *Connection, level string, q DataQuery) (int64, error) {
-	sc, err := s.SQL(ctx, c)
+	if !s.relational(c) {
+		b, err := s.browser(ctx, c, q.Catalog)
+		if err != nil {
+			return 0, err
+		}
+		n, err := b.CountData(ctx, q.request())
+		if err != nil {
+			return 0, apperr.Wrap("query_failed", err)
+		}
+		return n, nil
+	}
+	sc, err := s.SQLAt(ctx, c, q.Catalog)
 	if err != nil {
 		return 0, err
 	}
@@ -156,7 +176,7 @@ func (s *Service) CountRows(ctx context.Context, u *accounts.User, c *Connection
 	if w := strings.TrimSpace(q.Where); w != "" {
 		stmt += " WHERE " + w
 	}
-	cs, err := s.OpenConsole(ctx, u, c, level, "", audit.SrcGrid, true, 0)
+	cs, err := s.OpenConsoleAt(ctx, u, c, level, Target{Catalog: q.Catalog}, audit.SrcGrid, true, 0)
 	if err != nil {
 		return 0, err
 	}
@@ -172,9 +192,9 @@ func (s *Service) CountRows(ctx context.Context, u *accounts.User, c *Connection
 	return n, nil
 }
 
-// EditableForQuery 判断控制台查询结果能否回写（§9.4）。
+// EditableForQuery 判断控制台查询结果能否回写（§9.4）。只有关系库：非关系库的结果是否可编辑由驱动在结果里给出。
 func (s *Service) EditableForQuery(ctx context.Context, c *Connection, cs *Console, res *driver.Result) {
-	if res.Kind != "rows" {
+	if res.Kind != "rows" || cs.S == nil {
 		return
 	}
 	sel, reason := sqlclass.ParseSimpleSelect(res.Statement, cs.Dialect)
@@ -182,7 +202,7 @@ func (s *Service) EditableForQuery(ctx context.Context, c *Connection, cs *Conso
 		res.Editable = &driver.Editable{OK: false, Reason: reason}
 		return
 	}
-	sc, err := s.SQL(ctx, c)
+	sc, err := s.SQLAt(ctx, c, cs.Catalog)
 	if err != nil {
 		return
 	}
@@ -244,15 +264,18 @@ func (s *Service) EditableForQuery(ctx context.Context, c *Connection, cs *Conso
 
 // Change 是表格里的一处修改。
 type Change struct {
-	Op     string         `json:"op"` // update | insert | delete
+	Op     string         `json:"op"` // update | insert | delete；Redis 另有扩展操作（driver.DataChange）
 	Key    map[string]any `json:"key"`
 	Set    map[string]any `json:"set"`
 	Old    map[string]any `json:"old"`
 	Values map[string]any `json:"values"`
+	// Args Redis 扩展操作的参数（关系库不用）。
+	Args map[string]any `json:"args,omitempty"`
 }
 
 // ApplyRequest 是提交变更集的请求。
 type ApplyRequest struct {
+	Catalog  string   `json:"catalog,omitempty"`
 	Database string   `json:"db"`
 	Table    string   `json:"table"`
 	Changes  []Change `json:"changes"`
@@ -529,7 +552,7 @@ func sortedNames(m map[string]any) []string {
 // Apply 提交变更集：全部语句在一个事务里执行，任一失败整体回滚；修改与删除要求恰好影响一行（乐观并发）。
 // 如果指定了控制台会话且会话处于手动事务中，语句在该事务里执行、不自动提交。
 func (s *Service) Apply(ctx context.Context, u *accounts.User, c *Connection, level string, req *ApplyRequest, ip string) (*ApplyResult, error) {
-	sc, err := s.SQL(ctx, c)
+	sc, err := s.SQLAt(ctx, c, req.Catalog)
 	if err != nil {
 		return nil, err
 	}
@@ -558,12 +581,12 @@ func (s *Service) Apply(ctx context.Context, u *accounts.User, c *Connection, le
 		if err != nil {
 			return nil, err
 		}
-		if cs.ConnID != c.ID || cs.ReadOnly {
+		if cs.ConnID != c.ID || cs.ReadOnly || cs.S == nil || cs.Catalog != s.KeyFor(c, req.Catalog, false).Catalog {
 			return nil, apperr.Bad("会话与连接不匹配或是只读会话")
 		}
 	}
 	if cs == nil || !cs.S.InTx() {
-		cs2, err := s.OpenConsole(ctx, u, c, level, req.Database, audit.SrcGrid, false, 0)
+		cs2, err := s.OpenConsoleAt(ctx, u, c, level, Target{Catalog: req.Catalog, Database: req.Database}, audit.SrcGrid, false, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -576,7 +599,7 @@ func (s *Service) Apply(ctx context.Context, u *accounts.User, c *Connection, le
 	sys := s.set.System(ctx)
 	for i, st := range stmts {
 		r, err := cs.S.Exec(ctx, st.sql, st.args, 0)
-		info := sqlclass.Classify(st.sql, cs.Dialect)
+		info := cs.Classify(st.sql)
 		if err == nil && st.needOne && r.Affected != 1 {
 			if r.Affected == 0 {
 				err = fmt.Errorf("第 %d 处修改没有生效：该行已被别人修改或删除，请刷新后重试", i+1)
