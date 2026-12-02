@@ -539,6 +539,11 @@ ALTER TABLE "users" ADD CONSTRAINT "users_pkey" PRIMARY KEY ("id");
 - 留给主控：合并后运行 `go run ./internal/desktop/strings/gen`（网页版新增了 PG 相关文案，`internal/desktop` 不在本驱动的改动范围）；
   Docker 镜像预装 PG 客户端（清单有内容之后）；实例管理员的工具页（`/admin/dumptools`）目前只管 mysql 族；运行一次
   postgres-tools 工作流填 `families.postgres`。
+- 留给公共渲染引擎（`internal/render`，不在本驱动的改动范围）：`render/lang` 的 `TestSplitSharedCases` 读共享用例
+  `sqlsplit/testdata/cases.json`，除 sqlite 外一律按 MySQL 切，共享用例加了 51 条 postgres 之后会失败，应改为 postgres 用
+  `LangPostgres`。按 postgres 跑时引擎的 PG 切分有 4 条与服务端不同，应向服务端（与 psql 的词法一致）看齐：反斜杠元命令
+  （`\restrict`、`\connect`、`\set` 等）占一整行、自成一条（2025 年 8 月的小版本 13.22、14.19、15.14、16.10、17.6 与 18 起，
+  pg_dump 的输出都带 `\restrict`）；括号里的分号不断句（`CREATE RULE … DO ALSO (…; …)`）。
 
 ## 18. 决定一览
 
