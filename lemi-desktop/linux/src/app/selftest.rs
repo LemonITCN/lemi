@@ -284,6 +284,30 @@ pub async fn run(main: Rc<MainWindow>, out: PathBuf, data: PathBuf) {
             settle(main.window.upcast_ref(), 300).await;
             let err = if rows == 0 { Some("table loaded no rows".to_string()) } else { None };
             rep.shot("table-edits", &main.window, err).await;
+            // 提交前的变更集（grid.changeset）与将执行的 SQL（/data/apply 的 dry_run）
+            let r = match g.build_changes().await {
+                Ok(mut body) => {
+                    body["dry_run"] = json!(true);
+                    api::post(SERVER, &format!("/connections/{}/data/apply", api::enc(&conn.id)), body)
+                        .await
+                        .map_err(err_text)
+                        .and_then(|v| {
+                            let n = api::arr(&v, "statements").len();
+                            if n > 0 { Ok(format!("{n} statements")) } else { Err(format!("no statements: {v}")) }
+                        })
+                }
+                Err(e) => Err(err_text(e)),
+            };
+            rep.check("grid.changeset", r);
+            // 复制为 UPDATE（grid.copy：查询语言、键列与每行原始键值）
+            g.view.select_data(2, None);
+            g.copy("update");
+            glib::timeout_future(Duration::from_millis(600)).await;
+            let text = match gtk::gdk::Display::default() {
+                Some(d) => d.clipboard().read_text_future().await.ok().flatten().map(|t| t.to_string()).unwrap_or_default(),
+                None => String::new(),
+            };
+            rep.check("grid.copy", if text.starts_with("UPDATE") && text.contains("WHERE") { Ok(text.lines().next().unwrap_or("").chars().take(100).collect()) } else { Err(format!("unexpected: {}", text.chars().take(200).collect::<String>())) });
             // 转置视图
             g.view.set_transposed(true);
             rep.shot("table-transposed", &main.window, None).await;
