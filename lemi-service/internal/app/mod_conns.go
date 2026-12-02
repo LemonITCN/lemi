@@ -7,6 +7,7 @@ import (
 	"github.com/LemonITCN/lemi/lemi-service/internal/downloads"
 	"github.com/LemonITCN/lemi/lemi-service/internal/driver"
 	_ "github.com/LemonITCN/lemi/lemi-service/internal/driver/mysql"
+	_ "github.com/LemonITCN/lemi/lemi-service/internal/driver/redis"
 	_ "github.com/LemonITCN/lemi/lemi-service/internal/driver/sqlite"
 )
 
