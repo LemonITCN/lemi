@@ -137,9 +137,16 @@ internal class Dialog : Window
         catch (InvalidOperationException) { Close(); }
     }
 
+    /// <summary>自测：对话框不显示，改交给这里离屏渲染</summary>
+    public static Action<Dialog>? Suppressed;
+
     public bool ShowModal()
     {
-        if (Suppress) return false;
+        if (Suppress)
+        {
+            Suppressed?.Invoke(this);
+            return false;
+        }
         try { return ShowDialog() == true; }
         catch (Exception e)
         {
@@ -411,9 +418,10 @@ internal static class Toast
 
     public static void Show(string text, string kind)
     {
+        if (kind == "error") Log.Error("提示：" + text);
         if (Host == null)
         {
-            Log.Info("提示：" + text);
+            if (kind != "error") Log.Info("提示：" + text);
             return;
         }
         var color = kind switch { "error" => TK.Danger, "success" => TK.Success, _ => TK.Accent };

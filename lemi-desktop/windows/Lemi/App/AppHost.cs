@@ -63,7 +63,7 @@ internal static class AppHost
     }
 
     /// <summary>核心事件 → 全局状态（先接线再启动：事件可能早于 core.hello 的响应到达）</summary>
-    private static void WireEvents()
+    internal static void WireEvents()
     {
         Core.On("server.state", AppState.OnServerState);
         Core.On("server.event", AppState.OnServerEvent);
@@ -123,7 +123,7 @@ internal static class AppHost
     }
 
     /// <summary>握手之后：设置、语言、主题、服务器清单、对外服务状态</summary>
-    private static async Task AfterHello()
+    internal static async Task AfterHello()
     {
         var hello = Core.Hello;
         Settings.Load(hello.Obj("settings"));

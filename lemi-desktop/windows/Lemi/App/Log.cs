@@ -13,10 +13,27 @@ internal static class Log
 
     public static void Info(string s) => Write("INFO", s);
 
+    private static readonly List<string> Errors = new();
+
     public static void Error(string s)
     {
-        Interlocked.Increment(ref ErrorCount);
+        lock (Lock)
+        {
+            ErrorCount++;
+            Errors.Add(s);
+            if (Errors.Count > 500) Errors.RemoveAt(0);
+        }
         Write("ERROR", s);
+    }
+
+    /// <summary>第 from 条（从 0 数）之后记下的错误（自测按页面统计用）</summary>
+    public static List<string> ErrorsSince(int from)
+    {
+        lock (Lock)
+        {
+            var first = ErrorCount - Errors.Count;
+            return Errors.Skip(Math.Max(0, from - first)).ToList();
+        }
     }
 
     public static string RecentText()

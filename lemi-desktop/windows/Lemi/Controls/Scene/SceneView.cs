@@ -23,8 +23,6 @@ internal sealed class SceneView : FrameworkElement
     private readonly Popup tipPopup = new() { AllowsTransparency = true, Placement = PlacementMode.Relative, IsHitTestVisible = false };
     private int hoverTip = -1;
 
-    /// <summary>按控件大小等比缩放（缩略图、预览）；默认按逻辑像素原样画</summary>
-    public bool ScaleToFit;
     /// <summary>按 id 平移的条目（ER 图拖动表格时）</summary>
     public readonly Dictionary<string, Vector> Offsets = new();
     /// <summary>替换掉没有 id 的顶层条目（ER 图拖动中用 render.erd_edges 的连线代替原连线）</summary>
@@ -63,31 +61,13 @@ internal sealed class SceneView : FrameworkElement
 
     protected override Size MeasureOverride(Size available)
     {
-        if (scene == null) return new Size(0, 0);
-        var w = SceneWidth;
-        var h = SceneHeight;
-        if (!ScaleToFit) return new Size(w, h);
-        var s = Fit(available, w, h);
-        return new Size(w * s, h * s);
+        return scene == null ? new Size(0, 0) : new Size(SceneWidth, SceneHeight);
     }
-
-    private static double Fit(Size available, double w, double h)
-    {
-        if (w <= 0 || h <= 0) return 1;
-        var sx = double.IsInfinity(available.Width) ? 1 : available.Width / w;
-        var sy = double.IsInfinity(available.Height) ? 1 : available.Height / h;
-        return Math.Max(0.05, Math.Min(sx, sy));
-    }
-
-    private double Scale => ScaleToFit && SceneWidth > 0 ? Math.Min(ActualWidth / SceneWidth, SceneHeight > 0 ? ActualHeight / SceneHeight : 1) : 1;
 
     protected override void OnRender(DrawingContext dc)
     {
         if (scene == null) return;
-        var s = Scale;
-        if (Math.Abs(s - 1) > 0.001) dc.PushTransform(new ScaleTransform(s, s));
         Paint(dc, scene, Offsets, EdgesOverride, HighlightId, VisualTreeHelper.GetDpi(this).PixelsPerDip);
-        if (Math.Abs(s - 1) > 0.001) dc.Pop();
     }
 
     /// <summary>把整个场景画到 DrawingContext（导出 PNG 也用它）</summary>
@@ -347,12 +327,7 @@ internal sealed class SceneView : FrameworkElement
         return null;
     }
 
-    private Point ScenePoint(MouseEventArgs e)
-    {
-        var p = e.GetPosition(this);
-        var s = Scale;
-        return new Point(p.X / s, p.Y / s);
-    }
+    private Point ScenePoint(MouseEventArgs e) => e.GetPosition(this);
 
     private Point? dragStart;
     private JObj? dragCamera;

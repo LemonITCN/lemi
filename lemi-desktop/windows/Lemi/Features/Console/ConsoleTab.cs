@@ -213,7 +213,13 @@ internal sealed class ConsoleTab : TabPage
                 if (!Dialogs.Confirm(L.T("console.prodDanger"), L.T("console.prodDangerHint", "name", conn.Name), L.T("console.runAnyway"), true)) return null;
             }
         }
-        catch (Exception e) { Log.Error("lang.split 失败：" + e.Message); }
+        catch (Exception e)
+        {
+            Log.Error("lang.split 失败：" + e.Message);
+            // 切不了语句时生产库照样要确认：按分号粗切检查（宁可多问一次）
+            if (conn.IsProd && sql.Split(';').Any(s => DangerRe.IsMatch(s) || WriteRe.IsMatch(s) && !WhereRe.IsMatch(s))
+                && !Dialogs.Confirm(L.T("console.prodDanger"), L.T("console.prodDangerHint", "name", conn.Name), L.T("console.runAnyway"), true)) return null;
+        }
         runOffset = sqlOverride != null ? -1 : start;
         if (sqlOverride == null) Editor.Flash(start, end);
         running = true;
@@ -333,6 +339,9 @@ internal sealed class ConsoleTab : TabPage
         }
         catch (Exception e) { Toast.Error(e); }
     }
+
+    /// <summary>连接、会话准备好（自动执行的也已执行完）</summary>
+    public Task Ready => ready?.Task ?? Task.CompletedTask;
 
     // ================= 智能体：workspace_run_sql =================
 

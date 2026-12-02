@@ -84,7 +84,8 @@ internal sealed class SettingsWindow : Dialog
         AppState.ServersChanged.Watch(this, () => { nav.Invalidate(); });
     }
 
-    public FrameworkElement Content2 => Root;
+    /// <summary>自测：建好不显示，逐页离屏渲染</summary>
+    internal static SettingsWindow ForSelfTest(string page) => new(page, null, null);
 
     public void Go(string p, string? server = null, string? ws = null)
     {

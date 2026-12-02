@@ -34,6 +34,7 @@ internal sealed class TableTab : TabPage
     private TaskCompletionSource<bool> loaded = new();
 
     public Task Loaded => loaded.Task;
+    public DataGridView ResultGrid => grid;
 
     protected override FrameworkElement Build()
     {

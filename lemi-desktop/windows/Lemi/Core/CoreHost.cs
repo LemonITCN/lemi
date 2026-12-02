@@ -185,13 +185,26 @@ internal static class Core
         return await t;
     }
 
+    /// <summary>这个构建的核心还没实现的方法（回过 not_implemented 的），自测报告与诊断用</summary>
+    public static readonly HashSet<string> NotImplemented = new(StringComparer.Ordinal);
+    public static int NotImplementedHits;
+
     /// <summary>调用核心方法</summary>
-    public static Task<object?> Call(string method, object? p = null, CancellationToken ct = default)
+    public static async Task<object?> Call(string method, object? p = null, CancellationToken ct = default)
     {
         var r = rpc;
         if (r == null || State is Phase.Exited or Phase.Failed or Phase.Stopped && method != "core.shutdown")
-            return Task.FromException<object?>(new CoreError("core_not_ready", L.T("client.core.exited")));
-        return r.Call(method, p, ct);
+            throw new CoreError("core_not_ready", L.T("client.core.exited"));
+        try { return await r.Call(method, p, ct); }
+        catch (CoreError e) when (e.Code == "not_implemented")
+        {
+            lock (NotImplemented)
+            {
+                NotImplemented.Add(method);
+                NotImplementedHits++;
+            }
+            throw;
+        }
     }
 
     public static async Task<JObj> Obj(string method, object? p = null, CancellationToken ct = default)
