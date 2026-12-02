@@ -29,6 +29,8 @@ pub struct Server {
     pub name: String,
     pub url: String,
     pub color: String,
+    /// 状态序号（desktop.md §4.4）：事件与快照按它取新
+    pub seq: i64,
     pub state: String,
     /// auth_required 时的登录阶段：""（弹登录框）/ totp / totp_setup / must_change_password
     pub stage: String,

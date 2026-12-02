@@ -30,6 +30,8 @@ pub struct ConnList {
 pub struct Ctx {
     pub hello: RefCell<Value>,
     servers: RefCell<Vec<Server>>,
+    /// 每台服务器最近套用的状态序号
+    seqs: RefCell<HashMap<String, i64>>,
     settings: RefCell<Value>,
     service: RefCell<Value>,
     drivers: RefCell<HashMap<String, Rc<Vec<DriverInfo>>>>,
@@ -44,6 +46,7 @@ thread_local! {
     static CTX: Rc<Ctx> = Rc::new(Ctx {
         hello: RefCell::new(Value::Null),
         servers: RefCell::new(Vec::new()),
+        seqs: RefCell::new(HashMap::new()),
         settings: RefCell::new(json!({})),
         service: RefCell::new(json!({})),
         drivers: RefCell::new(HashMap::new()),
@@ -84,18 +87,55 @@ impl Ctx {
         self.servers.borrow().iter().find(|s| s.id == id).cloned()
     }
 
+    /// 套用服务器清单快照。快照的 seq 比已经套用的事件旧时，状态字段沿用现有的（其他字段照常更新）。
     pub fn set_servers(&self, v: &Value) {
-        let list: Vec<Server> = serde_json::from_value(v.clone()).unwrap_or_default();
+        let mut list: Vec<Server> = serde_json::from_value(v.clone()).unwrap_or_default();
+        {
+            let old = self.servers.borrow();
+            let mut seqs = self.seqs.borrow_mut();
+            for s in list.iter_mut() {
+                let known = seqs.get(&s.id).copied().unwrap_or(0);
+                if s.seq > 0 && s.seq < known {
+                    if let Some(o) = old.iter().find(|o| o.id == s.id) {
+                        s.seq = o.seq;
+                        s.state = o.state.clone();
+                        s.stage = o.stage.clone();
+                        s.error = o.error.clone();
+                        s.error_code = o.error_code.clone();
+                        s.error_extra = o.error_extra.clone();
+                        s.user = o.user.clone();
+                    }
+                } else if s.seq > 0 {
+                    seqs.insert(s.id.clone(), s.seq);
+                }
+            }
+        }
         *self.servers.borrow_mut() = list;
         self.notify(Topic::Servers);
     }
 
-    /// 处理 `server.state` 事件：更新状态、错误、用户；新连上的服务器清掉缓存后重新取 bootstrap。
-    pub fn apply_server_state(&self, p: &Value) {
+    /// 核心重启（重新 core.hello）后 seq 从头开始：先清空记下的序号。
+    pub fn reset_seqs(&self) {
+        self.seqs.borrow_mut().clear();
+    }
+
+    /// 处理 `server.state` 事件：更新状态、错误、用户。事件的 seq 比已经套用的旧时丢掉，返回 false。
+    pub fn apply_server_state(&self, p: &Value) -> bool {
         let id = api::s(p, "server").to_string();
+        let seq = p.get("seq").and_then(Value::as_i64).unwrap_or(0);
+        if seq > 0 {
+            let known = self.seqs.borrow().get(&id).copied().unwrap_or(0);
+            if seq < known {
+                return false;
+            }
+            self.seqs.borrow_mut().insert(id.clone(), seq);
+        }
         {
             let mut list = self.servers.borrow_mut();
             if let Some(s) = list.iter_mut().find(|s| s.id == id) {
+                if seq > 0 {
+                    s.seq = seq;
+                }
                 s.state = api::s(p, "state").to_string();
                 s.stage = api::s(p, "stage").to_string();
                 s.error = api::s(p, "error").to_string();
@@ -110,6 +150,7 @@ impl Ctx {
             }
         }
         self.notify(Topic::Servers);
+        true
     }
 
     /// 重新拉一次服务器清单（登录、添加、改名之后）。

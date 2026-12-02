@@ -231,6 +231,8 @@ pub async fn boot(data: Option<PathBuf>) -> Result<(), String> {
     c.hello.replace(hello.clone());
     let settings = hello.get("settings").cloned().unwrap_or_else(|| json!({}));
     c.set_settings_local(settings.clone());
+    // 核心（重新）启动后 seq 从头开始
+    c.reset_seqs();
     c.set_servers(hello.get("servers").unwrap_or(&Value::Null));
     apply_appearance(&settings);
     // 生效的界面语言以 hello 返回的为准（客户端设置 > 系统语言）
@@ -292,7 +294,10 @@ pub fn notify_core_theme() {
 fn wire_events(main: &Rc<MainWindow>) {
     let r = rpc();
     r.on("server.state", |p| {
-        ctx().apply_server_state(p);
+        // 比已经套用的状态旧的事件（快照先到了）不再处理
+        if !ctx().apply_server_state(p) {
+            return;
+        }
         let state = p.get("state").and_then(Value::as_str).unwrap_or("");
         let server = p.get("server").and_then(Value::as_str).unwrap_or("").to_string();
         if state == "connected" {
