@@ -159,23 +159,25 @@ func (s *Service) preparePlan(ctx context.Context, wsID string, p *Plan, in *Pla
 		return apperr.Bad("不能修改计划所属的连接")
 	}
 	in.connection = c
-	switch c.Driver {
-	case "mysql":
-		if in.Method != MethodMysqldump && in.Method != MethodLemi {
-			return apperr.Bad("MySQL 连接的备份方式只能是 mysqldump 或 Lemi 自研导出器")
-		}
-		if in.Method == MethodMysqldump && s.Tools != nil {
-			if ok, why := s.Tools.Available(); !ok {
-				return apperr.Bad("%s", why)
-			}
-		}
-	case "sqlite":
-		if in.Method != MethodLemi && in.Method != MethodSQLiteFile {
-			return apperr.Bad("SQLite 连接的备份方式只能是 Lemi 自研导出器或文件快照")
-		}
-		in.Databases = nil
-	default:
+	// 备份方式按驱动注册的 Kit 校验（methods.go）
+	kit, ok := KitFor(c.Driver)
+	if !ok {
 		return apperr.Bad("该数据库类型不支持备份")
+	}
+	m, ok := kit.Method(in.Method)
+	if !ok {
+		if kit.MethodError != "" {
+			return apperr.Bad("%s", kit.MethodError)
+		}
+		return apperr.Bad("这个连接的备份方式只能是 %s", strings.Join(kit.MethodIDs(), "、"))
+	}
+	if pc, ok := m.(PlanChecker); ok {
+		if err := pc.CheckPlan(s.env(c, nil, nil)); err != nil {
+			return err
+		}
+	}
+	if !kit.SelectDatabases {
+		in.Databases = nil
 	}
 	in.Databases = dedup(in.Databases)
 	for _, d := range in.Databases {

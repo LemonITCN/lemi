@@ -14,6 +14,7 @@ import (
 	"github.com/LemonITCN/lemi/lemi-service/internal/apperr"
 	"github.com/LemonITCN/lemi/lemi-service/internal/audit"
 	"github.com/LemonITCN/lemi/lemi-service/internal/conns"
+	"github.com/LemonITCN/lemi/lemi-service/internal/driver"
 	"github.com/LemonITCN/lemi/lemi-service/internal/driver/mysql"
 	"github.com/LemonITCN/lemi/lemi-service/internal/ids"
 	"github.com/LemonITCN/lemi/lemi-service/internal/notify"
@@ -58,7 +59,8 @@ func (r *Run) manifestData() (*BackupManifest, error) {
 	return &m, nil
 }
 
-// StartVerify 开始还原校验（异步）。MySQL 备份还原到空间的校验连接上的临时库，SQLite 在数据目录的临时文件里还原。
+// StartVerify 开始还原校验（异步），由备份方式的 Verify 执行：需要校验连接的驱动（Kit.VerifyConnection）还原到空间设置里
+// 同类型的校验连接上的临时库（MySQL lemi_verify_<随机>），SQLite 在数据目录的临时文件里还原。
 func (s *Service) StartVerify(ctx context.Context, r *Run, userID string) (string, error) {
 	if r.Status != StatusSuccess {
 		return "", apperr.Bad("只能校验成功的备份")
@@ -66,16 +68,21 @@ func (s *Service) StartVerify(ctx context.Context, r *Run, userID string) (strin
 	if r.VerifyStatus == "running" {
 		return "", apperr.Conflict("这份备份正在校验")
 	}
+	kit, method, err := methodOf(r.Driver, r.Method)
+	if err != nil {
+		return "", apperr.Bad("%s", err.Error())
+	}
 	var vc *conns.Connection
 	lockKey := "verify-file:" + r.ID
-	if r.Driver == "mysql" {
-		id := s.GetWSSettings(ctx, r.WorkspaceID).VerifyConnectionID
+	if kit.VerifyConnection {
+		name := driverName(r.Driver)
+		id := s.GetWSSettings(ctx, r.WorkspaceID).VerifyConnectionFor(r.Driver)
 		if id == "" {
-			return "", apperr.Bad("还没有设置校验连接：请在备份设置里指定一个用于还原校验的 MySQL 连接")
+			return "", apperr.Bad("还没有设置校验连接：请在备份设置里指定一个用于还原校验的 %s 连接", name)
 		}
 		c, err := s.Conns.Get(ctx, id)
-		if err != nil || c.WorkspaceID != r.WorkspaceID || c.Driver != "mysql" {
-			return "", apperr.Bad("校验连接不存在或不是 MySQL 连接")
+		if err != nil || c.WorkspaceID != r.WorkspaceID || c.Driver != r.Driver {
+			return "", apperr.Bad("校验连接不存在或不是 %s 连接", name)
 		}
 		vc, lockKey = c, c.ID
 	}
@@ -105,11 +112,7 @@ func (s *Service) StartVerify(ctx context.Context, r *Run, userID string) (strin
 		select {
 		case s.sem <- struct{}{}:
 			prog.set(func(p *progress) { p.phase = "running" })
-			if vc != nil {
-				err = s.verifyMySQL(rctx, r, vc, res, prog)
-			} else {
-				err = s.verifySQLite(rctx, r, res, prog)
-			}
+			err = s.runVerify(rctx, r, method, vc, res, prog)
 			<-s.sem
 		case <-rctx.Done():
 			err = rctx.Err()
@@ -146,12 +149,40 @@ func (s *Service) finishVerify(r *Run, res *VerifyResult, finish func(map[string
 	}
 }
 
-// verifyMySQL 还原到校验连接上的临时库，逐表比对。
-func (s *Service) verifyMySQL(ctx context.Context, r *Run, vc *conns.Connection, res *VerifyResult, prog *progress) error {
+// runVerify 打开解密解压后的备份数据，交给备份方式的 Verify。
+func (s *Service) runVerify(ctx context.Context, r *Run, m Method, vc *conns.Connection, res *VerifyResult, prog *progress) error {
 	man, err := r.manifestData()
 	if err != nil {
 		return errors.New("备份清单损坏")
 	}
+	src, _, err := s.openDecoded(ctx, r, "", func(n int64) { prog.out.Add(n) })
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	counted := &countReader{src, func(n int64) { prog.raw.Add(n) }}
+	conn := vc
+	if conn == nil {
+		conn = &conns.Connection{ID: r.ConnectionID, WorkspaceID: r.WorkspaceID, Name: r.ConnectionName, Driver: r.Driver}
+	}
+	env := &VerifyEnv{Env: *s.env(conn, prog, nil), Run: r, Manifest: man, Target: vc}
+	env.Databases = r.DatabaseList()
+	return m.Verify(ctx, env, counted, res)
+}
+
+// driverName 驱动的显示名（MySQL / MariaDB 写作 MySQL，与原来的提示一致）。
+func driverName(id string) string {
+	if id == "mysql" {
+		return "MySQL"
+	}
+	if d, ok := driver.Get(id); ok {
+		return d.Info().Name
+	}
+	return id
+}
+
+// verifyMySQL 还原到校验连接上的临时库，逐表比对。src 是解密解压后的备份；useClient 为真时用 mysql 客户端还原（mysqldump 备份）。
+func (s *Service) verifyMySQL(ctx context.Context, r *Run, vc *conns.Connection, man *BackupManifest, counted io.Reader, useClient bool, res *VerifyResult, prog *progress) error {
 	res.Connection = vc.Name
 	tag := "lemi_verify_" + strings.ToLower(ids.RandomToken(8))
 	m := map[string]string{}
@@ -180,18 +211,6 @@ func (s *Service) verifyMySQL(ctx context.Context, r *Run, vc *conns.Connection,
 			}
 		}
 	}()
-	src, _, err := s.openDecoded(ctx, r, "", func(n int64) { prog.out.Add(n) })
-	if err != nil {
-		return err
-	}
-	defer src.Close()
-	counted := &countReader{src, func(n int64) { prog.raw.Add(n) }}
-	useClient := false
-	if r.Method == MethodMysqldump && s.Tools != nil {
-		if ok, _ := s.Tools.Available(); ok {
-			useClient = true
-		}
-	}
 	if useClient {
 		info, err := sc.Server(ctx)
 		if err != nil {
@@ -286,12 +305,8 @@ func (s *Service) verifyMySQL(ctx context.Context, r *Run, vc *conns.Connection,
 	return nil
 }
 
-// verifySQLite 在数据目录的临时文件里还原并做 integrity_check 与逐表比对。
-func (s *Service) verifySQLite(ctx context.Context, r *Run, res *VerifyResult, prog *progress) error {
-	man, err := r.manifestData()
-	if err != nil {
-		return errors.New("备份清单损坏")
-	}
+// verifySQLite 在数据目录的临时文件里还原并做 integrity_check 与逐表比对。src 是解密解压后的备份。
+func (s *Service) verifySQLite(ctx context.Context, r *Run, man *BackupManifest, counted io.Reader, res *VerifyResult, prog *progress) error {
 	dir := s.tmpDir("verify")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -302,12 +317,6 @@ func (s *Service) verifySQLite(ctx context.Context, r *Run, res *VerifyResult, p
 			os.Remove(tmp + sfx)
 		}
 	}()
-	src, _, err := s.openDecoded(ctx, r, "", func(n int64) { prog.out.Add(n) })
-	if err != nil {
-		return err
-	}
-	defer src.Close()
-	counted := &countReader{src, func(n int64) { prog.raw.Add(n) }}
 	if r.Method == MethodSQLiteFile {
 		res.Method = "file"
 		f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)

@@ -2,6 +2,7 @@ package conns
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -42,6 +43,8 @@ func (s *Service) Routes(srv *web.Server, r chi.Router) {
 		r.Get("/limits", h(func(w http.ResponseWriter, r *http.Request) error { return s.hLimits(srv, w, r) }))
 		r.Put("/limits/{user}", h(func(w http.ResponseWriter, r *http.Request) error { return s.hLimitSet(srv, w, r) }))
 		r.Get("/server", h(func(w http.ResponseWriter, r *http.Request) error { return s.hServer(srv, w, r) }))
+		r.Get("/nav", h(func(w http.ResponseWriter, r *http.Request) error { return s.hNav(srv, w, r) }))
+		r.Post("/actions", h(func(w http.ResponseWriter, r *http.Request) error { return s.hAction(srv, w, r) }))
 		r.Get("/databases", h(func(w http.ResponseWriter, r *http.Request) error { return s.hDatabases(srv, w, r) }))
 		r.Get("/databases/{db}/objects", h(func(w http.ResponseWriter, r *http.Request) error { return s.hObjects(srv, w, r) }))
 		r.Get("/databases/{db}/tables/{table}", h(func(w http.ResponseWriter, r *http.Request) error { return s.hTable(srv, w, r) }))
@@ -54,10 +57,15 @@ func (s *Service) Routes(srv *web.Server, r chi.Router) {
 		r.Post("/data/cell", h(func(w http.ResponseWriter, r *http.Request) error { return s.hCell(srv, w, r) }))
 		r.Post("/sessions", h(func(w http.ResponseWriter, r *http.Request) error { return s.hSessionOpen(srv, w, r) }))
 		r.Get("/history", h(func(w http.ResponseWriter, r *http.Request) error { return s.hHistory(srv, w, r) }))
+		r.Get("/monitor", h(func(w http.ResponseWriter, r *http.Request) error { return s.hMonitorSections(srv, w, r) }))
 		r.Get("/monitor/{what}", h(func(w http.ResponseWriter, r *http.Request) error { return s.hMonitor(srv, w, r) }))
 		r.Post("/monitor/kill", h(func(w http.ResponseWriter, r *http.Request) error { return s.hKill(srv, w, r) }))
+		r.Post("/monitor/action", h(func(w http.ResponseWriter, r *http.Request) error { return s.hMonitorAction(srv, w, r) }))
 		r.Get("/users", h(func(w http.ResponseWriter, r *http.Request) error { return s.hUsers(srv, w, r) }))
 		r.Post("/users/sql", h(func(w http.ResponseWriter, r *http.Request) error { return s.hUserSQL(srv, w, r) }))
+		r.Get("/accounts", h(func(w http.ResponseWriter, r *http.Request) error { return s.hAccounts(srv, w, r) }))
+		r.Get("/accounts/detail", h(func(w http.ResponseWriter, r *http.Request) error { return s.hAccountDetail(srv, w, r) }))
+		r.Post("/accounts/plan", h(func(w http.ResponseWriter, r *http.Request) error { return s.hAccountPlan(srv, w, r) }))
 		r.Post("/export", h(func(w http.ResponseWriter, r *http.Request) error { return s.hExport(srv, w, r) }))
 		r.With(uploadBody(2<<30)).Post("/import/preview", h(func(w http.ResponseWriter, r *http.Request) error { return s.hImportPreview(srv, w, r) }))
 		r.Post("/import/run", h(func(w http.ResponseWriter, r *http.Request) error { return s.hImportRun(srv, w, r) }))
@@ -69,6 +77,7 @@ func (s *Service) Routes(srv *web.Server, r chi.Router) {
 		r.Post("/use", h(func(w http.ResponseWriter, r *http.Request) error { return s.hUse(srv, w, r) }))
 		r.Post("/explain", h(func(w http.ResponseWriter, r *http.Request) error { return s.hExplain(srv, w, r) }))
 		r.Get("/state", h(func(w http.ResponseWriter, r *http.Request) error { return s.hState(srv, w, r) }))
+		r.Get("/document", h(func(w http.ResponseWriter, r *http.Request) error { return s.hDocument(srv, w, r) }))
 		r.Delete("/", h(func(w http.ResponseWriter, r *http.Request) error { return s.hSessionClose(srv, w, r) }))
 	})
 }
@@ -91,13 +100,24 @@ func (s *Service) hDrivers(w http.ResponseWriter, r *http.Request) error {
 	list := []dv{}
 	for _, d := range driver.All() {
 		_, isNet := d.(driver.NetworkDriver)
-		list = append(list, dv{Info: d.Info(), Network: isNet})
+		list = append(list, dv{Info: driver.Describe(d), Network: isNet})
 	}
 	return web.OK(w, map[string]any{"drivers": list})
 }
 
 func (s *Service) conn(r *http.Request, min string) (*Connection, string, error) {
 	return s.Require(r.Context(), web.UserOf(r), chi.URLParam(r, "cid"), min)
+}
+
+// catalogOf 查询参数里的 catalog（只有 PostgreSQL 用，其他驱动忽略）。
+func catalogOf(r *http.Request) string { return strings.TrimSpace(r.URL.Query().Get("catalog")) }
+
+// needRelational 关系库专用的接口（/databases、/objects、/ddl 等）遇到非关系库时的错误。
+func (s *Service) needRelational(c *Connection) error {
+	if s.relational(c) {
+		return nil
+	}
+	return apperr.Bad("该数据库类型请使用通用对象树接口（/nav）与结构接口")
 }
 
 func (s *Service) hList(srv *web.Server, w http.ResponseWriter, r *http.Request) error {
@@ -292,7 +312,7 @@ func (s *Service) hServer(srv *web.Server, w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		return err
 	}
-	conn, err := s.Open(r.Context(), c)
+	conn, _, err := s.OpenAt(r.Context(), c, catalogOf(r), false)
 	if err != nil {
 		return err
 	}
@@ -308,7 +328,10 @@ func (s *Service) hDatabases(srv *web.Server, w http.ResponseWriter, r *http.Req
 	if err != nil {
 		return err
 	}
-	sc, err := s.SQL(r.Context(), c)
+	if err := s.needRelational(c); err != nil {
+		return err
+	}
+	sc, err := s.SQLAt(r.Context(), c, catalogOf(r))
 	if err != nil {
 		return err
 	}
@@ -327,7 +350,10 @@ func (s *Service) hObjects(srv *web.Server, w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		return err
 	}
-	sc, err := s.SQL(r.Context(), c)
+	if err := s.needRelational(c); err != nil {
+		return err
+	}
+	sc, err := s.SQLAt(r.Context(), c, catalogOf(r))
 	if err != nil {
 		return err
 	}
@@ -338,12 +364,20 @@ func (s *Service) hObjects(srv *web.Server, w http.ResponseWriter, r *http.Reque
 	return web.OK(w, o)
 }
 
+// hTable 结构：关系库返回 TableInfo，非关系库返回 CollectionInfo（docs/drivers.md §7）。
 func (s *Service) hTable(srv *web.Server, w http.ResponseWriter, r *http.Request) error {
 	c, _, err := s.conn(r, LevelRead)
 	if err != nil {
 		return err
 	}
-	sc, err := s.SQL(r.Context(), c)
+	if !s.relational(c) {
+		ci, err := s.Collection(r.Context(), c, catalogOf(r), chi.URLParam(r, "db"), chi.URLParam(r, "table"))
+		if err != nil {
+			return err
+		}
+		return web.OK(w, ci)
+	}
+	sc, err := s.SQLAt(r.Context(), c, catalogOf(r))
 	if err != nil {
 		return err
 	}
@@ -352,6 +386,32 @@ func (s *Service) hTable(srv *web.Server, w http.ResponseWriter, r *http.Request
 		return apperr.Wrap("meta_failed", err)
 	}
 	return web.OK(w, t)
+}
+
+// Collection 非关系库的结构（集合、索引、键）。
+func (s *Service) Collection(ctx context.Context, c *Connection, catalog, db, name string) (*driver.CollectionInfo, error) {
+	conn, _, err := s.OpenAt(ctx, c, catalog, false)
+	if err != nil {
+		return nil, err
+	}
+	sr, ok := conn.(driver.StructureReader)
+	if !ok {
+		return nil, apperr.Bad("该数据库类型不支持查看结构")
+	}
+	ci, err := sr.Collection(ctx, catalog, db, name)
+	if errors.Is(err, driver.ErrNotFound) {
+		return nil, apperr.NotFound("对象")
+	}
+	if err != nil {
+		return nil, apperr.Wrap("meta_failed", err)
+	}
+	if ci.Fields == nil {
+		ci.Fields = []driver.FieldStat{}
+	}
+	if ci.Indexes == nil {
+		ci.Indexes = []driver.CollectionIndex{}
+	}
+	return ci, nil
 }
 
 // Completion 结构快照：表 → 列（编辑器补全、智能体用）。
@@ -380,18 +440,40 @@ func (s *Service) Completion(ctx context.Context, sc driver.SQLConn, db string) 
 	return out, nil
 }
 
+// CompletionAt 编辑器补全用的结构快照（表 / 集合 → 列 / 字段）：关系库从库里读，非关系库交给驱动的 Completer。
+func (s *Service) CompletionAt(ctx context.Context, c *Connection, catalog, db string) (map[string][]string, error) {
+	if !s.relational(c) {
+		conn, _, err := s.OpenAt(ctx, c, catalog, false)
+		if err != nil {
+			return nil, err
+		}
+		cp, ok := conn.(driver.Completer)
+		if !ok {
+			return map[string][]string{}, nil
+		}
+		return cp.Completion(ctx, catalog, db)
+	}
+	sc, err := s.SQLAt(ctx, c, catalog)
+	if err != nil {
+		return nil, err
+	}
+	return s.Completion(ctx, sc, db)
+}
+
 func (s *Service) hCompletion(srv *web.Server, w http.ResponseWriter, r *http.Request) error {
 	c, _, err := s.conn(r, LevelRead)
 	if err != nil {
 		return err
 	}
-	sc, err := s.SQL(r.Context(), c)
+	m, err := s.CompletionAt(r.Context(), c, catalogOf(r), chi.URLParam(r, "db"))
 	if err != nil {
-		return err
-	}
-	m, err := s.Completion(r.Context(), sc, chi.URLParam(r, "db"))
-	if err != nil {
+		if _, ok := apperr.As(err); ok {
+			return err
+		}
 		return apperr.Wrap("meta_failed", err)
+	}
+	if m == nil {
+		m = map[string][]string{}
 	}
 	return web.OK(w, map[string]any{"tables": m})
 }
@@ -401,7 +483,10 @@ func (s *Service) hDDL(srv *web.Server, w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		return err
 	}
-	sc, err := s.SQL(r.Context(), c)
+	if err := s.needRelational(c); err != nil {
+		return err
+	}
+	sc, err := s.SQLAt(r.Context(), c, catalogOf(r))
 	if err != nil {
 		return err
 	}
@@ -415,10 +500,13 @@ func (s *Service) hDDL(srv *web.Server, w http.ResponseWriter, r *http.Request) 
 
 func (s *Service) hDesigner(srv *web.Server, w http.ResponseWriter, r *http.Request) error {
 	var req struct {
+		Catalog  string             `json:"catalog"`
 		Database string             `json:"db"`
 		Table    string             `json:"table"` // 空 = 新建
 		Design   driver.TableDesign `json:"design"`
-		Execute  bool               `json:"execute"`
+		// Spec 非关系库的设计（驱动自己的 JSON，见 driver.DesignRequest）
+		Spec    json.RawMessage `json:"spec"`
+		Execute bool            `json:"execute"`
 	}
 	if err := web.ReadJSON(r, &req); err != nil {
 		return err
@@ -431,7 +519,22 @@ func (s *Service) hDesigner(srv *web.Server, w http.ResponseWriter, r *http.Requ
 	if err != nil {
 		return err
 	}
-	sc, err := s.SQL(r.Context(), c)
+	if !s.relational(c) {
+		conn, _, err := s.OpenAt(r.Context(), c, req.Catalog, false)
+		if err != nil {
+			return err
+		}
+		dz, ok := conn.(driver.Designer)
+		if !ok {
+			return apperr.Bad("该数据库类型没有结构设计器")
+		}
+		plan, err := dz.PlanDesign(r.Context(), driver.DesignRequest{Catalog: req.Catalog, Database: req.Database, Table: req.Table, Spec: req.Spec})
+		if err != nil {
+			return apperr.Wrap("design_invalid", err)
+		}
+		return s.runPlan(srv, w, r, c, req.Catalog, "designer", req.Database+"."+req.Table, plan, req.Execute)
+	}
+	sc, err := s.SQLAt(r.Context(), c, req.Catalog)
 	if err != nil {
 		return err
 	}
@@ -448,7 +551,7 @@ func (s *Service) hDesigner(srv *web.Server, w http.ResponseWriter, r *http.Requ
 	if !req.Execute {
 		return web.OK(w, map[string]any{"statements": stmts})
 	}
-	cs, err := s.OpenConsole(r.Context(), web.UserOf(r), c, lvl, req.Database, audit.SrcUI, false, 0)
+	cs, err := s.OpenConsoleAt(r.Context(), web.UserOf(r), c, lvl, Target{Catalog: req.Catalog, Database: req.Database}, audit.SrcUI, false, 0)
 	if err != nil {
 		return err
 	}
@@ -465,6 +568,13 @@ func (s *Service) hData(srv *web.Server, w http.ResponseWriter, r *http.Request)
 	var q DataQuery
 	if err := web.ReadJSON(r, &q); err != nil {
 		return err
+	}
+	if !s.relational(c) {
+		page, err := s.BrowseData(r.Context(), web.UserOf(r), c, lvl, q)
+		if err != nil {
+			return err
+		}
+		return web.OK(w, page)
 	}
 	res, t, err := s.TableData(r.Context(), web.UserOf(r), c, lvl, q)
 	if err != nil {
@@ -501,6 +611,13 @@ func (s *Service) hApply(srv *web.Server, w http.ResponseWriter, r *http.Request
 	if err := web.ReadJSON(r, &req); err != nil {
 		return err
 	}
+	if !s.relational(c) {
+		res, err := s.ApplyData(r.Context(), web.UserOf(r), c, lvl, &req, web.ClientIP(r))
+		if err != nil {
+			return err
+		}
+		return web.OK(w, res)
+	}
 	res, err := s.Apply(r.Context(), web.UserOf(r), c, lvl, &req, web.ClientIP(r))
 	if err != nil {
 		return err
@@ -515,6 +632,7 @@ func (s *Service) hCell(srv *web.Server, w http.ResponseWriter, r *http.Request)
 		return err
 	}
 	var req struct {
+		Catalog  string         `json:"catalog"`
 		Database string         `json:"db"`
 		Table    string         `json:"table"`
 		Column   string         `json:"column"`
@@ -523,7 +641,14 @@ func (s *Service) hCell(srv *web.Server, w http.ResponseWriter, r *http.Request)
 	if err := web.ReadJSON(r, &req); err != nil {
 		return err
 	}
-	sc, err := s.SQL(r.Context(), c)
+	if !s.relational(c) {
+		v, col, err := s.ReadCellData(r.Context(), c, driver.CellRequest{Catalog: req.Catalog, Database: req.Database, Table: req.Table, Column: req.Column, Key: req.Key})
+		if err != nil {
+			return err
+		}
+		return web.OK(w, map[string]any{"value": v, "column": col})
+	}
+	sc, err := s.SQLAt(r.Context(), c, req.Catalog)
 	if err != nil {
 		return err
 	}
@@ -555,13 +680,13 @@ func (s *Service) hCell(srv *web.Server, w http.ResponseWriter, r *http.Request)
 		args = append(args, v)
 	}
 	stmt := "SELECT " + sc.QuoteIdent(req.Column) + " FROM " + qualified(sc, req.Database, req.Table) + " WHERE " + strings.Join(conds, " AND ")
-	cs, err := s.OpenConsole(r.Context(), web.UserOf(r), c, lvl, "", audit.SrcGrid, true, 0)
+	cs, err := s.OpenConsoleAt(r.Context(), web.UserOf(r), c, lvl, Target{Catalog: req.Catalog}, audit.SrcGrid, true, 0)
 	if err != nil {
 		return err
 	}
 	defer s.CloseConsole(cs.ID)
-	cs.S.CellLimit = 16 << 20
-	res, err := cs.S.Exec(r.Context(), stmt, args, 1)
+	cs.Q.SetCellLimit(16 << 20)
+	res, err := cs.Q.Exec(r.Context(), stmt, args, 1)
 	if err != nil {
 		return apperr.Wrap("query_failed", err)
 	}
@@ -577,15 +702,17 @@ func (s *Service) hSessionOpen(srv *web.Server, w http.ResponseWriter, r *http.R
 		return err
 	}
 	var req struct {
+		Catalog  string `json:"catalog"`
 		Database string `json:"db"`
 		ReadOnly bool   `json:"read_only"`
 	}
 	_ = web.ReadJSON(r, &req)
-	cs, err := s.OpenConsole(r.Context(), web.UserOf(r), c, lvl, req.Database, audit.SrcUI, req.ReadOnly, 0)
+	cs, err := s.OpenConsoleAt(r.Context(), web.UserOf(r), c, lvl, Target{Catalog: req.Catalog, Database: req.Database}, audit.SrcUI, req.ReadOnly, 0)
 	if err != nil {
 		return err
 	}
-	return web.OK(w, map[string]any{"id": cs.ID, "read_only": cs.ReadOnly, "dialect": cs.Dialect, "database": cs.S.Database(r.Context())})
+	return web.OK(w, map[string]any{"id": cs.ID, "read_only": cs.ReadOnly, "dialect": cs.Dialect, "language": cs.Language, "model": cs.Model,
+		"catalog": cs.Catalog, "database": cs.Q.Database(r.Context())})
 }
 
 func (s *Service) console(r *http.Request) (*Console, *Connection, error) {
@@ -608,6 +735,8 @@ func (s *Service) hExecute(srv *web.Server, w http.ResponseWriter, r *http.Reque
 		return err
 	}
 	var req struct {
+		// Text 查询文本（该连接的查询语言）；SQL 是旧字段名，继续接受。
+		Text        string `json:"text"`
 		SQL         string `json:"sql"`
 		MaxRows     int    `json:"max_rows"`
 		StopOnError *bool  `json:"stop_on_error"`
@@ -615,21 +744,25 @@ func (s *Service) hExecute(srv *web.Server, w http.ResponseWriter, r *http.Reque
 	if err := web.ReadJSON(r, &req); err != nil {
 		return err
 	}
-	if strings.TrimSpace(req.SQL) == "" {
+	text := req.Text
+	if strings.TrimSpace(text) == "" {
+		text = req.SQL
+	}
+	if strings.TrimSpace(text) == "" {
 		return apperr.Bad("没有要执行的语句")
 	}
 	stop := true
 	if req.StopOnError != nil {
 		stop = *req.StopOnError
 	}
-	results := s.Exec(r.Context(), cs, req.SQL, ExecOptions{MaxRows: req.MaxRows, StopOnError: stop, Source: audit.SrcUI, IP: web.ClientIP(r)})
+	results := s.Exec(r.Context(), cs, text, ExecOptions{MaxRows: req.MaxRows, StopOnError: stop, Source: audit.SrcUI, IP: web.ClientIP(r)})
 	if len(results) == 1 && results[0].Kind == "rows" {
 		s.EditableForQuery(r.Context(), c, cs, results[0])
 		if results[0].Editable != nil && results[0].Editable.OK && cs.ReadOnly {
 			results[0].Editable = &driver.Editable{OK: false, Reason: "当前是只读会话"}
 		}
 	}
-	return web.OK(w, map[string]any{"results": results, "in_tx": cs.S.InTx(), "database": cs.S.Database(r.Context())})
+	return web.OK(w, map[string]any{"results": results, "in_tx": cs.Q.InTx(), "database": cs.Q.Database(r.Context())})
 }
 
 func (s *Service) hFetch(srv *web.Server, w http.ResponseWriter, r *http.Request) error {
@@ -644,7 +777,7 @@ func (s *Service) hFetch(srv *web.Server, w http.ResponseWriter, r *http.Request
 	if req.N <= 0 || req.N > 10000 {
 		req.N = 500
 	}
-	rows, more, err := cs.S.Fetch(r.Context(), req.N)
+	rows, more, err := cs.Q.Fetch(r.Context(), req.N)
 	if err != nil {
 		return apperr.Wrap("fetch_failed", err)
 	}
@@ -659,7 +792,7 @@ func (s *Service) hCancel(srv *web.Server, w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		return err
 	}
-	if err := cs.S.Cancel(r.Context()); err != nil {
+	if err := cs.Q.Cancel(r.Context()); err != nil {
 		return apperr.Wrap("cancel_failed", err)
 	}
 	return web.OK(w, map[string]any{"ok": true})
@@ -676,7 +809,7 @@ func (s *Service) hUse(srv *web.Server, w http.ResponseWriter, r *http.Request) 
 	if err := web.ReadJSON(r, &req); err != nil {
 		return err
 	}
-	if err := cs.S.Use(r.Context(), req.Database); err != nil {
+	if err := cs.Q.Use(r.Context(), req.Database); err != nil {
 		return apperr.Wrap("use_failed", err)
 	}
 	return web.OK(w, map[string]any{"database": req.Database})
@@ -688,16 +821,32 @@ func (s *Service) hExplain(srv *web.Server, w http.ResponseWriter, r *http.Reque
 		return err
 	}
 	var req struct {
-		SQL string `json:"sql"`
+		Text string `json:"text"`
+		SQL  string `json:"sql"` // 旧字段名
 	}
 	if err := web.ReadJSON(r, &req); err != nil {
 		return err
 	}
-	sc, err := s.SQL(r.Context(), c)
+	text := req.Text
+	if strings.TrimSpace(text) == "" {
+		text = req.SQL
+	}
+	if cs.S == nil {
+		ex, ok := cs.Q.(driver.Explainer)
+		if !ok {
+			return apperr.Bad("该数据库类型不支持执行计划")
+		}
+		format, res, err := ex.Explain(r.Context(), strings.TrimSpace(text))
+		if err != nil {
+			return apperr.Wrap("explain_failed", err)
+		}
+		return web.OK(w, map[string]any{"format": format, "result": res})
+	}
+	sc, err := s.SQLAt(r.Context(), c, cs.Catalog)
 	if err != nil {
 		return err
 	}
-	stmt, format := sc.ExplainSQL(strings.TrimRight(strings.TrimSpace(req.SQL), ";"))
+	stmt, format := sc.ExplainSQL(strings.TrimRight(strings.TrimSpace(text), ";"))
 	res, err := cs.S.Exec(r.Context(), stmt, nil, 2000)
 	if err != nil {
 		return apperr.Wrap("explain_failed", err)
@@ -710,13 +859,37 @@ func (s *Service) hState(srv *web.Server, w http.ResponseWriter, r *http.Request
 	if err != nil {
 		return err
 	}
-	return web.OK(w, map[string]any{"in_tx": cs.S.InTx(), "running": cs.S.Running(), "read_only": cs.ReadOnly, "database": cs.S.Database(r.Context())})
+	return web.OK(w, map[string]any{"in_tx": cs.Q.InTx(), "running": cs.Q.Running(), "read_only": cs.ReadOnly, "database": cs.Q.Database(r.Context())})
+}
+
+// hDocument 取当前结果集第 row 行的整篇文档（非关系库的值面板与 JSON 视图）。
+func (s *Service) hDocument(srv *web.Server, w http.ResponseWriter, r *http.Request) error {
+	cs, _, err := s.console(r)
+	if err != nil {
+		return err
+	}
+	ds, ok := cs.Q.(driver.DocumentSession)
+	if !ok {
+		return apperr.Bad("该会话的结果不是文档")
+	}
+	row := web.QueryInt(r, "row", -1)
+	if row < 0 {
+		return apperr.Bad("请指定行号 row")
+	}
+	doc, err := ds.Document(r.Context(), row)
+	if errors.Is(err, driver.ErrNotFound) {
+		return apperr.NotFound("行")
+	}
+	if err != nil {
+		return apperr.Wrap("document_failed", err)
+	}
+	return web.OK(w, map[string]any{"document": doc})
 }
 
 func (s *Service) hSessionClose(srv *web.Server, w http.ResponseWriter, r *http.Request) error {
 	cs, err := s.Console(web.UserOf(r), chi.URLParam(r, "sid"))
 	if err == nil {
-		if cs.S.InTx() {
+		if cs.Q.InTx() {
 			srv.AuditR(r, audit.Entry{Action: "sql.tx_rolled_back_close", WorkspaceID: cs.WorkspaceID, ConnectionID: cs.ConnID}, nil)
 		}
 		s.CloseConsole(cs.ID)
@@ -740,14 +913,13 @@ func (s *Service) hHistory(srv *web.Server, w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Service) hMonitor(srv *web.Server, w http.ResponseWriter, r *http.Request) error {
-	// 进程列表与慢查询里有其他会话的 SQL 原文，只给连接管理者看
-	min := LevelRead
-	if what := chi.URLParam(r, "what"); what == "processes" || what == "slow" {
-		min = LevelManage
-	}
-	c, _, err := s.conn(r, min)
+	c, lvl, err := s.conn(r, LevelRead)
 	if err != nil {
 		return err
+	}
+	// 进程列表与慢查询里有其他会话的命令原文，只给连接管理者看（通用监控另按分区的 manage 标记）
+	if what := chi.URLParam(r, "what"); (what == "processes" || what == "slow") && !LevelAtLeast(lvl, LevelManage) {
+		return apperr.Forbidden("你对这个连接没有足够的权限")
 	}
 	conn, err := s.Open(r.Context(), c)
 	if err != nil {
@@ -755,6 +927,9 @@ func (s *Service) hMonitor(srv *web.Server, w http.ResponseWriter, r *http.Reque
 	}
 	m, ok := conn.(driver.Monitor)
 	if !ok {
+		if mp, ok := conn.(driver.MonitorProvider); ok {
+			return s.monitorGeneric(w, r, mp, lvl)
+		}
 		return apperr.Bad("该数据库类型不支持监控")
 	}
 	ctx := r.Context()

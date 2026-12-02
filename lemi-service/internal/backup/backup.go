@@ -475,33 +475,85 @@ func (s *Service) TargetUsage(ctx context.Context, wsID string) (map[string]map[
 
 // WSSettings 是空间级备份设置。
 type WSSettings struct {
+	// VerifyConnectionID 还原校验用的 MySQL 连接（旧字段，等同 VerifyConnections["mysql"]）。
 	VerifyConnectionID string `json:"verify_connection_id"`
+	// VerifyConnections 其他驱动的校验连接：驱动 ID → 连接 ID（PostgreSQL、MongoDB、Redis、Elasticsearch 各一个，
+	// 必须是本空间同类型、非只读的连接）。不需要校验连接的驱动（SQLite）不填。
+	VerifyConnections map[string]string `json:"verify_connections"`
 }
+
+// VerifyConnectionFor 某个驱动的校验连接 ID。
+func (w WSSettings) VerifyConnectionFor(driverID string) string {
+	if driverID == "mysql" {
+		return w.VerifyConnectionID
+	}
+	return w.VerifyConnections[driverID]
+}
+
+// verifyKey 其他驱动校验连接的设置键（MySQL 仍在 backup_settings 表里）。
+func verifyKey(wsID string) string { return "backup.verify_connections:" + wsID }
 
 // GetWSSettings 读空间设置。
 func (s *Service) GetWSSettings(ctx context.Context, wsID string) WSSettings {
 	var v string
 	_ = s.Store.GetW(ctx, &v, `SELECT verify_connection_id FROM backup_settings WHERE workspace_id = ?`, wsID)
-	return WSSettings{VerifyConnectionID: v}
+	out := WSSettings{VerifyConnectionID: v, VerifyConnections: map[string]string{}}
+	_, _ = s.Settings.GetJSON(ctx, verifyKey(wsID), &out.VerifyConnections)
+	if out.VerifyConnections == nil {
+		out.VerifyConnections = map[string]string{}
+	}
+	return out
 }
 
-// SetWSSettings 保存空间设置（校验连接必须是本空间的 MySQL 连接）。
-func (s *Service) SetWSSettings(ctx context.Context, wsID string, in WSSettings) error {
-	if in.VerifyConnectionID != "" {
-		c, err := s.Conns.Get(ctx, in.VerifyConnectionID)
-		if err != nil || c.WorkspaceID != wsID {
-			return apperr.Bad("校验连接不存在")
-		}
-		if c.Driver != "mysql" {
+// checkVerifyConn 校验连接必须是本空间、指定驱动、非只读的连接。
+func (s *Service) checkVerifyConn(ctx context.Context, wsID, driverID, id string) error {
+	c, err := s.Conns.Get(ctx, id)
+	if err != nil || c.WorkspaceID != wsID {
+		return apperr.Bad("校验连接不存在")
+	}
+	if c.Driver != driverID {
+		if driverID == "mysql" {
 			return apperr.Bad("校验连接必须是 MySQL / MariaDB 连接")
 		}
-		if c.ReadOnly {
-			return apperr.Bad("校验连接不能是只读连接（需要建临时库）")
+		return apperr.Bad("%s 的校验连接必须是 %s 连接", driverName(driverID), driverName(driverID))
+	}
+	if c.ReadOnly {
+		return apperr.Bad("校验连接不能是只读连接（需要建临时库）")
+	}
+	return nil
+}
+
+// SetWSSettings 保存空间设置（MySQL 校验连接必须是本空间的 MySQL 连接；其他驱动的校验连接必须是同类型连接，
+// 且该驱动的备份需要校验连接）。VerifyConnections 为 nil 时保持原值。
+func (s *Service) SetWSSettings(ctx context.Context, wsID string, in WSSettings) error {
+	if in.VerifyConnectionID != "" {
+		if err := s.checkVerifyConn(ctx, wsID, "mysql", in.VerifyConnectionID); err != nil {
+			return err
+		}
+	}
+	var others map[string]string
+	if in.VerifyConnections != nil {
+		others = map[string]string{}
+		for drv, id := range in.VerifyConnections {
+			id = strings.TrimSpace(id)
+			if drv == "mysql" || id == "" {
+				continue
+			}
+			if k, ok := KitFor(drv); !ok || !k.VerifyConnection {
+				return apperr.Bad("%s 的备份不需要校验连接", drv)
+			}
+			if err := s.checkVerifyConn(ctx, wsID, drv, id); err != nil {
+				return err
+			}
+			others[drv] = id
 		}
 	}
 	_, err := s.Store.Exec(ctx, `INSERT INTO backup_settings (workspace_id, verify_connection_id, updated_at) VALUES (?,?,?)
 		ON CONFLICT(workspace_id) DO UPDATE SET verify_connection_id = excluded.verify_connection_id, updated_at = excluded.updated_at`, wsID, in.VerifyConnectionID, store.Now())
-	return err
+	if err != nil || others == nil {
+		return err
+	}
+	return s.Settings.SetJSON(ctx, verifyKey(wsID), others)
 }
 
 // ---------------- 实时推送 ----------------

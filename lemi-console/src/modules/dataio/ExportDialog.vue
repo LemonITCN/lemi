@@ -1,5 +1,6 @@
 <script setup lang="ts">
 // 导出表数据或查询结果：CSV / TSV / Excel / JSON / SQL INSERT / Markdown，由服务端流式生成一次性下载链接。
+// 非关系库没有 SQL INSERT，另有 NDJSON（每行一篇文档）；JSON 里嵌套对象原样、特殊类型写成 Extended JSON。
 import { computed, ref } from 'vue'
 import Modal from '@/components/ui/Modal.vue'
 import Btn from '@/components/ui/Btn.vue'
@@ -10,16 +11,17 @@ import InfoTip from '@/components/ui/InfoTip.vue'
 import { api, downloadURL } from '@/api/client'
 import type { Conn } from '@/stores/conns'
 import { useToast } from '@/stores/toast'
+import { isRelational } from '@/lib/dialect'
 import { errorText, i18n } from '@/i18n'
 
-const props = defineProps<{ conn: Conn; database: string; table?: string; where?: string; orderBy?: string; sql?: string; onDone: (v?: boolean) => void }>()
+const props = defineProps<{ conn: Conn; database: string; table?: string; where?: string; orderBy?: string; sql?: string; catalog?: string; projection?: string; onDone: (v?: boolean) => void }>()
 const toast = useToast()
 const t = i18n.global.t
 const open = ref(true)
 
-const formats = ['csv', 'tsv', 'xlsx', 'json', 'sql', 'markdown'] as const
-type Fmt = typeof formats[number]
-const format = ref<Fmt>(remembered())
+const relational = isRelational(props.conn)
+const formats: string[] = relational ? ['csv', 'tsv', 'xlsx', 'json', 'sql', 'markdown'] : ['csv', 'tsv', 'xlsx', 'json', 'ndjson', 'markdown']
+const format = ref<string>(remembered())
 const scope = ref<'filtered' | 'all'>('filtered')
 const header = ref(true)
 const nullText = ref('')
@@ -28,16 +30,16 @@ const maxRows = ref('')
 const filename = ref('')
 const busy = ref(false)
 
-const hasFilter = computed(() => !props.sql && !!props.table && !!(props.where?.trim() || props.orderBy?.trim()))
+const hasFilter = computed(() => !props.sql && !!props.table && !!(props.where?.trim() || props.orderBy?.trim() || props.projection?.trim()))
 const title = computed(() => (props.table && !props.sql ? t('dataio.exportTitle', { name: props.table }) : t('dataio.exportResultTitle')))
 const fmtOptions = computed(() => formats.map((f) => ({ value: f, label: t('dataio.formats.' + f) })))
 
-function remembered(): Fmt {
+function remembered(): string {
   try {
-    const v = localStorage.getItem('lemi.export.format') as Fmt
+    const v = localStorage.getItem('lemi.export.format') || ''
     if (formats.includes(v)) return v
   } catch {}
-  return 'csv'
+  return relational ? 'csv' : 'json'
 }
 
 function close(v?: boolean) {
@@ -50,12 +52,14 @@ async function run() {
   try { localStorage.setItem('lemi.export.format', format.value) } catch {}
   try {
     const body: Record<string, any> = { db: props.database, format: format.value, header: header.value, null_text: nullText.value }
-    if (props.sql) body.sql = props.sql
+    if (props.catalog) body.catalog = props.catalog
+    if (props.sql) body.text = props.sql
     else {
       body.table = props.table
       if (scope.value === 'filtered') {
         body.where = props.where || ''
         body.order_by = props.orderBy || ''
+        if (props.projection?.trim()) body.projection = props.projection
       }
     }
     if (format.value === 'sql') body.sql_table = sqlTable.value.trim() || props.table || 'result'
@@ -86,13 +90,13 @@ async function run() {
       <div v-if="hasFilter" class="lm-field">
         <span class="lm-label">{{ $t('dataio.scope') }}</span>
         <Segmented v-model="scope" :options="[{ value: 'filtered', label: $t('dataio.scopeFiltered') }, { value: 'all', label: $t('dataio.scopeAll') }]" />
-        <code v-if="scope === 'filtered' && where" class="cond lm-ellipsis">WHERE {{ where }}</code>
+        <code v-if="scope === 'filtered' && where" class="cond lm-ellipsis">{{ relational ? 'WHERE ' : '' }}{{ where }}</code>
       </div>
       <label v-if="format === 'csv' || format === 'tsv' || format === 'xlsx'" class="row">
         <span>{{ $t('dataio.header') }}</span><Switch v-model="header" />
       </label>
       <div class="lm-form">
-        <TextField v-if="format !== 'json' && format !== 'sql'" v-model="nullText" :label="$t('dataio.nullText')" :placeholder="$t('dataio.nullTextPh')" size="sm" mono />
+        <TextField v-if="format !== 'json' && format !== 'sql' && format !== 'ndjson'" v-model="nullText" :label="$t('dataio.nullText')" :placeholder="$t('dataio.nullTextPh')" size="sm" mono />
         <TextField v-if="format === 'sql'" v-model="sqlTable" :label="$t('dataio.sqlTable')" size="sm" mono />
         <TextField v-model="maxRows" :label="$t('dataio.maxRows')" :placeholder="$t('dataio.maxRowsPh')" type="number" size="sm" />
         <TextField v-model="filename" :label="$t('dataio.filename')" :placeholder="$t('dataio.filenamePh')" size="sm" class="full" />

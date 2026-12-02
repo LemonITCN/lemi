@@ -130,18 +130,3 @@ func encodeText(s string, limit int) any {
 	}
 	return s
 }
-
-// CellText 把编码后的单元格转成纯文本（给智能体看）。
-func CellText(v any) string {
-	switch x := v.(type) {
-	case nil:
-		return "NULL"
-	case string:
-		return x
-	case BinValue:
-		return "0x(" + strconv.Itoa(x.Len) + " 字节二进制)"
-	case TruncValue:
-		return x.Text + "…（共 " + strconv.Itoa(x.Len) + " 字节，已截断）"
-	}
-	return ""
-}

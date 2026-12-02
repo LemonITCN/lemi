@@ -4,4 +4,6 @@ export default {
   placeholder: 'Write SQL here; ⌘/Ctrl + Enter runs the statement at the cursor', result: 'Result', error: 'Error', exec: 'Statement', affected: '{n} rows affected', fetchMore: 'Load more',
   emptyHint: 'Results appear here', txLost: 'The session expired; the open transaction was rolled back', prodDanger: 'Run a dangerous statement on production?', prodDangerHint: '“{name}” is production and the SQL contains DROP, TRUNCATE, or UPDATE/DELETE without WHERE.',
   runAnyway: 'Run anyway', formatFailed: 'Format failed: ', selectInConsole: 'Query in console',
+  placeholderOther: '⌘/Ctrl + Enter runs the statement at the cursor, e.g. {example}', placeholderPlain: '⌘/Ctrl + Enter runs the statement at the cursor',
+  viewTable: 'Table', viewTree: 'Tree', viewDocument: 'View whole document', document: 'Document',
 }

@@ -4,4 +4,7 @@ export default {
   placeholder: '在这里写 SQL，⌘/Ctrl + Enter 执行光标所在语句', result: '结果', error: '错误', exec: '执行', affected: '影响 {n} 行', fetchMore: '加载更多',
   emptyHint: '执行结果显示在这里', txLost: '会话已失效，未提交的事务已回滚', prodDanger: '在生产库执行危险语句？', prodDangerHint: '「{name}」是生产环境，语句里有 DROP、TRUNCATE 或没有 WHERE 的 UPDATE/DELETE。',
   runAnyway: '仍然执行', formatFailed: '格式化失败：', selectInConsole: '在控制台查询',
+  // 非 SQL 的查询语言（mongo、redis、es…）
+  placeholderOther: '⌘/Ctrl + Enter 执行光标所在语句，例如：{example}', placeholderPlain: '⌘/Ctrl + Enter 执行光标所在语句',
+  viewTable: '表格', viewTree: '树', viewDocument: '查看整篇文档', document: '整篇文档',
 }
