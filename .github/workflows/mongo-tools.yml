@@ -1,0 +1,189 @@
+# 手动触发：从 MongoDB 官方下载 Database Tools 各平台归档 → 按官方 release.json 里的 SHA-256 校验
+# → 用 scripts/extract-mongo-tools.sh 只取 mongodump、mongorestore（可复现打包）→ 与仓库清单里已有的 SHA-256 核对
+# → 发布到本仓库 tools-mongo-<版本> Release，并汇总出 lemi-service/internal/dumptools/manifest.json 的 families.mongo 片段
+# （docs/drivers/mongodb.md §11.3）。
+#
+# 打包是可复现的：仓库里的清单条目是在同样的环境（ubuntu-24.04 的 GNU tar 与 gzip）里预先算好的，
+# 这里重新打包后逐个核对，不一致就失败、不发布（以免已经发布的 Lemi 清单与 Release 里的文件对不上）。
+# 已发布的包视为不可变：Release 里已有同名文件时默认沿用旧文件；确实要换文件时勾选 replace_assets。
+#
+# 平台与官方构建的对应（官方的 Linux 程序是静态链接的 Go 程序，选 glibc 最老的构建以兼容旧系统）：
+#   linux-amd64 → rhel70-x86_64   linux-arm64 → amazon2-aarch64   darwin-arm64 → macos-arm64
+#   darwin-amd64 → macos-x86_64   windows-amd64 → windows-x86_64
+
+name: mongo-tools
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Database Tools 版本，如 100.20.1；留空用默认值"
+        required: false
+        default: ""
+        type: string
+      replace_assets:
+        description: "覆盖 Release 里已有的同名文件（会让已发布 Lemi 清单里的 SHA-256 失效，一般不要勾）"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mongo-tools
+  cancel-in-progress: false
+
+env:
+  # 2026-12-02 在 https://downloads.mongodb.org/tools/db/release.json 核实的最新版
+  DEFAULT_VERSION: "100.20.1"
+  FEED_URL: "https://downloads.mongodb.org/tools/db/release.json"
+  PLATFORMS: >-
+    linux-amd64=rhel70-x86_64
+    linux-arm64=amazon2-aarch64
+    darwin-arm64=macos-arm64
+    darwin-amd64=macos-x86_64
+    windows-amd64=windows-x86_64
+
+jobs:
+  build:
+    name: 提取并发布
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      INPUT_VERSION: ${{ inputs.version }}
+      REPLACE_ASSETS: ${{ inputs.replace_assets }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: 解析版本与官方校验值
+        run: |
+          set -euo pipefail
+          V=${INPUT_VERSION:-}
+          [ -n "${V}" ] || V=${DEFAULT_VERSION}
+          printf '%s' "${V}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::版本号格式不对：${V}"; exit 1; }
+          mkdir -p "${RUNNER_TEMP}/feed" "${RUNNER_TEMP}/dl" "${RUNNER_TEMP}/out"
+          curl -fsSL --retry 5 --retry-all-errors -o "${RUNNER_TEMP}/feed/release.json" "${FEED_URL}"
+          {
+            echo "VERSION=${V}"
+            echo "FEED=${RUNNER_TEMP}/feed/release.json"
+            echo "DL=${RUNNER_TEMP}/dl"
+            echo "OUT=${RUNNER_TEMP}/out"
+          } >> "${GITHUB_ENV}"
+
+      - name: 下载、校验、提取
+        run: |
+          set -euo pipefail
+          for pair in ${PLATFORMS}; do
+            platform=${pair%%=*}
+            build=${pair#*=}
+            os=${build%-*}
+            arch=${build##*-}
+            # release.json：versions[].downloads[]，name 为系统名，arch 为架构，archive.url / archive.sha256
+            read -r url sha < <(jq -r --arg v "${VERSION}" --arg n "${os}" --arg a "${arch}" \
+              '.versions[] | select(.version == $v) | .downloads[] | select(.name == $n and .arch == $a) | "\(.archive.url) \(.archive.sha256)"' "${FEED}" | head -n 1) || true
+            if [ -z "${url:-}" ] || [ "${url}" = "null" ]; then
+              # 不是最新版时 release.json 里没有，改用官方下载站的 .sha256 文件
+              ext=tgz
+              case "${os}" in macos | windows) ext=zip ;; esac
+              url="https://fastdl.mongodb.org/tools/db/mongodb-database-tools-${build}-${VERSION}.${ext}"
+              sha=$(curl -fsSL --retry 5 --retry-all-errors "${url}.sha256" | awk '{ print $1 }') || true
+            fi
+            printf '%s' "${sha:-}" | grep -Eq '^[0-9a-f]{64}$' || { echo "::error::拿不到 ${build} ${VERSION} 的官方 SHA-256"; exit 1; }
+            d="${DL}/${build}"
+            mkdir -p "${d}"
+            f="${d}/$(basename "${url}")"
+            echo "下载 ${url}"
+            curl -fSL --retry 5 --retry-all-errors --connect-timeout 30 -o "${f}" "${url}"
+            got=$(sha256sum "${f}" | awk '{ print $1 }')
+            [ "${got}" = "${sha}" ] || { echo "::error::$(basename "${f}") 的 SHA-256 与官方不符（官方 ${sha}，实际 ${got}）"; exit 1; }
+            MONGO_ARCHIVE_URL="${url}" MONGO_ARCHIVE_SHA256="${sha}" bash scripts/extract-mongo-tools.sh "${f}" "${platform}" "${VERSION}" "${OUT}"
+          done
+          ls -l "${OUT}"
+
+      - name: 与仓库清单核对
+        run: |
+          set -euo pipefail
+          cur=lemi-service/internal/dumptools/manifest.json
+          bad=0
+          for frag in "${OUT}"/manifest-*.json; do
+            p=$(jq -r .platform "${frag}")
+            sha=$(jq -r .sha256 "${frag}")
+            want=$(jq -r --arg v "${VERSION}" --arg p "${p}" '(.families.mongo.versions // [])[] | select(.version == $v) | .files[$p].sha256 // empty' "${cur}")
+            if [ -n "${want}" ] && [ "${want}" != "${sha}" ]; then
+              echo "::error::${p}：重新打包的 SHA-256（${sha}）与仓库清单（${want}）不一致"
+              bad=1
+            fi
+          done
+          if [ "${bad}" = 1 ] && [ "${REPLACE_ASSETS}" != "true" ]; then
+            echo "::error::打包结果与仓库清单不一致，不发布。确认要以本次结果为准时勾选 replace_assets，并用汇总的清单更新仓库"
+            exit 1
+          fi
+
+      - name: 发布到 Release
+        run: |
+          set -euo pipefail
+          tag="tools-mongo-${VERSION}"
+          if ! gh release view "${tag}" >/dev/null 2>&1; then
+            # 不能成为仓库的“最新版本”，否则会干扰 Lemi 在线升级对最新正式版的判断
+            gh release create "${tag}" --title "MongoDB Database Tools ${VERSION}（mongodump / mongorestore）" \
+              --notes "正在上传……" --target "${GITHUB_SHA}" --latest=false
+          fi
+          existing=$(gh release view "${tag}" --json assets --jq '.assets[].name')
+          for frag in "${OUT}"/manifest-*.json; do
+            name=$(jq -r .name "${frag}")
+            if grep -qxF -- "${name}" <<<"${existing}" && [ "${REPLACE_ASSETS}" != "true" ]; then
+              echo "${tag} 已有 ${name}，沿用已发布的文件"
+              continue
+            fi
+            gh release upload "${tag}" "${OUT}/${name}" --clobber
+          done
+          {
+            echo "从 MongoDB Database Tools ${VERSION} 官方归档中提取的 \`mongodump\` 与 \`mongorestore\`（未做改动），供 Lemi 下载使用（docs/drivers/mongodb.md §11.3）。"
+            echo
+            echo "| 平台 | 文件 | SHA-256 |"
+            echo "|---|---|---|"
+            for frag in "${OUT}"/manifest-*.json; do
+              printf '| %s | %s | `%s` |\n' "$(jq -r .platform "${frag}")" "$(jq -r .name "${frag}")" "$(jq -r .sha256 "${frag}")"
+            done
+            echo
+            echo "**许可证**：Apache License 2.0。每个包内附官方的 \`LICENSE.md\`、\`THIRD-PARTY-NOTICES\` 与说明来源的 \`README-lemi.txt\`。源代码：https://github.com/mongodb/mongo-tools/tree/${VERSION}"
+            echo
+            echo "---"
+            echo
+            echo "\`mongodump\` and \`mongorestore\` from the official MongoDB Database Tools ${VERSION} archives, unmodified, for Lemi. Apache License 2.0."
+          } > notes.md
+          gh release edit "${tag}" --notes-file notes.md
+
+      - name: 汇总清单片段
+        run: |
+          set -euo pipefail
+          frag=$(jq -cs --arg v "${VERSION}" '{version: $v, series: ($v | split(".")[0:2] | join(".")), tag: ("tools-mongo-" + $v),
+            files: (map({key: .platform, value: {name, sha256}}) | from_entries)}' "${OUT}"/manifest-*.json)
+          cur=lemi-service/internal/dumptools/manifest.json
+          jq --indent 2 --argjson f "${frag}" '.families = ((.families // {}) + {mongo: {versions: ([(.families.mongo.versions // [])[] | select(.version != $f.version)] + [$f])}})' "${cur}" > manifest.json
+          {
+            echo "## MongoDB Database Tools ${VERSION}"
+            echo
+            echo '```json'
+            echo "${frag}" | jq .
+            echo '```'
+            echo
+            echo "合并后的完整清单见产物 dumptools-manifest（可直接替换 \`lemi-service/internal/dumptools/manifest.json\`）。"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: 上传清单
+        uses: actions/upload-artifact@v7
+        with:
+          name: dumptools-manifest
+          path: manifest.json
+          if-no-files-found: error
