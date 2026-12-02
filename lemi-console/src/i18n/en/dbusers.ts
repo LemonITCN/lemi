@@ -15,5 +15,6 @@ export default {
   prodTitle: 'Change accounts on a production connection?', prodHint: '“{name}” is a production connection; these statements run immediately.',
   dropWarn: 'The account can no longer log in once dropped; existing sessions are not closed.',
   createdHint: 'Account created. The password is shown only here; store it safely.', account: 'Account',
-  err: { user: 'Enter a user name', password: 'The password needs at least {n} characters', privs: 'Choose at least one privilege' },
+  err: { user: 'Enter a user name', password: 'The password needs at least {n} characters', privs: 'Choose at least one privilege', field: 'Fill in “{field}”' },
+  detail: 'Grants and rules', noDetail: 'No grants or rules', copyDetail: 'Copy grants and rules', opDone: 'Done: {op}', stepFailed: 'Step {n} failed ({applied} earlier steps were applied): {err}',
 }

@@ -6,7 +6,7 @@ export default {
   exportTitle: 'Export “{name}”', exportResultTitle: 'Export query result', format: 'Format', scope: 'Rows', scopeFiltered: 'Current filter', scopeAll: 'Whole table',
   header: 'Column names in first row', nullText: 'Write NULL as', nullTextPh: 'Empty cell when blank', sqlTable: 'Table name for INSERT', maxRows: 'Max rows', maxRowsPh: 'No limit',
   filename: 'File name', filenamePh: 'Table name plus time by default', exporting: 'Preparing download…', exportStarted: 'Downloading {file}',
-  formats: { csv: 'CSV', tsv: 'TSV', xlsx: 'Excel', json: 'JSON', sql: 'SQL INSERT', markdown: 'Markdown' },
+  formats: { csv: 'CSV', tsv: 'TSV', xlsx: 'Excel', json: 'JSON', ndjson: 'NDJSON', sql: 'SQL INSERT', markdown: 'Markdown' },
   exportHint: 'The file is streamed by the server, so large tables do not fill memory. The download link works once.',
 
   dumpTitle: 'Export SQL file · {db}', content: 'Content', both: 'Structure and data', structureOnly: 'Structure only', dataOnly: 'Data only',
@@ -30,6 +30,9 @@ export default {
   errorPolicy: 'On error', rollbackAll: 'Roll back everything', skipBadRows: 'Skip failing rows', doImport: 'Import', importing: 'Importing…',
   imported: '{n} rows imported', importedWithFailed: '{n} rows imported, {f} skipped', importErrors: 'Failed rows', duration: '{ms} ms',
   expired: 'The uploaded file expired, choose it again', noMapping: 'Map at least one column', reupload: 'Choose again', generated: 'generated',
+  importFileTypesDocs: 'JSON (array of documents), NDJSON (one per line), CSV, TSV (UTF-8) and Excel (.xlsx).', stepOptions: 'Options',
+  docsAsIs: 'JSON documents are written as they are; no field mapping needed.', stopOnErrorDocs: 'Stop (imported documents stay)', skipBadDocs: 'Skip failing documents',
+  importedDocs: '{n} documents imported', importedDocsWithFailed: '{n} documents imported, {f} skipped',
 
   truncateTitle: 'Truncate table “{name}”?', truncateHint: 'All rows are deleted; the structure stays. This cannot be undone.',
   dropTitle: 'Drop table “{name}”?', dropHint: 'The structure and all rows are deleted. This cannot be undone.',

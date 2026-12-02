@@ -8,7 +8,7 @@ export default {
   exportTitle: '导出「{name}」', exportResultTitle: '导出查询结果', format: '格式', scope: '范围', scopeFiltered: '当前筛选条件', scopeAll: '整张表',
   header: '第一行写列名', nullText: 'NULL 写成', nullTextPh: '留空表示空单元格', sqlTable: 'INSERT 的表名', maxRows: '最多行数', maxRowsPh: '不限',
   filename: '文件名', filenamePh: '默认按表名加时间', exporting: '正在准备下载…', exportStarted: '已开始下载 {file}',
-  formats: { csv: 'CSV', tsv: 'TSV', xlsx: 'Excel', json: 'JSON', sql: 'SQL INSERT', markdown: 'Markdown' },
+  formats: { csv: 'CSV', tsv: 'TSV', xlsx: 'Excel', json: 'JSON', ndjson: 'NDJSON', sql: 'SQL INSERT', markdown: 'Markdown' },
   exportHint: '文件在服务器上流式生成，大表也不会占满内存；下载链接只能用一次。',
 
   // 整库 SQL 导出
@@ -35,6 +35,10 @@ export default {
   errorPolicy: '出错时', rollbackAll: '全部撤销', skipBadRows: '跳过出错的行', doImport: '导入', importing: '正在导入…',
   imported: '已导入 {n} 行', importedWithFailed: '已导入 {n} 行，跳过 {f} 行', importErrors: '出错的行', duration: '耗时 {ms} 毫秒',
   expired: '上传的文件已过期，请重新选择', noMapping: '请至少对应一列', reupload: '重新选择', generated: '生成列',
+  // 非关系库：JSON / NDJSON 文档
+  importFileTypesDocs: '支持 JSON（文档数组）、NDJSON（每行一篇）、CSV、TSV（UTF-8）与 Excel（.xlsx）。', stepOptions: '选项',
+  docsAsIs: 'JSON 文档按原样写入，不需要字段映射。', stopOnErrorDocs: '停止（已导入的保留）', skipBadDocs: '跳过出错的文档',
+  importedDocs: '已导入 {n} 篇文档', importedDocsWithFailed: '已导入 {n} 篇文档，跳过 {f} 篇',
 
   // 清空 / 删除
   truncateTitle: '清空表「{name}」？', truncateHint: '表里的全部数据都会被删除，表结构保留。这个操作不能撤销。',

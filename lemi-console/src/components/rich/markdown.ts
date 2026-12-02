@@ -3,6 +3,7 @@
 // 先切出来，由组件渲染。
 import MarkdownIt from 'markdown-it'
 import DOMPurify from 'dompurify'
+import { compactJSON, extText, isExtCell, isJsonCell, isNoneCell } from '@/lib/cells'
 
 const md = new MarkdownIt({ html: false, linkify: true, breaks: false, typographer: false })
 
@@ -105,12 +106,15 @@ export function splitBlocks(src: string): Segment[] {
   return out
 }
 
-/** 单元格（服务端编码：字符串 / null / {$bin,len} / {$trunc,len}）转文本。 */
+/** 单元格（服务端编码：字符串 / null / {$bin,len} / {$trunc,len}，非关系库另有 {$json} / {$ext,v} / {$none}，见 lib/cells.ts）转文本。 */
 export function cellText(v: any): string {
   if (v === null || v === undefined) return 'NULL'
   if (typeof v === 'object') {
     if ('$trunc' in v) return v.$trunc + '…'
     if ('$bin' in v) return `0x(${v.len} B)`
+    if (isJsonCell(v)) return compactJSON(v.$json)
+    if (isExtCell(v)) return extText(v.$ext, v.v)
+    if (isNoneCell(v)) return ''
     return JSON.stringify(v)
   }
   return String(v)

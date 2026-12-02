@@ -9,14 +9,17 @@ import { dialectOf } from '@/lib/dialect'
 import { errorText, i18n } from '@/i18n'
 import { dangerSQL } from './templates'
 
-/** 导出表数据（可带当前筛选条件）或一条查询的结果。 */
-export async function openExport(o: { conn: Conn; database: string; table?: string; where?: string; orderBy?: string; sql?: string }) {
+/**
+ * 导出表数据（可带当前筛选条件）或一条查询的结果。sql 是查询文本（该连接的查询语言，非关系库也用它）；
+ * catalog 只有有 catalog 层的驱动用；projection 是文档库的投影 JSON。
+ */
+export async function openExport(o: { conn: Conn; database: string; table?: string; where?: string; orderBy?: string; sql?: string; catalog?: string; projection?: string }) {
   const comp = (await import('./ExportDialog.vue')).default
   return openDialog<boolean>(comp, o)
 }
 
-/** 把 CSV / TSV / Excel 导入到表；完成后返回导入的行数。 */
-export async function openImport(o: { conn: Conn; database: string; table: string }) {
+/** 把 CSV / TSV / Excel（非关系库另有 JSON / NDJSON）导入到表或集合；完成后返回导入的行数。 */
+export async function openImport(o: { conn: Conn; database: string; table: string; catalog?: string }) {
   const comp = (await import('./ImportDialog.vue')).default
   return openDialog<{ inserted: number }>(comp, o)
 }
