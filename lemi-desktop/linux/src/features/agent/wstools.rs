@@ -114,44 +114,29 @@ async fn open_table(server: &str, args: &Value) -> Result<Value, String> {
     Ok(out)
 }
 
-/// 粗分一条语句是不是只读（只用于这里的确认提示；真正的只读强制在数据库会话层）。宁可把只读误判成写入。
-fn is_read_only(sql: &str) -> bool {
-    let mut s = sql.trim_start();
-    loop {
-        if let Some(rest) = s.strip_prefix("--").or_else(|| s.strip_prefix('#')) {
-            s = rest.split_once('\n').map(|x| x.1).unwrap_or("").trim_start();
-            continue;
-        }
-        if s.starts_with("/*") && !s.starts_with("/*!") {
-            s = s.split_once("*/").map(|x| x.1).unwrap_or("").trim_start();
-            continue;
-        }
-        break;
-    }
-    let lower = s.to_lowercase();
-    let kw: String = lower.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
-    let risky = lower.contains(" into outfile") || lower.contains(" into dumpfile") || lower.contains(" for update") || lower.contains("lock in share mode");
-    match kw.as_str() {
-        "with" => !risky && !["insert", "update", "delete", "replace", "merge"].iter().any(|w| lower.split(|c: char| !c.is_alphanumeric() && c != '_').any(|t| t == *w)),
-        "select" => !risky,
-        "pragma" => !lower.contains('='),
-        "show" | "describe" | "desc" | "explain" | "values" | "table" | "use" | "help" => true,
-        _ => false,
-    }
-}
-
 async fn run_sql(server: &str, args: &Value) -> Result<Value, String> {
     let c = conn_of(server, args).await?;
     let sql = api::s(args, "sql").to_string();
     if sql.trim().is_empty() {
         return Err(tr("wstools.badArgs"));
     }
+    // 语句分类由核心做（lang.classify，规则同服务端；真正的只读保证仍在服务端）。分类失败时按「都要确认」处理
     let language = ctx().driver(server, &c.driver).map(|d| d.language()).unwrap_or_else(|| format!("sql:{}", c.driver));
-    let stmts: Vec<String> = match call("lang.split", json!({"language": language, "text": sql})).await {
-        Ok(v) => api::arr(&v, "statements").iter().map(|s| api::s(s, "text").to_string()).collect(),
-        Err(_) => sql.split(';').map(|s| s.to_string()).filter(|s| !s.trim().is_empty()).collect(),
+    let classified: Vec<Value> = match call("lang.classify", json!({"language": language, "text": sql})).await {
+        Ok(v) => api::arr(&v, "statements").to_vec(),
+        Err(_) => vec![json!({"text": sql, "read_only": false})],
     };
-    let writes: Vec<&String> = stmts.iter().filter(|s| !is_read_only(s)).collect();
+    let text_of = |s: &Value| -> String {
+        let t = api::s(s, "text");
+        if !t.is_empty() {
+            return t.to_string();
+        }
+        // 没带文本时按 UTF-16 偏移从原文里取
+        let u: Vec<u16> = sql.encode_utf16().collect();
+        let (a, b) = (api::i(s, "start").max(0) as usize, api::i(s, "end").max(0) as usize);
+        String::from_utf16_lossy(u.get(a.min(u.len())..b.min(u.len())).unwrap_or(&[]))
+    };
+    let writes: Vec<String> = classified.iter().filter(|s| !api::b(s, "read_only")).map(text_of).collect();
     let approved = api::b(args, "approved") || api::b(args, "confirmed");
     if !writes.is_empty() && !approved {
         let preview = writes.iter().map(|s| s.trim()).collect::<Vec<_>>().join(";\n");

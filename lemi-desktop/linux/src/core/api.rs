@@ -55,6 +55,13 @@ pub async fn post(server: &str, path: &str, body: Value) -> RpcResult {
     api(server, "POST", path, None, Some(body)).await
 }
 
+/// POST，带超时（核心到时回 `timeout`）。
+pub async fn post_timeout(server: &str, path: &str, body: Value, timeout_ms: u64) -> RpcResult {
+    let p = json!({"server": server, "method": "POST", "path": full_path(path), "body": body, "timeout_ms": timeout_ms});
+    let r = call("api", p).await?;
+    Ok(r.get("body").cloned().unwrap_or(Value::Null))
+}
+
 pub async fn put(server: &str, path: &str, body: Value) -> RpcResult {
     api(server, "PUT", path, None, Some(body)).await
 }

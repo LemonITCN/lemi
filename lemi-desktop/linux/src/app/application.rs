@@ -281,6 +281,8 @@ pub fn notify_core_theme() {
         if let Ok(p) = call("core.palette", json!({"theme": theme})).await {
             palette::load(&p);
             theme::reload_css();
+            // 切换深浅色时监听者先按旧颜色表刷新过一次，颜色表到了再刷新一次
+            theme::palette_changed();
         }
         ctx().notify(Topic::Settings);
     });

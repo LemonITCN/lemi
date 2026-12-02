@@ -266,13 +266,13 @@ impl GridModel {
                 continue;
             }
             let set: serde_json::Map<String, Value> = m.iter().map(|(c, v)| (c.to_string(), v.clone())).collect();
-            out.push(json!({"op": "update", "index": r, "row": self.rows[*r], "set": set}));
+            out.push(json!({"op": "update", "row": self.rows[*r], "set": set}));
         }
         for row in &self.added {
             out.push(json!({"op": "insert", "values": row}));
         }
         for r in &self.deleted {
-            out.push(json!({"op": "delete", "index": r, "row": self.rows[*r]}));
+            out.push(json!({"op": "delete", "row": self.rows[*r]}));
         }
         Value::Array(out)
     }

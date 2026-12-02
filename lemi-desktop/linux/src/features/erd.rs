@@ -19,7 +19,7 @@ use crate::core::model::Conn;
 use crate::core::rpc::call;
 use crate::core::tr;
 use crate::trf;
-use crate::widgets::scene::{export_png, Fit, Scene, SceneView};
+use crate::widgets::scene::{export_png, parse_items, Fit, Scene, SceneView};
 use crate::widgets::{dialogs, util};
 
 const DEFAULT_LIMIT: usize = 40;
@@ -34,6 +34,11 @@ pub struct ErdPage {
     selected: RefCell<HashSet<String>>,
     cache: RefCell<HashMap<String, Value>>,
     nodes: RefCell<Map<String, Value>>,
+    /// render.erd 返回的外键（补齐了 from_y、to_y、nullable、label），拖动时原样交给 render.erd_edges
+    fks: RefCell<Value>,
+    /// 拖动中：正在请求连线时记下最新的位置，回来后再请求一次（同时只有一个请求）
+    edges_busy: Cell<bool>,
+    edges_next: RefCell<Option<(String, f64, f64)>>,
     list_box: gtk::Box,
     filter: gtk::SearchEntry,
     show_types: gtk::CheckButton,
@@ -132,6 +137,9 @@ impl ErdPage {
             selected: RefCell::new(HashSet::new()),
             cache: RefCell::new(HashMap::new()),
             nodes: RefCell::new(Map::new()),
+            fks: RefCell::new(Value::Array(vec![])),
+            edges_busy: Cell::new(false),
+            edges_next: RefCell::new(None),
             list_box,
             filter: filter.clone(),
             show_types: show_types.clone(),
@@ -191,11 +199,11 @@ impl ErdPage {
         }
         let w = Rc::downgrade(&page);
         view.connect_node_drag(move |id, dx, dy, end| {
-            if !end {
-                return;
-            }
-            if let Some(p) = w.upgrade() {
+            let Some(p) = w.upgrade() else { return };
+            if end {
                 p.save_position(id, dx, dy);
+            } else {
+                p.drag_edges(id, dx, dy);
             }
         });
         let w = Rc::downgrade(&page);
@@ -212,9 +220,9 @@ impl ErdPage {
         });
         let w = Rc::downgrade(&page);
         theme::on_change(move || {
-            if let Some(p) = w.upgrade() {
-                p.schedule();
-            }
+            let Some(p) = w.upgrade() else { return false };
+            p.schedule();
+            true
         });
         page.load_list();
         page
@@ -327,38 +335,14 @@ impl ErdPage {
             self.view.set_scene(Scene::default());
             return;
         }
-        let in_set: HashSet<&str> = order.iter().map(String::as_str).collect();
-        let tables: Vec<Value> = infos
-            .iter()
-            .map(|ti| {
-                let fk_cols: HashSet<String> = api::arr(ti, "foreign_keys").iter().flat_map(|f| api::arr(f, "columns").iter().filter_map(|c| c.as_str().map(String::from)).collect::<Vec<_>>()).collect();
-                json!({
-                    "key": api::s(ti, "name"), "name": api::s(ti, "name"),
-                    "columns": api::arr(ti, "columns").iter().filter(|c| !self.compact.is_active() || api::b(c, "primary_key") || fk_cols.contains(api::s(c, "name"))).map(|c| json!({
-                        "name": api::s(c, "name"), "type": api::s(c, "type"), "pk": api::b(c, "primary_key"), "fk": fk_cols.contains(api::s(c, "name")), "nullable": api::b(c, "nullable"),
-                    })).collect::<Vec<_>>(),
-                })
-            })
-            .collect();
-        let fks: Vec<Value> = infos
-            .iter()
-            .flat_map(|ti| {
-                let from = api::s(ti, "name").to_string();
-                api::arr(ti, "foreign_keys")
-                    .iter()
-                    .filter(|f| in_set.contains(api::s(f, "ref_table")))
-                    .map(|f| json!({"from": from, "from_cols": f.get("columns"), "to": api::s(f, "ref_table"), "to_cols": f.get("ref_columns"), "name": api::s(f, "name")}))
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        let positions = ctx().setting("layouts").get(layout_key(&self.server, &self.conn.id, &self.db)).and_then(|l| l.get("erd")).cloned().unwrap_or_else(|| json!({}));
-        let params = json!({"tables": tables, "fks": fks, "positions": positions, "theme": theme::theme_name(), "options": {"show_types": self.show_types.is_active(), "compact": self.compact.is_active()}});
+        let params = self.request(&infos, &order);
         match call("render.erd", params).await {
             Ok(v) => {
                 if seq != self.seq.get() {
                     return;
                 }
                 self.nodes.replace(v.get("nodes").and_then(Value::as_object).cloned().unwrap_or_default());
+                self.fks.replace(v.get("fks").cloned().unwrap_or(Value::Array(vec![])));
                 self.view.offsets.borrow_mut().clear();
                 let mut scene = Scene::parse(v.get("scene").unwrap_or(&Value::Null));
                 if scene.w <= 0.0 {
@@ -377,6 +361,66 @@ impl ErdPage {
                 self.view.set_scene(Scene::parse(&json!({"w": 480, "h": 60, "items": [{"t": "text", "x": 16, "y": 32, "s": e.text(), "size": 13, "color": crate::core::palette::css("text_secondary")}]})));
             }
         }
+    }
+
+    /// render.erd / render.erd_svg 的请求：选中的表、它们之间的外键、保存的位置、显示选项。
+    fn request(&self, infos: &[&Value], order: &[String]) -> Value {
+        let in_set: HashSet<&str> = order.iter().map(String::as_str).collect();
+        let tables: Vec<Value> = infos
+            .iter()
+            .map(|ti| {
+                let fk_cols: HashSet<String> = api::arr(ti, "foreign_keys").iter().flat_map(|f| api::arr(f, "columns").iter().filter_map(|c| c.as_str().map(String::from)).collect::<Vec<_>>()).collect();
+                json!({
+                    "key": api::s(ti, "name"), "name": api::s(ti, "name"),
+                    "columns": api::arr(ti, "columns").iter().map(|c| json!({
+                        "name": api::s(c, "name"), "type": api::s(c, "type"), "pk": api::b(c, "primary_key"), "fk": fk_cols.contains(api::s(c, "name")), "nullable": api::b(c, "nullable"),
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        let fks: Vec<Value> = infos
+            .iter()
+            .flat_map(|ti| {
+                let from = api::s(ti, "name").to_string();
+                api::arr(ti, "foreign_keys")
+                    .iter()
+                    .filter(|f| in_set.contains(api::s(f, "ref_table")))
+                    .map(|f| json!({"from": from, "from_cols": f.get("columns"), "to": api::s(f, "ref_table"), "to_cols": f.get("ref_columns"), "name": api::s(f, "name")}))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let positions = ctx().setting("layouts").get(layout_key(&self.server, &self.conn.id, &self.db)).and_then(|l| l.get("erd")).cloned().unwrap_or_else(|| json!({}));
+        json!({"tables": tables, "fks": fks, "positions": positions, "theme": theme::theme_name(), "options": {"show_types": self.show_types.is_active(), "compact": self.compact.is_active()}})
+    }
+
+    /// 拖动中：按新位置只重算连线（render.erd_edges），替换场景里的 __edges 组。
+    fn drag_edges(self: &Rc<Self>, id: &str, dx: f64, dy: f64) {
+        if self.edges_busy.get() {
+            self.edges_next.replace(Some((id.to_string(), dx, dy)));
+            return;
+        }
+        let mut nodes = self.nodes.borrow().clone();
+        if let Some(Value::Array(a)) = nodes.get_mut(id) {
+            if a.len() >= 2 {
+                let x = a[0].as_f64().unwrap_or(0.0) + dx;
+                let y = a[1].as_f64().unwrap_or(0.0) + dy;
+                a[0] = json!(x);
+                a[1] = json!(y);
+            }
+        }
+        self.edges_busy.set(true);
+        let me = self.clone();
+        let params = json!({"nodes": nodes, "fks": *self.fks.borrow(), "theme": theme::theme_name()});
+        glib::spawn_future_local(async move {
+            if let Ok(v) = call("render.erd_edges", params).await {
+                let items = parse_items(v.get("scene").and_then(|s| s.get("items")).unwrap_or(&Value::Null));
+                me.view.replace_group("__edges", items);
+            }
+            me.edges_busy.set(false);
+            if let Some((id, dx, dy)) = me.edges_next.borrow_mut().take() {
+                me.drag_edges(&id, dx, dy);
+            }
+        });
     }
 
     /// 拖动结束：把这张表的新位置存进客户端设置，再按位置重新排版（连线重新走）。
@@ -416,11 +460,10 @@ impl ErdPage {
         glib::spawn_future_local(async move {
             let Some(path) = dialogs::save_file(None, &tr("erd.exportSvg"), &format!("{}-er.svg", me.db), &[("SVG", &["*.svg"])]).await else { return };
             // 用当前的布局与选项重新请求 SVG
-            let positions = ctx().setting("layouts").get(layout_key(&me.server, &me.conn.id, &me.db)).and_then(|l| l.get("erd")).cloned().unwrap_or_else(|| json!({}));
             let cache = me.cache.borrow().clone();
             let order: Vec<String> = me.tables.borrow().iter().filter(|t| me.selected.borrow().contains(*t)).cloned().collect();
-            let tables: Vec<Value> = order.iter().filter_map(|t| cache.get(t)).map(|ti| json!({"key": api::s(ti, "name"), "name": api::s(ti, "name"), "columns": api::arr(ti, "columns").iter().map(|c| json!({"name": api::s(c, "name"), "type": api::s(c, "type"), "pk": api::b(c, "primary_key"), "fk": false, "nullable": api::b(c, "nullable")})).collect::<Vec<_>>()})).collect();
-            let r = call("render.erd_svg", json!({"tables": tables, "fks": [], "positions": positions, "theme": theme::theme_name(), "options": {"show_types": me.show_types.is_active(), "compact": me.compact.is_active()}})).await;
+            let infos: Vec<&Value> = order.iter().filter_map(|t| cache.get(t)).collect();
+            let r = call("render.erd_svg", me.request(&infos, &order)).await;
             match r {
                 Ok(v) => match call("file.write_text", json!({"path": path.to_string_lossy(), "text": api::s(&v, "svg")})).await {
                     Ok(_) => util::toast_ok(&tr("common.saved")),

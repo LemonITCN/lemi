@@ -283,7 +283,8 @@ mod imp {
 
         pub layouts: RefCell<HashMap<(usize, usize), CachedLayout>>,
         pub misc_layouts: RefCell<HashMap<String, pango::Layout>>,
-        pub display: Rc<RefCell<HashMap<String, String>>>,
+        /// 扩展编码的显示文本缓存：值 → (显示文本, 是否按「特殊值」着色)
+        pub display: Rc<RefCell<HashMap<String, (String, bool)>>>,
         pub pending: Rc<RefCell<HashSet<String>>>,
 
         pub sort: RefCell<Option<(String, bool)>>,
@@ -1933,8 +1934,8 @@ impl GridView {
             o if is_default(o) => ("DEFAULT".into(), false, true),
             o => {
                 let key = format!("{kind}\u{0}{o}");
-                if let Some(s) = self.imp().display.borrow().get(&key) {
-                    return (s.clone(), false, true);
+                if let Some((s, special)) = self.imp().display.borrow().get(&key) {
+                    return (s.clone(), false, *special);
                 }
                 self.request_display(key, o.clone(), kind);
                 ("…".into(), false, true)
@@ -1952,15 +1953,19 @@ impl GridView {
         let w = self.downgrade();
         crate::core::rpc::rpc().call("grid.cell_text", json!({"value": v, "kind": kind}), move |res| {
             pending.borrow_mut().remove(&key);
-            let text = match res {
-                Ok(r) => r.get("display").and_then(Value::as_str).or_else(|| r.get("text").and_then(Value::as_str)).unwrap_or("").to_string(),
-                Err(_) => v.to_string(),
+            // style：null（灰色斜体）/ special（紫色）/ none（文档里没有这个字段，显示为空）/ 空串（普通）
+            let (text, special) = match res {
+                Ok(r) => (
+                    r.get("display").and_then(Value::as_str).or_else(|| r.get("text").and_then(Value::as_str)).unwrap_or("").to_string(),
+                    r.get("style").and_then(Value::as_str).map(|s| s == "special").unwrap_or(true),
+                ),
+                Err(_) => (v.to_string(), true),
             };
             let mut d = display.borrow_mut();
             if d.len() > 20000 {
                 d.clear();
             }
-            d.insert(key, plain_display(&text));
+            d.insert(key, (plain_display(&text), special));
             drop(d);
             if let Some(w) = w.upgrade() {
                 w.imp().layouts.borrow_mut().clear();

@@ -305,6 +305,11 @@ impl Rpc {
         self.child.borrow().as_ref().map(|c| c.id())
     }
 
+    /// 核心进程不在了（崩溃后、重启前）。
+    pub fn is_down(&self) -> bool {
+        !self.alive.get()
+    }
+
     pub fn stderr_tail(&self) -> String {
         self.stderr_tail.lock().map(|t| t.iter().cloned().collect::<Vec<_>>().join("\n")).unwrap_or_default()
     }
@@ -369,6 +374,7 @@ impl Rpc {
             return;
         }
         let Some(id) = v.get("id").and_then(Value::as_u64) else { return };
+        trace_done(id, v.get("e"));
         let entry = self.pending.borrow_mut().remove(&id);
         if let Some((_, cb)) = entry {
             if let Some(e) = v.get("e") {
@@ -388,6 +394,7 @@ impl Rpc {
             glib::idle_add_local_once(move || cb(Err(RpcError::new("core_not_ready", ""))));
             return id;
         }
+        trace_start(id, method, &params);
         let line = json!({"id": id, "m": method, "p": params}).to_string();
         let sent = self.writer.borrow().as_ref().map(|w| w.send(line).is_ok()).unwrap_or(false);
         if !sent {
@@ -498,4 +505,35 @@ fn trim_ascii(b: &[u8]) -> &[u8] {
 pub async fn call(method: &str, params: Value) -> RpcResult {
     let (_, f) = rpc().call_with_id(method, params);
     f.await
+}
+
+// ---------- 诊断：LEMI_TRACE_RPC=1 时把每个请求的方法、耗时与结果打到标准错误 ----------
+
+thread_local! {
+    static TRACE: RefCell<Option<HashMap<u64, (String, std::time::Instant)>>> = RefCell::new(std::env::var_os("LEMI_TRACE_RPC").map(|_| HashMap::new()));
+}
+
+fn trace_start(id: u64, method: &str, params: &Value) {
+    TRACE.with(|t| {
+        if let Some(map) = t.borrow_mut().as_mut() {
+            let what = if method == "api" {
+                format!("api {} {}", params.get("method").and_then(Value::as_str).unwrap_or("GET"), params.get("path").and_then(Value::as_str).unwrap_or(""))
+            } else {
+                method.to_string()
+            };
+            eprintln!("[rpc] -> {id} {what}");
+            map.insert(id, (what, std::time::Instant::now()));
+        }
+    });
+}
+
+fn trace_done(id: u64, err: Option<&Value>) {
+    TRACE.with(|t| {
+        if let Some(map) = t.borrow_mut().as_mut() {
+            if let Some((what, at)) = map.remove(&id) {
+                let res = err.and_then(|e| e.get("code")).and_then(Value::as_str).unwrap_or("ok");
+                eprintln!("[rpc] <- {id} {what} {res} {} ms", at.elapsed().as_millis());
+            }
+        }
+    });
 }

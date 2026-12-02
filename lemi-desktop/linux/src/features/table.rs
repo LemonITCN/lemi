@@ -144,7 +144,8 @@ impl TablePage {
         root.append(&filters);
         // 主体
         let grid = DataGrid::new();
-        grid.set_context(&conn.driver, db, table);
+        let language = ctx().driver(server, &conn.driver).map(|d| d.language()).unwrap_or_else(|| format!("sql:{}", conn.driver));
+        grid.set_context(&conn.driver, &language, db, table);
         let err_box = util::message_box("error", "");
         err_box.set_visible(false);
         util::margin(&err_box, 12);
@@ -484,22 +485,21 @@ impl TablePage {
         if self.grid.change_count() == 0 {
             return;
         }
-        let changes = match self.grid.build_changes().await {
+        let mut body = match self.grid.build_changes().await {
             Ok(c) => c,
             Err(e) => {
                 util::toast_error(&e.text());
                 return;
             }
         };
-        let n = changes.as_array().map(|a| a.len()).unwrap_or(0);
+        let n = body.get("changes").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
         if !dry && self.conn.is_prod() {
             let ok = dialogs::confirm(None, &tr("table.prodTitle"), &trf!("table.prodHint", n = n, name = self.conn.name), &tr("table.submit"), true).await;
             if !ok {
                 return;
             }
         }
-        let key = self.result.borrow().as_ref().map(|r| r.editable_key()).unwrap_or_default();
-        let body = json!({"db": self.db, "table": self.table, "key": key, "changes": changes, "dry_run": dry});
+        body["dry_run"] = json!(dry);
         match api::post(&self.server, &format!("/connections/{}/data/apply", api::enc(&self.conn.id)), body).await {
             Ok(v) => {
                 if dry {

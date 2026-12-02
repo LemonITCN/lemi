@@ -83,6 +83,8 @@ pub struct SqlEditor {
     search_settings: sourceview5::SearchSettings,
     search: sourceview5::SearchContext,
     on_changed: RefCell<Option<Rc<dyn Fn()>>>,
+    /// 嵌在卡片里的只读代码（智能体工具卡片等）：固定不显示行号，不跟编辑器设置
+    lines_fixed: Cell<Option<bool>>,
 }
 
 impl SqlEditor {
@@ -179,6 +181,7 @@ impl SqlEditor {
             search_settings,
             search,
             on_changed: RefCell::new(None),
+            lines_fixed: Cell::new(None),
         });
         ed.create_tags();
         ed.apply_style();
@@ -319,10 +322,10 @@ impl SqlEditor {
         {
             let w = Rc::downgrade(&ed);
             theme::on_change(move || {
-                if let Some(ed) = w.upgrade() {
-                    ed.apply_style();
-                    ed.apply_settings();
-                }
+                let Some(ed) = w.upgrade() else { return false };
+                ed.apply_style();
+                ed.apply_settings();
+                true
             });
         }
         ed
@@ -367,7 +370,14 @@ impl SqlEditor {
         self.view.set_tab_width(if tab == 0 { 4 } else { tab });
         self.view.set_indent_width(-1);
         self.view.set_wrap_mode(if c.setting_bool("editor.word_wrap", false) { gtk::WrapMode::WordChar } else { gtk::WrapMode::None });
-        self.view.set_show_line_numbers(c.setting_bool("editor.line_numbers", true));
+        let lines = self.lines_fixed.get().unwrap_or_else(|| c.setting_bool("editor.line_numbers", true));
+        self.view.set_show_line_numbers(lines);
+    }
+
+    /// 固定显示或不显示行号（不再跟随编辑器设置）。
+    pub fn set_line_numbers_fixed(&self, on: bool) {
+        self.lines_fixed.set(Some(on));
+        self.view.set_show_line_numbers(on);
     }
 
     pub fn language(&self) -> String {
@@ -521,7 +531,8 @@ impl SqlEditor {
             Some((a, b)) => (Some((a.offset(), b.offset())), self.buffer.text(&a, &b, true).to_string()),
             None => (None, self.text()),
         };
-        match call("lang.format", json!({"language": self.language(), "text": text})).await {
+        let indent = (ctx().setting_f64("editor.tab_size", 2.0) as i64).clamp(1, 8);
+        match call("lang.format", json!({"language": self.language(), "text": text, "indent": indent})).await {
             Ok(r) => {
                 let out = r.get("text").and_then(Value::as_str).unwrap_or("").to_string();
                 if out.is_empty() {

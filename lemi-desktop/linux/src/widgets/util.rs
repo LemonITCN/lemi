@@ -414,6 +414,10 @@ pub fn toast_ok(text: &str) {
 }
 
 pub fn toast_error(text: &str) {
+    // 核心崩溃后顶部已经有「核心已退出」提示条：进行中的请求一齐失败时不再逐条弹「本机内核还没有准备好」
+    if crate::core::rpc::rpc().is_down() && text == tr("errors.core_not_ready") {
+        return;
+    }
     ERROR_LOG.with(|l| {
         let mut l = l.borrow_mut();
         if l.len() >= 50 {

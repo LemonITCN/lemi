@@ -30,6 +30,8 @@ pub struct ChartBox {
     resize_timer: RefCell<Option<glib::SourceId>>,
     /// 最近一次渲染失败的原因（成功后清空；自测据此判断）。
     pub error: Rc<RefCell<Option<String>>>,
+    /// 最近一次的绘制指令原文（自测导出 SVG 对照用）。
+    pub raw: Rc<RefCell<Value>>,
 }
 
 impl ChartBox {
@@ -50,6 +52,7 @@ impl ChartBox {
             seq: Rc::new(Cell::new(0)),
             resize_timer: RefCell::new(None),
             error: Rc::new(RefCell::new(None)),
+            raw: Rc::new(RefCell::new(Value::Null)),
         });
         {
             let w = Rc::downgrade(&b);
@@ -94,9 +97,9 @@ impl ChartBox {
             });
             let w = Rc::downgrade(&b);
             theme::on_change(move || {
-                if let Some(b) = w.upgrade() {
-                    b.render();
-                }
+                let Some(b) = w.upgrade() else { return false };
+                b.render();
+                true
             });
         }
         b.render();
@@ -137,6 +140,7 @@ impl ChartBox {
         let view = self.view.clone();
         let me_seq = self.seq.clone();
         let err = self.error.clone();
+        let raw = self.raw.clone();
         crate::core::rpc::rpc().call(method, params, move |r| {
             if me_seq.get() != seq {
                 return;
@@ -147,6 +151,7 @@ impl ChartBox {
                     // Mermaid 语法错误：场景里画出错误，另给 error
                     let syntax = v.get("error").filter(|e| !e.is_null()).map(|e| format!("{}: {}", e.get("line").and_then(Value::as_i64).unwrap_or(0), e.get("message").and_then(Value::as_str).unwrap_or("")));
                     err.replace(syntax);
+                    raw.replace(s.clone());
                     view.set_scene(Scene::parse(s));
                 }
                 Err(e) => {

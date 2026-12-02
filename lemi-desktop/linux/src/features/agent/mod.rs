@@ -11,7 +11,6 @@ use std::time::Duration;
 
 use gtk::glib;
 use gtk::prelude::*;
-use sourceview5::prelude::ViewExt;
 use serde_json::{json, Value};
 
 use crate::core::api;
@@ -1756,7 +1755,7 @@ fn open_in_workspace(server: &str, conn_id: &str, db: &str, sql: &str) -> gtk::B
 fn sql_view(sql: &str, driver: &str) -> gtk::Box {
     let ed = SqlEditor::new(&format!("sql:{}", if driver.is_empty() { "mysql" } else { driver }), false);
     ed.set_text(sql);
-    ed.view.set_show_line_numbers(false);
+    ed.set_line_numbers_fixed(false);
     ed.root.add_css_class("lemi-code-block");
     let lines = sql.lines().count().clamp(1, 12) as i32;
     ed.root.set_size_request(-1, lines * 18 + 14);

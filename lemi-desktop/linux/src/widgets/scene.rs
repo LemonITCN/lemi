@@ -144,6 +144,11 @@ fn parse_item(v: &Value) -> Option<Item> {
     })
 }
 
+/// 解析一组元素（render.erd_edges 返回的 scene.items 等）。
+pub fn parse_items(v: &Value) -> Vec<Item> {
+    v.as_array().map(|a| a.iter().filter_map(parse_item).collect()).unwrap_or_default()
+}
+
 impl Scene {
     pub fn parse(v: &Value) -> Scene {
         Scene {
@@ -480,7 +485,8 @@ pub fn hit_test(scene: &Scene, offsets: &HashMap<String, (f64, f64)>, x: f64, y:
 pub fn hit_id(scene: &Scene, offsets: &HashMap<String, (f64, f64)>, x: f64, y: f64) -> Option<String> {
     for it in scene.items.iter().rev() {
         let id = &it.common().id;
-        if id.is_empty() {
+        // __ 开头的是核心内部的组（ER 图的连线 __edges），不能拖
+        if id.is_empty() || id.starts_with("__") {
             continue;
         }
         let (dx, dy) = offsets.get(id).copied().unwrap_or((0.0, 0.0));
@@ -540,6 +546,8 @@ pub struct SceneView {
     cam_pending: RefCell<Option<Value>>,
     cam_timer: RefCell<Option<glib::SourceId>>,
     max_h: Cell<f64>,
+    /// 最近一次分到的宽度（按宽度缩小时据此算高度）
+    last_w: Cell<f64>,
     me: RefCell<std::rc::Weak<SceneView>>,
 }
 
@@ -570,6 +578,7 @@ impl SceneView {
             cam_pending: RefCell::new(None),
             cam_timer: RefCell::new(None),
             max_h: Cell::new(0.0),
+            last_w: Cell::new(0.0),
             me: RefCell::new(std::rc::Weak::new()),
         });
         v.me.replace(Rc::downgrade(&v));
@@ -578,6 +587,22 @@ impl SceneView {
             v.area.set_draw_func(move |_, cr, width, height| {
                 if let Some(v) = w.upgrade() {
                     v.draw(cr, width as f64, height as f64);
+                }
+            });
+            // 按宽度缩小的图：宽度变了重新算高度（自然大小的 Mermaid 放不下时整体缩小，高度跟着缩）
+            let w = Rc::downgrade(&v);
+            v.area.connect_resize(move |_, width, _| {
+                if let Some(v) = w.upgrade() {
+                    if (v.last_w.get() - width as f64).abs() >= 1.0 {
+                        v.last_w.set(width as f64);
+                        let me = v.me.borrow().clone();
+                        // 不能在分配尺寸的过程中改尺寸请求：放到空闲时
+                        glib::idle_add_local_once(move || {
+                            if let Some(v) = me.upgrade() {
+                                v.update_size();
+                            }
+                        });
+                    }
                 }
             });
         }
@@ -652,9 +677,6 @@ impl SceneView {
 
     pub fn set_scene(&self, s: Scene) {
         let s = Rc::new(s);
-        if self.fit.get() == Fit::Width {
-            self.area.set_content_height(s.h.ceil() as i32);
-        }
         self.scene.replace(Some(s));
         self.hover.replace(None);
         self.update_size();
@@ -665,16 +687,37 @@ impl SceneView {
         self.scene.borrow().clone()
     }
 
+    /// 换掉顶层某个 group 的内容（ER 图拖动表格时用 render.erd_edges 的结果换 __edges），不动其他元素与提示。
+    pub fn replace_group(&self, id: &str, items: Vec<Item>) {
+        let Some(cur) = self.scene.borrow().clone() else { return };
+        let mut s = (*cur).clone();
+        for it in s.items.iter_mut() {
+            if let Item::Group { items: kids, c, .. } = it {
+                if c.id == id {
+                    *kids = items;
+                    break;
+                }
+            }
+        }
+        self.scene.replace(Some(Rc::new(s)));
+        self.area.queue_draw();
+    }
+
     fn update_size(&self) {
         if self.fit.get() != Fit::Width {
             return;
         }
         let Some(s) = self.scene.borrow().clone() else { return };
-        let mut h = s.h;
+        let w = self.last_w.get();
+        let k = if w > 0.0 && s.w > 0.0 { (w / s.w).min(1.0) } else { 1.0 };
+        let mut h = s.h * k;
         if self.max_h.get() > 0.0 {
             h = h.min(self.max_h.get());
         }
-        self.area.set_content_height(h.ceil().max(20.0) as i32);
+        let h = h.ceil().max(20.0) as i32;
+        if self.area.content_height() != h {
+            self.area.set_content_height(h);
+        }
         self.area.set_content_width(1);
     }
 

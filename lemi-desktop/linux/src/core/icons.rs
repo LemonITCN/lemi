@@ -31,6 +31,10 @@ pub struct Part {
     pub fill: bool,
     pub color: Option<gdk::RGBA>,
     pub width: Option<f64>,
+    /// 0~1，乘到颜色上
+    pub opacity: f64,
+    /// 虚线（24 视窗单位）
+    pub dash: Vec<f64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -110,6 +114,8 @@ pub fn load(resp: &Value) {
                     fill: p.get("fill").and_then(Value::as_bool).unwrap_or(false),
                     color: p.get("color").and_then(Value::as_str).and_then(crate::core::palette::parse),
                     width: p.get("sw").or_else(|| p.get("width")).and_then(Value::as_f64),
+                    opacity: p.get("opacity").and_then(Value::as_f64).filter(|o| *o > 0.0).unwrap_or(1.0).min(1.0),
+                    dash: p.get("dash").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default(),
                 });
             }
             map.insert(name.clone(), Rc::new(def));
@@ -144,7 +150,8 @@ pub fn draw_def(cr: &cairo::Context, def: &IconDef, x: f64, y: f64, size: f64, f
     cr.set_line_join(cairo::LineJoin::Round);
     for p in &def.parts {
         let c = p.color.or(def.color).unwrap_or(*fg);
-        cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, c.alpha() as f64);
+        cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, c.alpha() as f64 * p.opacity);
+        cr.set_dash(&p.dash, 0.0);
         cr.new_path();
         build_path(cr, &p.cmds);
         if p.fill {

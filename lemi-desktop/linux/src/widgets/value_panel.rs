@@ -79,7 +79,8 @@ pub async fn open(parent: Option<&gtk::Window>, col: &Col, value: Value, editabl
     d.window.set_default_height(520);
     let binary = value.get("$bin").is_some() || col.kind == "binary";
     let is_date = matches!(col.kind.as_str(), "date" | "datetime" | "timestamp");
-    let ext_type = value.get("$ext").and_then(Value::as_str).map(String::from);
+    // 原始值交给 grid.parse_value 当 orig：扩展类型（ObjectId、Date…）按类型校验并包回原来的编码
+    let orig = value.clone();
 
     let mut modes: Vec<(&str, String)> = Vec::new();
     if binary {
@@ -270,11 +271,6 @@ pub async fn open(parent: Option<&gtk::Window>, col: &Col, value: Value, editabl
         }
         let mode = seg.value();
         let text = if mode == "date" { date_text(&cal, &time_entry, &col.kind) } else { util::text_of(&tv) };
-        // 扩展类型（Mongo 的 ObjectId、Date…）：类型不变，只换文本
-        if let Some(t) = &ext_type {
-            d.close();
-            return Some(json!({"$ext": t, "v": text.trim()}));
-        }
         let kind = if mode == "hex" {
             "binary".to_string()
         } else if mode == "json" {
@@ -284,7 +280,7 @@ pub async fn open(parent: Option<&gtk::Window>, col: &Col, value: Value, editabl
         };
         let nullable = col.nullable != Some(false);
         let text_for = if mode == "hex" { text.split_whitespace().collect::<String>() } else { text };
-        match call("grid.parse_value", json!({"text": text_for, "kind": kind, "nullable": nullable})).await {
+        match call("grid.parse_value", json!({"text": text_for, "kind": kind, "nullable": nullable, "orig": orig})).await {
             Ok(r) => {
                 d.close();
                 return Some(r.get("value").cloned().unwrap_or(Value::Null));

@@ -27,6 +27,8 @@ pub type LoadFull = Rc<dyn Fn(usize, usize) -> Pin<Box<dyn Future<Output = Resul
 #[derive(Default, Clone)]
 struct GridCtx {
     dialect: String,
+    /// 连接的查询语言（sql:mysql / sql:sqlite / sql:postgres / mongo / redis / es），复制为 SQL 时以它为准
+    language: String,
     db: String,
     table: String,
     /// 表结构（TableInfo）：外键、被引用、可空、枚举、生成列
@@ -73,9 +75,9 @@ impl DataGrid {
         {
             let w = Rc::downgrade(&g);
             crate::app::theme::on_change(move || {
-                if let Some(g) = w.upgrade() {
-                    g.apply_settings();
-                }
+                let Some(g) = w.upgrade() else { return false };
+                g.apply_settings();
+                true
             });
         }
         g
@@ -103,10 +105,11 @@ impl DataGrid {
         self.view.append_rows(rows);
     }
 
-    /// 方言、库、表（复制为 INSERT/UPDATE、外键跳转用）。
-    pub fn set_context(&self, dialect: &str, db: &str, table: &str) {
+    /// 方言、查询语言、库、表（复制为 INSERT/UPDATE、外键跳转用）。
+    pub fn set_context(&self, dialect: &str, language: &str, db: &str, table: &str) {
         let mut c = self.ctx.borrow_mut();
         c.dialect = dialect.to_string();
+        c.language = language.to_string();
         c.db = db.to_string();
         c.table = table.to_string();
     }
@@ -258,14 +261,18 @@ impl DataGrid {
             let m = self.view.model();
             let columns: Vec<Value> = cols.iter().map(|c| serde_json::to_value(&m.cols[*c].raw).unwrap_or(Value::Null)).collect();
             let data: Vec<Value> = rows.iter().map(|r| Value::Array(cols.iter().map(|c| m.value(*r, *c).cloned().unwrap_or(Value::Null)).collect())).collect();
-            let key_rows: Vec<Value> = rows.iter().map(|r| Value::Array(m.key_values(*r))).collect();
             let c = self.ctx.borrow();
-            json!({
-                "format": format, "columns": columns, "rows": data,
-                "table": c.table, "db": c.db, "dialect": c.dialect,
-                "key": {"columns": m.key_cols, "rows": key_rows},
-                "key_cols": m.key_cols, "key_rows": key_rows,
-            })
+            let mut p = json!({"format": format, "columns": columns, "rows": data, "table": c.table, "db": c.db, "dialect": c.dialect});
+            if !c.language.is_empty() {
+                p["language"] = json!(c.language);
+            }
+            // 复制为 UPDATE：键列名与每行的原始键值（与 rows 一一对应）
+            if !m.key_cols.is_empty() {
+                let key_rows: Vec<Value> = rows.iter().map(|r| Value::Array(m.key_values(*r))).collect();
+                p["key"] = json!(m.key_cols);
+                p["key_rows"] = Value::Array(key_rows);
+            }
+            p
         };
         let n = rows.len();
         glib::spawn_future_local(async move {
@@ -318,18 +325,20 @@ impl DataGrid {
 
     // ---------- 变更集 ----------
 
-    /// 交给核心生成 spec §9.2 的变更集（`changes` 数组）。
+    /// 交给核心生成 spec §9.2 的提交请求体 `{db, table, key, dry_run, changes}`（`POST /data/apply` 原样用）。
     pub async fn build_changes(&self) -> Result<Value, RpcError> {
         let params = {
             let m = self.view.model();
             let c = self.ctx.borrow();
-            json!({"db": c.db, "table": c.table, "key": m.key_cols, "columns": m.columns_json(), "edits": m.edits_payload(), "dialect": c.dialect})
+            json!({"db": c.db, "table": c.table, "key": m.key_cols, "columns": m.columns_json(), "edits": m.edits_payload()})
         };
         let r = call("grid.changeset", params).await?;
         if r.is_array() {
-            return Ok(r);
+            let c = self.ctx.borrow();
+            let key = self.view.model().key_cols.clone();
+            return Ok(json!({"db": c.db, "table": c.table, "key": key, "dry_run": false, "changes": r}));
         }
-        Ok(r.get("changes").cloned().unwrap_or(Value::Array(vec![])))
+        Ok(r)
     }
 
     /// 选区（智能体 workspace_read_view 用）：列名、行（文本）、区域。
@@ -622,11 +631,14 @@ impl DataGrid {
         if cols.is_empty() {
             return;
         }
-        let dialect = self.ctx.borrow().dialect.clone();
+        let (dialect, language) = {
+            let c = self.ctx.borrow();
+            (c.dialect.clone(), c.language.clone())
+        };
         let db = if db.is_empty() { self.ctx.borrow().db.clone() } else { db };
         let cb = self.hooks.borrow().open_table.clone();
         glib::spawn_future_local(async move {
-            match call("grid.copy", json!({"format": "where", "columns": cols, "rows": [vals], "dialect": dialect, "table": table})).await {
+            match call("grid.copy", json!({"format": "where", "columns": cols, "rows": [vals], "dialect": dialect, "language": language, "table": table})).await {
                 Ok(r) => {
                     let w = r.get("text").and_then(Value::as_str).unwrap_or("").to_string();
                     if let Some(f) = cb {
@@ -645,10 +657,13 @@ impl DataGrid {
             let m = self.view.model();
             (serde_json::to_value(&m.cols[c].raw).unwrap_or(Value::Null), m.value(r, c).cloned().unwrap_or(Value::Null))
         };
-        let dialect = self.ctx.borrow().dialect.clone();
+        let (dialect, language) = {
+            let c = self.ctx.borrow();
+            (c.dialect.clone(), c.language.clone())
+        };
         let cb = self.hooks.borrow().filter.clone();
         glib::spawn_future_local(async move {
-            match call("grid.copy", json!({"format": "where", "columns": [col], "rows": [[v]], "dialect": dialect})).await {
+            match call("grid.copy", json!({"format": "where", "columns": [col], "rows": [[v]], "dialect": dialect, "language": language})).await {
                 Ok(r) => {
                     if let Some(f) = cb {
                         f(r.get("text").and_then(Value::as_str).unwrap_or("").to_string());

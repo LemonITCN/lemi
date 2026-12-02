@@ -23,7 +23,7 @@ thread_local! {
     static BASE_DPI: Cell<i32> = const { Cell::new(0) };
     static ZOOM: Cell<f64> = const { Cell::new(1.0) };
     static PROVIDER: RefCell<Option<gtk::CssProvider>> = const { RefCell::new(None) };
-    static LISTENERS: RefCell<Vec<Rc<dyn Fn()>>> = const { RefCell::new(Vec::new()) };
+    static LISTENERS: RefCell<Vec<Rc<dyn Fn() -> bool>>> = const { RefCell::new(Vec::new()) };
     static PROXY: RefCell<Option<gio::DBusProxy>> = const { RefCell::new(None) };
 }
 
@@ -45,15 +45,26 @@ pub fn zoom() -> f64 {
     ZOOM.with(|z| z.get())
 }
 
-/// 主题或缩放变化时调用（编辑器换配色、图表重新请求、通知核心）。
-pub fn on_change(f: impl Fn() + 'static) {
+/// 主题或缩放变化时调用（编辑器换配色、图表重新请求、通知核心）。回调返回 false 表示监听者已经不在了，随即移除。
+pub fn on_change(f: impl Fn() -> bool + 'static) {
     LISTENERS.with(|l| l.borrow_mut().push(Rc::new(f)));
 }
 
+/// 颜色表换了（核心按新主题重发 core.palette 之后）：让编辑器配色、表格、图表再按新颜色刷新一次。
+pub fn palette_changed() {
+    fire();
+}
+
 fn fire() {
-    let list: Vec<Rc<dyn Fn()>> = LISTENERS.with(|l| l.borrow().clone());
+    let list: Vec<Rc<dyn Fn() -> bool>> = LISTENERS.with(|l| l.borrow().clone());
+    let mut dead = Vec::new();
     for f in list {
-        f();
+        if !f() {
+            dead.push(f);
+        }
+    }
+    if !dead.is_empty() {
+        LISTENERS.with(|l| l.borrow_mut().retain(|x| !dead.iter().any(|d| Rc::ptr_eq(x, d))));
     }
 }
 
@@ -296,6 +307,8 @@ fn build_css() -> String {
 menubutton.lemi-info-tip > button {{ min-width: 18px; min-height: 18px; padding: 0; margin: 0 2px; border-radius: 9px; color: {text2}; }}
 menubutton.lemi-info-tip > button:hover {{ color: {accent}; }}
 .lemi-placeholder {{ color: alpha({text2}, 0.8); }}
+.lemi-explain-row {{ padding: 4px 0; }}
+.lemi-explain-row:hover {{ background: alpha(currentColor, 0.04); }}
 .lemi-drop-hint {{ background: {soft}; color: {accent}; border: 2px dashed {accent}; border-radius: 12px; padding: 18px 28px; font-weight: bold; }}
 "#,
         up = palette::css("health.up"),

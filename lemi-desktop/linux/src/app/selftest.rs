@@ -20,6 +20,7 @@ use crate::core::rpc::{call, rpc};
 use crate::core::strings;
 use crate::core::tr;
 use crate::widgets::lemi_block::ChartBox;
+use crate::widgets::scene::{Fit, Scene, SceneView};
 use crate::widgets::markdown::MarkdownView;
 use crate::widgets::util;
 
@@ -30,11 +31,13 @@ struct Report {
     pages: Vec<Value>,
     seed: Value,
     errors: Vec<String>,
+    /// 页面上的错误提示框不算失败（Markdown 样例里故意引用了不存在的图表与结果）
+    ignore_boxes: bool,
 }
 
 impl Report {
     fn new(out: PathBuf) -> Self {
-        Report { out, pages: Vec::new(), seed: Value::Null, errors: Vec::new() }
+        Report { out, pages: Vec::new(), seed: Value::Null, errors: Vec::new(), ignore_boxes: false }
     }
 
     /// 渲染一张图并登记结果；`err` 为页面自身检测到的错误（渲染引擎未接上、接口失败等）。
@@ -44,7 +47,9 @@ impl Report {
         settle(&w, 0).await;
         let file = format!("{name}.png");
         let mut errors: Vec<String> = err.into_iter().collect();
-        errors.extend(collect_error_boxes(&w));
+        if !self.ignore_boxes {
+            errors.extend(collect_error_boxes(&w));
+        }
         errors.extend(util::take_error_log());
         let shot = capture(&w, &self.out.join(&file));
         let mut page = json!({"name": name, "file": file, "ms": t.elapsed().as_millis() as u64});
@@ -250,6 +255,12 @@ pub async fn run(main: Rc<MainWindow>, out: PathBuf, data: PathBuf) {
             let r = p.run(true, None).await;
             let err = if r.is_none() { Some("console run failed".to_string()) } else { None };
             rep.shot("console", &main.window, err).await;
+            // 执行计划（explain.parse 统一成树）
+            if let Some(p2) = crate::features::console::open_ex(SERVER, &conn, &db, "SELECT o.id, c.name FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status = 'paid' ORDER BY o.total DESC", false, "", false) {
+                p2.explain().await;
+                settle(main.window.upcast_ref(), 400).await;
+                rep.shot("console-explain", &main.window, None).await;
+            }
         }
         None => rep.shot("console", &main.window, Some("console did not open".into())).await,
     }
@@ -305,40 +316,59 @@ pub async fn run(main: Rc<MainWindow>, out: PathBuf, data: PathBuf) {
         rep.shot("ai-panel", &main.window, None).await;
     }
 
-    // 图表 19 种
-    for (i, (name, chart)) in chart_samples().into_iter().enumerate() {
-        let cb = ChartBox::new(json!({"kind": "echarts", "title": name, "option": chart}), 380);
-        let win = test_window(name, 760, 460, &cb.root);
-        let c2 = cb.clone();
-        wait_until(8, move || c2.scene().is_some() || c2.error.borrow().is_some()).await;
-        settle(win.upcast_ref(), 200).await;
-        let err = cb.error.borrow().clone();
-        rep.shot(&format!("chart-{:02}-{name}", i + 1), &win, err).await;
-        win.destroy();
+    // 公共样例（§8.12，三端同一套，也是核心金样测试的输入）：图表、Mermaid、Markdown、ER 图
+    let samples = match call("selftest.samples", json!({})).await {
+        Ok(v) => v,
+        Err(e) => {
+            rep.check("selftest.samples", Err(err_text(e)));
+            Value::Null
+        }
+    };
+    for (i, s) in api::arr(&samples, "charts").iter().enumerate() {
+        let title = api::s(s, "title").to_string();
+        let name = format!("chart-{:02}", i + 1);
+        let err = chart_shot(&mut rep, &name, &title, s.get("chart").cloned().unwrap_or(Value::Null), 760, 420).await;
+        let _ = err;
     }
-
-    // Mermaid 7 种
-    for (i, (name, code)) in mermaid_samples().into_iter().enumerate() {
-        let cb = ChartBox::new(json!({"kind": "mermaid", "code": code}), 420);
-        let win = test_window(name, 860, 560, &cb.root);
-        let c2 = cb.clone();
-        wait_until(8, move || c2.scene().is_some() || c2.error.borrow().is_some()).await;
-        settle(win.upcast_ref(), 200).await;
-        let err = cb.error.borrow().clone();
-        rep.shot(&format!("mermaid-{}-{name}", i + 1), &win, err).await;
-        win.destroy();
+    for (i, s) in api::arr(&samples, "mermaid").iter().enumerate() {
+        let title = api::s(s, "title").to_string();
+        let chart = json!({"kind": "mermaid", "code": api::s(s, "code")});
+        chart_shot(&mut rep, &format!("mermaid-{}", i + 1), &title, chart, 860, 560).await;
     }
-
-    // Markdown（含引用块）
     {
         let md = MarkdownView::new(SERVER);
-        md.set_text(&markdown_sample(&seed), false);
-        let win = test_window("markdown", 860, 900, &md.root);
+        let text = samples.get("markdown").and_then(Value::as_str).map(String::from).unwrap_or_default();
+        md.set_text(&text, false);
+        let win = test_window("markdown", 860, 1100, &md.root);
         let m2 = md.clone();
         wait_until(8, move || m2.parsed.get()).await;
         settle(win.upcast_ref(), 2500).await;
-        let err = md.error.borrow().clone();
+        let err = md.error.borrow().clone().or_else(|| if text.is_empty() { Some("no markdown sample".into()) } else { None });
+        rep.ignore_boxes = true;
         rep.shot("markdown", &win, err).await;
+        rep.ignore_boxes = false;
+        win.destroy();
+    }
+    for (i, s) in api::arr(&samples, "erd").iter().enumerate() {
+        let title = api::s(s, "title").to_string();
+        let req = s.get("request").cloned().unwrap_or(Value::Null);
+        let view = SceneView::new(Fit::Width);
+        view.area.set_content_height(560);
+        let win = test_window(&title, 1000, 640, &view.area);
+        let mut raw = Value::Null;
+        let err = match call("render.erd", req).await {
+            Ok(v) => {
+                raw = v.get("scene").cloned().unwrap_or(Value::Null);
+                view.set_scene(Scene::parse(&raw));
+                None
+            }
+            Err(e) => Some(err_text(e)),
+        };
+        settle(win.upcast_ref(), 300).await;
+        let name = format!("erd-sample-{}", i + 1);
+        rep.shot(&name, &win, err).await;
+        set_title(&mut rep, &title);
+        save_scene_svg(&rep, &name, raw).await;
         win.destroy();
     }
 
@@ -398,15 +428,11 @@ pub async fn run(main: Rc<MainWindow>, out: PathBuf, data: PathBuf) {
         }
     }
     rep.shot("dark-table", &main.window, None).await;
-    if let Some((name, chart)) = chart_samples().into_iter().next() {
-        let cb = ChartBox::new(json!({"kind": "echarts", "title": name, "option": chart}), 380);
-        let win = test_window(name, 760, 460, &cb.root);
-        let c2 = cb.clone();
-        wait_until(8, move || c2.scene().is_some() || c2.error.borrow().is_some()).await;
-        settle(win.upcast_ref(), 200).await;
-        let err = cb.error.borrow().clone();
-        rep.shot("dark-chart", &win, err).await;
-        win.destroy();
+    if let Some(s) = api::arr(&samples, "charts").first() {
+        chart_shot(&mut rep, "dark-chart", api::s(s, "title"), s.get("chart").cloned().unwrap_or(Value::Null), 760, 420).await;
+    }
+    for (i, s) in api::arr(&samples, "mermaid").iter().enumerate().filter(|(i, _)| [0usize, 3].contains(i)) {
+        chart_shot(&mut rep, &format!("dark-mermaid-{}", i + 1), api::s(s, "title"), json!({"kind": "mermaid", "code": api::s(s, "code")}), 860, 560).await;
     }
     if let Some((win, stack)) = crate::features::settings::window_for_selftest() {
         stack.set_visible_child_name("general");
@@ -816,95 +842,45 @@ fn totp_now(secret: &str) -> String {
 }
 
 
-fn months() -> Value {
-    json!(["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"])
-}
-
-/// spec §16.6 的 19 种图表（ECharts option 常用写法）。
-fn chart_samples() -> Vec<(&'static str, Value)> {
-    let m = months();
-    let s1 = json!([120, 132, 101, 134, 90, 230, 210, 182, 191, 234, 290, 330]);
-    let s2 = json!([220, 182, 191, 234, 290, 330, 310, 123, 442, 321, 90, 149]);
-    let mut heat = Vec::new();
-    for d in 0..7 {
-        for h in 0..24 {
-            heat.push(json!([h, d, ((d * 7 + h * 13) % 50) + if (9..18).contains(&h) { 40 } else { 0 }]));
+/// 在单独的窗口里画一张图（图表或 Mermaid），等渲染完成后取图；返回渲染错误。
+async fn chart_shot(rep: &mut Report, name: &str, title: &str, chart: Value, w: i32, h: i32) -> Option<String> {
+    let cb = ChartBox::new(chart, h - 60);
+    let win = test_window(title, w, h, &cb.root);
+    let c2 = cb.clone();
+    wait_until(10, move || c2.scene().is_some() || c2.error.borrow().is_some()).await;
+    if let Some(s) = cb.scene() {
+        let inner = (w - 32) as f64;
+        let k = if s.w > 0.0 { (inner / s.w).min(1.0) } else { 1.0 };
+        let want = (s.h * k + 48.0).ceil() as i32;
+        if want > h {
+            win.set_default_size(w, want.min(1800));
         }
     }
-    let mut sc3 = Vec::new();
-    let mut bar3 = Vec::new();
-    let mut surf = Vec::new();
-    for i in 0..12 {
-        for j in 0..8 {
-            let (x, y) = (i as f64, j as f64);
-            sc3.push(json!([x, y, ((x * 0.7).sin() + (y * 0.9).cos()) * 10.0 + 20.0]));
-            bar3.push(json!([i, j, ((i * 31 + j * 17) % 40) + 5]));
-        }
-    }
-    for i in -10..=10 {
-        for j in -10..=10 {
-            let (x, y) = (i as f64 / 3.0, j as f64 / 3.0);
-            surf.push(json!([x, y, (x * x + y * y).sqrt().sin()]));
-        }
-    }
-    vec![
-        ("bar", json!({"title": {"text": "月度订单"}, "tooltip": {"trigger": "axis"}, "legend": {}, "xAxis": {"type": "category", "data": m}, "yAxis": {"type": "value"}, "series": [{"name": "线上", "type": "bar", "data": s1}, {"name": "门店", "type": "bar", "data": s2}]})),
-        ("hbar-stacked", json!({"title": {"text": "渠道构成"}, "legend": {}, "xAxis": {"type": "value"}, "yAxis": {"type": "category", "data": ["华东", "华南", "华北", "西南", "西北"]}, "series": [{"name": "直销", "type": "bar", "stack": "a", "data": [320, 302, 301, 334, 390]}, {"name": "分销", "type": "bar", "stack": "a", "data": [120, 132, 101, 134, 90]}, {"name": "电商", "type": "bar", "stack": "a", "data": [220, 182, 191, 234, 290]}]})),
-        ("line", json!({"title": {"text": "日活"}, "tooltip": {"trigger": "axis"}, "xAxis": {"type": "category", "data": m}, "yAxis": {"type": "value"}, "series": [{"name": "日活", "type": "line", "data": s1, "markLine": {"data": [{"type": "average"}]}, "markPoint": {"data": [{"type": "max"}, {"type": "min"}]}}]})),
-        ("area-stacked", json!({"title": {"text": "流量来源"}, "legend": {}, "xAxis": {"type": "category", "boundaryGap": false, "data": m}, "yAxis": {"type": "value"}, "series": [{"name": "搜索", "type": "line", "stack": "t", "smooth": true, "areaStyle": {}, "data": s1}, {"name": "直接", "type": "line", "stack": "t", "smooth": true, "areaStyle": {}, "data": s2}]})),
-        ("doughnut", json!({"title": {"text": "订单状态"}, "tooltip": {"trigger": "item"}, "legend": {"orient": "vertical", "left": "left"}, "series": [{"type": "pie", "radius": ["40%", "70%"], "data": [{"name": "已完成", "value": 1048}, {"name": "已发货", "value": 735}, {"name": "待付款", "value": 580}, {"name": "已取消", "value": 484}, {"name": "退款", "value": 300}]}]})),
-        ("scatter", json!({"title": {"text": "价格与销量"}, "xAxis": {"type": "value", "name": "价格"}, "yAxis": {"type": "value", "name": "销量"}, "series": [{"type": "scatter", "data": [[10.0, 8.04], [8.07, 6.95], [13.0, 7.58], [9.05, 8.81], [11.0, 8.33], [14.0, 7.66], [13.4, 6.81], [10.0, 6.33], [14.0, 8.96], [12.5, 6.82], [9.15, 7.2], [11.5, 7.2], [3.03, 4.23], [12.2, 7.83], [2.02, 4.47], [1.05, 3.33], [4.05, 4.96], [6.03, 7.24], [12.0, 6.26], [12.0, 8.84], [7.08, 5.82], [5.02, 5.68]]}]})),
-        ("bubble", json!({"title": {"text": "城市规模"}, "xAxis": {"type": "value"}, "yAxis": {"type": "value"}, "series": [{"type": "scatter", "symbolSize": 20, "data": [[28604, 77, 17096869], [31163, 77.4, 27662440], [1516, 68, 1154605773], [13670, 74.7, 10582082], [28599, 75, 4986705], [29476, 77.1, 56943299], [31476, 75.4, 78958237], [28666, 78.1, 254830], [1777, 57.7, 870601776], [29550, 79.1, 122249285]]}]})),
-        ("heatmap", json!({"title": {"text": "每周时段"}, "xAxis": {"type": "category", "data": (0..24).map(|h| format!("{h}时")).collect::<Vec<_>>()}, "yAxis": {"type": "category", "data": ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]}, "visualMap": {"min": 0, "max": 90, "calculable": true, "orient": "horizontal", "left": "center", "bottom": 0}, "series": [{"type": "heatmap", "data": heat}]})),
-        ("funnel", json!({"title": {"text": "转化漏斗"}, "series": [{"type": "funnel", "data": [{"value": 100, "name": "访问"}, {"value": 80, "name": "咨询"}, {"value": 60, "name": "下单"}, {"value": 40, "name": "付款"}, {"value": 20, "name": "复购"}]}]})),
-        ("radar", json!({"title": {"text": "能力评估"}, "legend": {}, "radar": {"indicator": [{"name": "销售", "max": 6500}, {"name": "管理", "max": 16000}, {"name": "技术", "max": 30000}, {"name": "客服", "max": 38000}, {"name": "研发", "max": 52000}, {"name": "市场", "max": 25000}]}, "series": [{"type": "radar", "data": [{"value": [4200, 3000, 20000, 35000, 50000, 18000], "name": "预算"}, {"value": [5000, 14000, 28000, 26000, 42000, 21000], "name": "实际"}]}]})),
-        ("sankey", json!({"title": {"text": "资金流向"}, "series": [{"type": "sankey", "data": [{"name": "收入"}, {"name": "工资"}, {"name": "房租"}, {"name": "营销"}, {"name": "线上"}, {"name": "线下"}], "links": [{"source": "收入", "target": "工资", "value": 5}, {"source": "收入", "target": "房租", "value": 3}, {"source": "收入", "target": "营销", "value": 4}, {"source": "营销", "target": "线上", "value": 3}, {"source": "营销", "target": "线下", "value": 1}]}]})),
-        ("treemap", json!({"title": {"text": "磁盘占用"}, "series": [{"type": "treemap", "data": [{"name": "orders", "value": 40, "children": [{"name": "data", "value": 30}, {"name": "index", "value": 10}]}, {"name": "customers", "value": 20}, {"name": "products", "value": 12}, {"name": "stock_log", "value": 8}, {"name": "events_raw", "value": 6}]}]})),
-        ("sunburst", json!({"title": {"text": "品类"}, "series": [{"type": "sunburst", "radius": [0, "90%"], "data": [{"name": "数码", "children": [{"name": "手机", "value": 15}, {"name": "电脑", "value": 10}]}, {"name": "家居", "children": [{"name": "厨具", "value": 8}, {"name": "家纺", "value": 6}]}, {"name": "食品", "value": 12}]}]})),
-        ("boxplot", json!({"title": {"text": "响应时间"}, "xAxis": {"type": "category", "data": ["A", "B", "C", "D"]}, "yAxis": {"type": "value"}, "series": [{"type": "boxplot", "data": [[850, 940, 980, 1070, 1200], [760, 800, 845, 885, 960], [780, 840, 855, 880, 940], [720, 767, 815, 865, 920]]}]})),
-        ("candlestick", json!({"title": {"text": "K 线"}, "xAxis": {"type": "category", "data": ["12-01", "12-02", "12-03", "12-04", "12-05", "12-06", "12-07", "12-08"]}, "yAxis": {"type": "value", "scale": true}, "series": [{"type": "candlestick", "data": [[20, 34, 10, 38], [40, 35, 30, 50], [31, 38, 33, 44], [38, 15, 5, 42], [15, 22, 12, 26], [22, 30, 20, 35], [30, 26, 24, 33], [26, 36, 25, 40]]}]})),
-        ("gauge", json!({"title": {"text": "CPU"}, "series": [{"type": "gauge", "detail": {"formatter": "{value}%"}, "data": [{"value": 63, "name": "使用率"}]}]})),
-        ("bar3d", json!({"title": {"text": "3D 柱"}, "xAxis3D": {"type": "category"}, "yAxis3D": {"type": "category"}, "zAxis3D": {"type": "value"}, "grid3D": {}, "visualMap": {"max": 45, "inRange": {"color": ["#313695", "#4575b4", "#abd9e9", "#fee090", "#f46d43", "#a50026"]}}, "series": [{"type": "bar3D", "data": bar3, "shading": "lambert"}]})),
-        ("scatter3d", json!({"title": {"text": "3D 散点"}, "xAxis3D": {"type": "value"}, "yAxis3D": {"type": "value"}, "zAxis3D": {"type": "value"}, "grid3D": {}, "series": [{"type": "scatter3D", "data": sc3, "symbolSize": 6}]})),
-        ("surface", json!({"title": {"text": "3D 曲面"}, "xAxis3D": {"type": "value"}, "yAxis3D": {"type": "value"}, "zAxis3D": {"type": "value"}, "grid3D": {}, "visualMap": {"show": false, "min": -1, "max": 1, "inRange": {"color": ["#313695", "#74add1", "#ffffbf", "#f46d43", "#a50026"]}}, "series": [{"type": "surface", "data": surf}]})),
-    ]
+    settle(win.upcast_ref(), 400).await;
+    let err = cb.error.borrow().clone();
+    rep.shot(name, &win, err.clone()).await;
+    set_title(rep, title);
+    let raw = cb.raw.borrow().clone();
+    save_scene_svg(rep, name, raw).await;
+    win.destroy();
+    err
 }
 
-/// §8.6 的 7 种 Mermaid 图。
-fn mermaid_samples() -> Vec<(&'static str, &'static str)> {
-    vec![
-        ("flowchart", "flowchart LR\n  A[下单] --> B{库存充足?}\n  B -- 是 --> C(扣减库存)\n  B -- 否 --> D([通知补货])\n  C --> E[[生成发货单]]\n  D -.-> B\n  subgraph 支付\n    P1>发起支付] --> P2{{回调}}\n  end\n  E --> P1\n  P2 ==> F((完成))"),
-        ("sequence", "sequenceDiagram\n  participant U as 用户\n  participant A as 应用\n  participant D as 数据库\n  U->>A: 提交订单\n  activate A\n  A->>D: BEGIN\n  loop 每个商品\n    A->>D: UPDATE stock\n  end\n  alt 库存不足\n    D-->>A: 失败\n    A-->>U: 提示缺货\n  else 成功\n    A->>D: COMMIT\n    A-->>U: 下单成功\n  end\n  deactivate A\n  Note over U,A: 全程 300 ms 内"),
-        ("er", "erDiagram\n  CUSTOMERS ||--o{ ORDERS : places\n  ORDERS ||--|{ ORDER_ITEMS : contains\n  PRODUCTS ||--o{ ORDER_ITEMS : \"sold as\"\n  CUSTOMERS {\n    int id PK\n    string name\n    string email UK\n  }\n  ORDERS {\n    int id PK\n    int customer_id FK\n    decimal total\n  }"),
-        ("class", "classDiagram\n  class Driver {\n    <<interface>>\n    +Open(dsn) Conn\n    +Info() Info\n  }\n  class MySQL\n  class SQLite\n  Driver <|.. MySQL\n  Driver <|.. SQLite\n  class Conn {\n    -pool\n    +Query(sql) Result\n  }\n  MySQL --> Conn"),
-        ("state", "stateDiagram-v2\n  [*] --> 待付款\n  待付款 --> 已付款: 支付\n  待付款 --> 已取消: 超时\n  已付款 --> 已发货\n  已发货 --> 已完成: 签收\n  已发货 --> 退款中: 申请退款\n  退款中 --> [*]\n  已完成 --> [*]"),
-        ("pie", "pie title 订单状态\n  \"已完成\" : 1048\n  \"已发货\" : 735\n  \"待付款\" : 580\n  \"已取消\" : 484"),
-        ("gantt", "gantt\n  title 发布计划\n  dateFormat YYYY-MM-DD\n  section 核心\n  RPC 与本机通道 :done, a1, 2026-11-20, 7d\n  公共引擎 :active, a2, after a1, 10d\n  section 客户端\n  主框架 :b1, 2026-11-25, 12d\n  联调 :b2, after b1, 5d"),
-    ]
+/// 同一份绘制指令经 render.scene_svg 转成 SVG 放在截图旁边（<名称>.scene.svg），用来与界面画出来的 PNG 对照。
+async fn save_scene_svg(rep: &Report, name: &str, scene: Value) {
+    if scene.is_null() {
+        return;
+    }
+    if let Ok(v) = call("render.scene_svg", json!({"scene": scene})).await {
+        let _ = std::fs::write(rep.out.join(format!("{name}.scene.svg")), api::s(&v, "svg"));
+    }
 }
 
-fn markdown_sample(seed: &Value) -> String {
-    let mut s = String::from(
-        "# 月度经营概览\n\n本月共有 **2,500** 笔订单，比上月增长 *12.4%*；退款率维持在 `1.8%`。详见 [Lemi 文档](https://github.com/LemonITCN/lemi)。\n\n\
-## 要点\n\n- [x] 订单数据已核对\n- [ ] 渠道拆分待补充\n- 普通列表项，含 ~~删除线~~\n\n1. 第一项\n2. 第二项\n\n\
-| 状态 | 订单数 | 占比 |\n|:---|---:|:---:|\n| 已完成 | 1,048 | 41.9% |\n| 已发货 | 735 | 29.4% |\n| 待付款 | 580 | 23.2% |\n\n\
-> 数据截止到 2026-12-01，金额单位为元。\n\n\
-```sql\nSELECT status, COUNT(*) AS n\nFROM orders\nGROUP BY status;\n```\n\n---\n\n\
-```mermaid\nflowchart LR\n  A[订单] --> B[发货] --> C[完成]\n```\n",
-    );
-    let chart = api::s(seed, "chart_id");
-    let result = api::s(seed, "result_id");
-    let diagram = api::s(seed, "diagram_id");
-    if !chart.is_empty() {
-        s.push_str(&format!("\n```lemi-chart {chart}\n```\n"));
+/// 给最后一页记上样例标题（报告里对照用）。
+fn set_title(rep: &mut Report, title: &str) {
+    if let Some(p) = rep.pages.last_mut() {
+        p["title"] = json!(title);
     }
-    if !result.is_empty() {
-        s.push_str(&format!("\n```lemi-table {result}\n```\n"));
-    }
-    if !diagram.is_empty() {
-        s.push_str(&format!("\n```lemi-diagram {diagram}\n```\n"));
-    }
-    s
 }
 
 #[cfg(test)]

@@ -52,16 +52,6 @@ pub struct ConsolePage {
     loaded: RefCell<Option<async_channel::Receiver<()>>>,
 }
 
-fn dangerous(sql: &str) -> bool {
-    let s = sql.trim_start().to_lowercase();
-    let first = s.split(|c: char| c.is_whitespace() || c == '(').next().unwrap_or("");
-    match first {
-        "drop" | "truncate" => true,
-        "update" | "delete" => !s.contains(" where "),
-        _ => false,
-    }
-}
-
 /// 打开一个新的控制台标签（每次新开，会话独立）。
 pub fn open(server: &str, conn: &Conn, db: &str, sql: &str, from_ai: bool) -> Option<Rc<ConsolePage>> {
     open_ex(server, conn, db, sql, from_ai, "", false)
@@ -339,7 +329,9 @@ impl ConsolePage {
             }
             ro_badge.set_visible(p.read_only.get());
             p.render_tx();
-            let _ = tx.try_send(());
+            // 关掉通道：所有等待初始化的调用（执行、执行计划、智能体）一起放行
+            drop(tx);
+            p.loaded.replace(None);
         });
         page
     }
@@ -372,7 +364,8 @@ impl ConsolePage {
     }
 
     async fn open_session(&self) -> Result<(), RpcError> {
-        let r = api::post(&self.server, &format!("/connections/{}/sessions", api::enc(&self.conn.id)), json!({"db": *self.db.borrow()})).await?;
+        // 连接池满时内核会一直等空闲连接：30 秒还开不出来就报超时，不让标签一直转
+        let r = api::post_timeout(&self.server, &format!("/connections/{}/sessions", api::enc(&self.conn.id)), json!({"db": *self.db.borrow()}), 30_000).await?;
         self.sid.replace(api::s(&r, "id").to_string());
         self.read_only.set(api::b(&r, "read_only"));
         self.in_tx.set(false);
@@ -386,6 +379,8 @@ impl ConsolePage {
 
     /// 在会话里执行；会话失效（session_gone）时重开一次再试。
     async fn with_session(&self, path: &str, body: Value) -> Result<Value, RpcError> {
+        // 等标签初始化开好的会话，不要自己再开一个（多开的会话会一直占着连接池）
+        self.wait_ready().await;
         if self.sid.borrow().is_empty() {
             self.open_session().await?;
         }
@@ -457,10 +452,12 @@ impl ConsolePage {
         Some(results)
     }
 
+    /// 生产库执行前的危险语句检查（核心 lang.classify：DROP、TRUNCATE、无 WHERE 的 UPDATE/DELETE、FLUSHALL 等）。
+    /// 核心不可用时宁可多确认一次。
     async fn is_dangerous(&self, sql: &str) -> bool {
-        match call("lang.split", json!({"language": self.editor.language(), "text": sql})).await {
-            Ok(v) => api::arr(&v, "statements").iter().any(|s| dangerous(api::s(s, "text"))),
-            Err(_) => sql.split(';').any(dangerous),
+        match call("lang.classify", json!({"language": self.editor.language(), "text": sql})).await {
+            Ok(v) => api::arr(&v, "statements").iter().any(|s| api::b(s, "dangerous") || api::b(s, "forbidden")),
+            Err(_) => true,
         }
     }
 
@@ -492,13 +489,21 @@ impl ConsolePage {
         });
     }
 
-    async fn explain(&self) {
+    pub async fn explain(&self) {
         let sql = self.editor.sql_to_run(false).await;
         if sql.trim().is_empty() {
             return;
         }
         match self.with_session("/explain", json!({"sql": sql, "text": sql})).await {
-            Ok(v) => self.show_explain(&v),
+            Ok(v) => {
+                // 核心把各数据库的计划统一成一棵树（§8.11）
+                let language = ctx().driver(&self.server, &self.conn.driver).map(|d| d.language()).unwrap_or_else(|| format!("sql:{}", self.conn.driver));
+                let parsed = call("explain.parse", json!({"language": language, "format": api::s(&v, "format"), "plan": v.get("result").cloned().unwrap_or(Value::Null)})).await;
+                match parsed {
+                    Ok(p) => self.show_explain(&p),
+                    Err(e) => util::toast_error(&e.text()),
+                }
+            }
             Err(e) => util::toast_error(&e.text()),
         }
     }
@@ -640,7 +645,8 @@ impl ConsolePage {
         match r.kind.as_str() {
             "rows" => {
                 let grid = DataGrid::new();
-                grid.set_context(&self.conn.driver, &self.db.borrow(), r.editable.get("table").and_then(Value::as_str).unwrap_or(""));
+                let language = ctx().driver(&self.server, &self.conn.driver).map(|d| d.language()).unwrap_or_else(|| format!("sql:{}", self.conn.driver));
+                grid.set_context(&self.conn.driver, &language, &self.db.borrow(), r.editable.get("table").and_then(Value::as_str).unwrap_or(""));
                 grid.set_data(&r.columns, r.rows.clone(), r.editable_ok(), r.editable_key());
                 let me = self.me.borrow().clone();
                 grid.connect_changed(move |n| {
@@ -760,16 +766,18 @@ impl ConsolePage {
         if !r.editable_ok() || grid.change_count() == 0 {
             return;
         }
-        let changes = match grid.build_changes().await {
+        let mut body = match grid.build_changes().await {
             Ok(c) => c,
             Err(e) => {
                 util::toast_error(&e.text());
                 return;
             }
         };
-        let db = r.editable.get("db").and_then(Value::as_str).unwrap_or("").to_string();
-        let table = r.editable.get("table").and_then(Value::as_str).unwrap_or("").to_string();
-        let body = json!({"db": db, "table": table, "key": r.editable_key(), "changes": changes, "session": *self.sid.borrow()});
+        // 结果来自哪个库以查询结果的 editable 为准（控制台可能切换过库）
+        if let Some(db) = r.editable.get("db").and_then(Value::as_str).filter(|d| !d.is_empty()) {
+            body["db"] = json!(db);
+        }
+        body["session"] = json!(*self.sid.borrow());
         match api::post(&self.server, &format!("/connections/{}/data/apply", api::enc(&self.conn.id)), body).await {
             Ok(a) => {
                 let failed = a.get("failed_at").and_then(Value::as_i64).unwrap_or(-1);
@@ -784,35 +792,113 @@ impl ConsolePage {
         }
     }
 
+    /// 执行计划：树形（节点、访问方式、警告、统计）与原始内容两种视图（同网页版 ExplainTree）。
     fn show_explain(&self, v: &Value) {
         util::clear_box(&self.tabs_box);
-        let l = util::label(&tr("console.explain"));
-        l.add_css_class("lemi-heading");
-        l.set_margin_start(8);
-        self.tabs_box.append(&l);
         util::clear_box(&self.body);
         util::clear_box(&self.status);
-        let format = api::s(v, "format");
-        let result = v.get("result").cloned().unwrap_or(Value::Null);
-        if format == "json" || result.get("plan").is_some() {
-            let plan = result.get("plan").cloned().or_else(|| v.get("plan").cloned()).unwrap_or(result.clone());
-            let plan = match plan {
-                Value::String(s) => serde_json::from_str(&s).unwrap_or(Value::String(s)),
-                p => p,
+        let nodes = api::arr(v, "nodes").to_vec();
+        let raw = api::s(v, "raw").to_string();
+        let seg = util::Segmented::new(&[("tree", &tr("explain.tree")), ("raw", &tr("explain.raw"))], if nodes.is_empty() { "raw" } else { "tree" });
+        seg.widget.set_margin_start(8);
+        seg.widget.set_margin_top(2);
+        seg.widget.set_margin_bottom(2);
+        let title = util::label(&tr("console.explain"));
+        title.add_css_class("lemi-heading");
+        title.set_margin_start(8);
+        self.tabs_box.append(&title);
+        self.tabs_box.append(&seg.widget);
+        let stack = gtk::Stack::new();
+        stack.set_vexpand(true);
+        // 树形
+        let tree = util::vbox(0);
+        tree.set_margin_top(4);
+        tree.set_margin_bottom(12);
+        for n in &nodes {
+            let depth = api::i(n, "depth").max(0) as i32;
+            let row = util::vbox(2);
+            row.add_css_class("lemi-explain-row");
+            row.set_margin_start(12 + depth * 18);
+            row.set_margin_end(12);
+            let main = util::hbox(8);
+            let kind = api::s(n, "kind");
+            let icon = match kind {
+                "table" => "table",
+                "query_block" => "code",
+                "step" => "chevron-right",
+                _ => "explain",
             };
-            let sw = gtk::ScrolledWindow::new();
-            sw.set_vexpand(true);
-            let tree = util::vbox(2);
-            util::margin(&tree, 8);
-            json_tree(&tree, "plan", &plan, 0);
-            sw.set_child(Some(&tree));
-            self.body.append(&sw);
-        } else {
-            let qr: QueryResult = serde_json::from_value(result).unwrap_or_default();
-            let grid = DataGrid::new();
-            grid.set_data(&qr.columns, qr.rows, false, vec![]);
-            self.body.append(&grid.root);
+            let ic = icons::image(icon, 14);
+            ic.add_css_class("lemi-muted");
+            main.append(&ic);
+            let label = util::label(api::s(n, "label"));
+            label.add_css_class("lemi-bold");
+            if kind == "table" || kind == "step" {
+                label.add_css_class("lemi-mono");
+            }
+            label.set_selectable(true);
+            label.set_wrap(true);
+            label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            main.append(&label);
+            let access = api::s(n, "access");
+            if !access.is_empty() {
+                let kind = match access {
+                    "ALL" => "danger",
+                    "index" => "warning",
+                    _ => "",
+                };
+                main.append(&util::badge(access, kind));
+            }
+            let warns: Vec<String> = n.get("warnings").and_then(Value::as_array).map(|a| a.iter().filter_map(|w| w.as_str().map(String::from)).collect()).unwrap_or_else(|| {
+                let w = api::s(n, "warning");
+                if w.is_empty() { vec![] } else { vec![w.to_string()] }
+            });
+            for w in &warns {
+                main.append(&util::badge(&tr(&format!("explain.warn.{w}")), "danger"));
+            }
+            let mut stats: Vec<String> = Vec::new();
+            for st in api::arr(n, "stats") {
+                let Some(pair) = st.as_array() else { continue };
+                let k = pair.first().and_then(Value::as_str).unwrap_or("");
+                let val = pair.get(1).map(crate::core::model::value_text).unwrap_or_default();
+                let key = format!("explain.stat.{k}");
+                let name = if crate::core::strings::has(&key) { tr(&key) } else { k.to_string() };
+                stats.push(format!("{name} {val}"));
+            }
+            if !stats.is_empty() {
+                let l = util::muted_line(&stats.join("   "));
+                l.add_css_class("lemi-small");
+                main.append(&l);
+            }
+            row.append(&main);
+            let detail = api::s(n, "detail");
+            if !detail.is_empty() {
+                let d = util::muted(detail);
+                d.add_css_class("lemi-mono");
+                d.add_css_class("lemi-small");
+                d.set_selectable(true);
+                d.set_margin_start(22);
+                row.append(&d);
+            }
+            tree.append(&row);
         }
+        if nodes.is_empty() {
+            tree.append(&util::empty_state("explain", "", &tr("common.empty")));
+        }
+        let tsw = gtk::ScrolledWindow::new();
+        tsw.set_child(Some(&tree));
+        stack.add_named(&tsw, Some("tree"));
+        // 原始
+        let (rsw, rtv) = util::text_area(&raw, true, 10);
+        rtv.set_editable(false);
+        rsw.set_vexpand(true);
+        stack.add_named(&rsw, Some("raw"));
+        stack.set_visible_child_name(&seg.value());
+        {
+            let stack = stack.clone();
+            seg.connect_changed(move |m| stack.set_visible_child_name(m));
+        }
+        self.body.append(&stack);
     }
 
     // ---------- 历史与收藏 ----------
@@ -1127,44 +1213,5 @@ impl TabPage for ConsolePage {
     }
     fn as_any(&self) -> &dyn Any {
         self
-    }
-}
-
-/// 通用的 JSON 树（EXPLAIN FORMAT=JSON 的计划）。
-fn json_tree(parent: &gtk::Box, key: &str, v: &Value, depth: usize) {
-    match v {
-        Value::Object(m) => {
-            let exp = gtk::Expander::new(Some(key));
-            exp.set_expanded(depth < 3);
-            let inner = util::vbox(2);
-            inner.set_margin_start(16);
-            for (k, x) in m {
-                json_tree(&inner, k, x, depth + 1);
-            }
-            exp.set_child(Some(&inner));
-            parent.append(&exp);
-        }
-        Value::Array(a) => {
-            let exp = gtk::Expander::new(Some(&format!("{key} [{}]", a.len())));
-            exp.set_expanded(depth < 3);
-            let inner = util::vbox(2);
-            inner.set_margin_start(16);
-            for (i, x) in a.iter().enumerate() {
-                json_tree(&inner, &i.to_string(), x, depth + 1);
-            }
-            exp.set_child(Some(&inner));
-            parent.append(&exp);
-        }
-        other => {
-            let row = util::hbox(8);
-            let k = util::label(key);
-            k.add_css_class("lemi-muted");
-            row.append(&k);
-            let val = util::label(&crate::core::model::value_text(other));
-            val.add_css_class("lemi-mono");
-            val.set_selectable(true);
-            row.append(&val);
-            parent.append(&row);
-        }
     }
 }
