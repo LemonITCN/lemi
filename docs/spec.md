@@ -239,6 +239,7 @@ type Info struct {
 
 - 实例管理员配置允许的目录（LEMI_SQLITE_DIRS）。用户填相对路径，服务端 `filepath.Clean` 后拼接，再 `EvalSymlinks` 确认真实路径仍在白名单目录内，拒绝 `..`、绝对路径、设备文件。
 - 上传：.db / .sqlite / .sqlite3，校验文件头 `SQLite format 3\0`，存 `<数据目录>/sqlite/<id>.db`，可下载回来（下载前做一次 `VACUUM INTO` 得到一致副本）。
+- 原生客户端的本机内核另有「本机文件连接」（参数 `file_mode: "local_path"` + `path`，就地读写电脑上任意位置的文件，只给本机界面用，网络会话、MCP、定时任务都看不见），见 docs/desktop.md §5.3。服务器版不支持：提交这种参数回 403 `local_only_forbidden`。
 
 ## 8. 查询执行
 
