@@ -165,9 +165,19 @@ func Cell(v any) string {
 		return "NULL"
 	case string:
 		return x
-	case driver.BinValue, driver.TruncValue:
+	case driver.BinValue, driver.TruncValue, driver.JSONValue, driver.ExtValue, driver.NoneValue:
 		return driver.CellText(x)
 	case map[string]any:
+		// 文档库的扩展编码（$json / $ext / $none，docs/drivers.md §4）
+		if _, ok := x["$json"]; ok {
+			return driver.CellText(x)
+		}
+		if _, ok := x["$ext"]; ok {
+			return driver.CellText(x)
+		}
+		if driver.IsNone(x) {
+			return ""
+		}
 		if l, ok := x["len"].(float64); ok {
 			if t, ok := x["$trunc"].(string); ok {
 				return t + "…（共 " + strconv.Itoa(int(l)) + " 字节，已截断）"

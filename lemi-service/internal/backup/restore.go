@@ -276,33 +276,16 @@ func validDBName(n string) bool {
 	return n != "" && len(n) <= 64 && !strings.ContainsAny(n, "\x00/\\.") && strings.TrimSpace(n) == n
 }
 
-// mapping 规范化库名映射。
+// restoreMapping 规范化库名映射（驱动的 Kit.Mapping；不支持改名的驱动返回空映射）。
 func restoreMapping(r *Run, in map[string]string) (map[string]string, error) {
-	out := map[string]string{}
-	if r.Driver != "mysql" {
-		return out, nil
+	k, ok := KitFor(r.Driver)
+	if !ok || k.Mapping == nil {
+		return map[string]string{}, nil
 	}
-	for _, db := range r.DatabaseList() {
-		to := db
-		if v, ok := in[db]; ok && strings.TrimSpace(v) != "" {
-			to = strings.TrimSpace(v)
-		}
-		if !validDBName(to) {
-			return nil, apperr.Bad("目标库名「%s」不正确", to)
-		}
-		out[db] = to
-	}
-	seen := map[string]bool{}
-	for _, to := range out {
-		if seen[strings.ToLower(to)] {
-			return nil, apperr.Bad("两个库不能还原到同一个目标库「%s」", to)
-		}
-		seen[strings.ToLower(to)] = true
-	}
-	return out, nil
+	return k.Mapping(r.DatabaseList(), in)
 }
 
-// Precheck 检查目标库是否存在、是否为空。
+// Precheck 检查目标库是否存在、是否为空（驱动的 Kit.Precheck）。
 func (s *Service) Precheck(ctx context.Context, r *Run, c *conns.Connection, in map[string]string) ([]PrecheckItem, map[string]string, error) {
 	if r.Status != StatusSuccess {
 		return nil, nil, apperr.Bad("只能还原成功的备份")
@@ -313,73 +296,33 @@ func (s *Service) Precheck(ctx context.Context, r *Run, c *conns.Connection, in 
 	if c.WorkspaceID != r.WorkspaceID {
 		return nil, nil, apperr.Bad("只能还原到同一工作空间的连接")
 	}
+	k, ok := KitFor(r.Driver)
+	if !ok {
+		return nil, nil, apperr.Bad("该数据库类型不支持备份")
+	}
 	m, err := restoreMapping(r, in)
 	if err != nil {
 		return nil, nil, err
 	}
-	sc, err := s.Conns.SQL(ctx, c)
+	if k.Precheck == nil {
+		return []PrecheckItem{}, m, nil
+	}
+	env := &RestoreEnv{Env: *s.env(c, nil, nil), Run: r, Mapping: m}
+	env.Databases = r.DatabaseList()
+	items, err := k.Precheck(ctx, env)
 	if err != nil {
 		return nil, nil, err
-	}
-	var items []PrecheckItem
-	if c.Driver == "sqlite" {
-		var n int
-		_ = sc.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table','view') AND name NOT LIKE 'sqlite\_%' ESCAPE '\'`).Scan(&n)
-		items = append(items, PrecheckItem{Source: "main", Target: "main", Exists: true, Tables: n, NeedConfirm: n > 0, ConfirmText: c.Name})
-		return items, m, nil
-	}
-	for _, db := range r.DatabaseList() {
-		to := m[db]
-		it := PrecheckItem{Source: db, Target: to}
-		var cnt int
-		if err := sc.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = ?`, to).Scan(&cnt); err != nil {
-			return nil, nil, apperr.Wrap("precheck_failed", err)
-		}
-		it.Exists = cnt > 0
-		if it.Exists {
-			_ = sc.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = ?`, to).Scan(&it.Tables)
-			var routines int
-			_ = sc.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = ?`, to).Scan(&routines)
-			it.NeedConfirm = it.Tables+routines > 0
-			if it.NeedConfirm {
-				it.ConfirmText = to
-			}
-		}
-		items = append(items, it)
 	}
 	return items, m, nil
 }
 
-// defaultRestoreMethod 备份方式对应的默认还原方式。
+// restoreMethod 选还原方式：want 为空时取这种备份第一个可用的还原方式（例如 mysqldump 备份优先 mysql 客户端，本平台没有时用自研导入器）。
 func (s *Service) restoreMethod(r *Run, want string) (string, error) {
-	switch r.Method {
-	case MethodSQLiteFile:
-		if want != "" && want != RestoreSQLiteFile {
-			return "", apperr.Bad("SQLite 文件快照只能直接替换文件")
-		}
-		return RestoreSQLiteFile, nil
-	case MethodLemi:
-		if want != "" && want != RestoreLemi {
-			return "", apperr.Bad("自研导出器的备份只能用自研导入器还原")
-		}
-		return RestoreLemi, nil
-	case MethodMysqldump:
-		switch want {
-		case RestoreLemi:
-			return RestoreLemi, nil
-		case "", RestoreMySQLClient:
-			if s.Tools != nil {
-				if ok, _ := s.Tools.Available(); ok {
-					return RestoreMySQLClient, nil
-				}
-			}
-			if want == RestoreMySQLClient {
-				return "", apperr.Bad("本平台没有可用的 mysql 客户端，请改用 Lemi 自研导入器")
-			}
-			return RestoreLemi, nil
-		}
+	rs, err := s.chooseRestorer(context.Background(), r, nil, want)
+	if err != nil {
+		return "", err
 	}
-	return "", apperr.Bad("不支持的还原方式")
+	return rs.ID(), nil
 }
 
 // StartRestore 预检通过后开始还原（异步）。调用方已确认发起人对目标连接有写权限。
@@ -439,7 +382,12 @@ func (s *Service) StartRestore(ctx context.Context, r *Run, c *conns.Connection,
 	return rec, nil
 }
 
+// doRestore 打开解密解压后的备份数据，交给选定的还原方式（Restorer）。
 func (s *Service) doRestore(ctx context.Context, r *Run, c *conns.Connection, rec *RestoreRec, m map[string]string, prog *progress) (map[string]any, error) {
+	rs, err := s.chooseRestorer(ctx, r, c, rec.Method)
+	if err != nil {
+		return nil, err
+	}
 	src, f, err := s.openDecoded(ctx, r, rec.TargetID, func(n int64) { prog.out.Add(n) })
 	if err != nil {
 		return nil, err
@@ -447,44 +395,9 @@ func (s *Service) doRestore(ctx context.Context, r *Run, c *conns.Connection, re
 	defer src.Close()
 	rec.TargetID = f.TargetID
 	counted := &countReader{src, func(n int64) { prog.raw.Add(n) }}
-	switch rec.Method {
-	case RestoreSQLiteFile:
-		bak, err := s.replaceSQLiteFile(ctx, c, counted)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"previous_file": bak}, nil
-	case RestoreMySQLClient:
-		sc, err := s.Conns.SQL(ctx, c)
-		if err != nil {
-			return nil, err
-		}
-		info, err := sc.Server(ctx)
-		if err != nil {
-			return nil, err
-		}
-		tool, warns, err := s.Tools.Resolve(ctx, info.Product, info.Version, true, nil)
-		if err != nil {
-			return nil, err
-		}
-		cc, closeFn, err := s.clientConn(ctx, c)
-		if err != nil {
-			return nil, err
-		}
-		defer closeFn()
-		var in io.Reader = counted
-		if renamed(m) {
-			in = newDBRenamer(counted, m)
-		}
-		w2, err := tool.Restore(ctx, cc, "", s.tmpDir("client"), in)
-		warns = append(warns, w2...)
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{"tool": "mysql " + tool.Version, "warnings": warns}, nil
-	default:
-		return s.importLemi(ctx, c, counted, m, prog)
-	}
+	env := &RestoreEnv{Env: *s.env(c, prog, nil), Run: r, Mapping: m}
+	env.Databases = r.DatabaseList()
+	return rs.Restore(ctx, env, counted)
 }
 
 func renamed(m map[string]string) bool {

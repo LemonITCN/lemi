@@ -23,7 +23,7 @@ const (
 	Other   Kind = "other"
 )
 
-// TableRef 是语句引用的表。
+// TableRef 是语句引用的表（非关系库为集合、键、索引表达式；Database 为空表示当前库）。
 type TableRef struct {
 	Database string `json:"database,omitempty"`
 	Table    string `json:"table"`
@@ -38,6 +38,10 @@ type Info struct {
 	Dangerous   string     `json:"dangerous,omitempty"` // 危险原因（DROP、TRUNCATE、无 WHERE 的 UPDATE/DELETE）
 	// TablesComplete 表引用是否解析完整（含无法解析的结构时为 false，白名单检查应拒绝）
 	TablesComplete bool `json:"tables_complete"`
+	// Forbidden 非空表示 Lemi 一律不执行这条语句（原因），主干在执行前拒绝。SQL 方言的禁止项仍在会话引擎里检查。
+	Forbidden string `json:"forbidden,omitempty"`
+	// Confirm 非空表示即使 AI 档位是「完全放开」也必须逐条确认（原因）。
+	Confirm string `json:"confirm,omitempty"`
 }
 
 // ReadOnlyOK 在只读会话里是否允许执行。

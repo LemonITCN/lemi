@@ -1,16 +1,29 @@
-// 连接与结构缓存：当前工作空间的连接列表、驱动描述、各连接的库与对象（按需加载）。
+// 连接与结构缓存：当前工作空间的连接列表、驱动描述、对象树各层（/nav，按需加载），
+// 以及关系库的库与对象列表（/databases、/objects：设计器、账号、ER 图、导出等模块在用）。
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { api } from '@/api/client'
+import { levelKey, navQuery, ROOT_LEVEL, type LevelRef, type NavLevel, type NavNode } from '@/lib/nav'
 import { useSession } from './session'
 
 export interface FormField {
   key: string; label: string; label_en?: string; type: string; group?: string; required?: boolean; secret?: boolean
   default?: any; placeholder?: string; help?: string; options?: { value: string; label: string }[]; show_if?: Record<string, string[]>
 }
+/** 各层在界面上的叫法；catalog 非空表示有 catalog 层（PostgreSQL）。 */
+export interface DriverLevels { catalog?: string; db: string; table: string }
+/** 查询控制台的能力（docs/drivers.md §2）。 */
+export interface ConsoleInfo { language: string; split: boolean; explain: boolean; transactions: boolean; example?: string }
 export interface DriverInfo {
   id: string; name: string; category: string; query_language: string; default_port?: number; file_based?: boolean
   form: FormField[]; capabilities: string[]; network: boolean
+  /** relational | document | keyvalue | search */
+  model?: string
+  levels?: DriverLevels
+  levels_en?: DriverLevels
+  console?: ConsoleInfo
+  edit_key_hint?: string
+  methods?: string[]
 }
 export interface Conn {
   id: string; workspace_id: string; name: string; driver: string; color: string; folder: string; env: '' | 'prod' | 'test' | 'dev'
@@ -29,6 +42,8 @@ export const useConns = defineStore('conns', () => {
   const loading = ref(false)
   const dbs = ref<Record<string, DatabaseInfo[]>>({})
   const objects = ref<Record<string, ObjectList>>({})
+  /** 对象树各层：levelKey(连接, {path, catalog}) → 节点 */
+  const nav = ref<Record<string, NavLevel>>({})
   const health = ref<Record<string, { status: string; latency_ms?: number; error?: string }>>({})
 
   const byId = computed(() => Object.fromEntries(list.value.map((c) => [c.id, c])))
@@ -57,38 +72,101 @@ export const useConns = defineStore('conns', () => {
     if (dbs.value[connId] && !force) return dbs.value[connId]
     const r = await api.get(`/connections/${connId}/databases`)
     dbs.value[connId] = r.databases
+    // 其他模块改了库（运行 SQL 文件等）时强制刷新：对象树的根层也跟着刷新
+    if (force && nav.value[levelKey(connId, ROOT_LEVEL)]) refreshNav(connId, ROOT_LEVEL).catch(() => {})
     return r.databases as DatabaseInfo[]
   }
 
-  async function loadObjects(connId: string, db: string, force = false) {
+  async function loadObjects(connId: string, db: string, force = false, opts: { nav?: boolean } = {}) {
     const k = connId + '\u0000' + db
     if (objects.value[k] && !force) return objects.value[k]
     const r = await api.get(`/connections/${connId}/databases/${encodeURIComponent(db)}/objects`)
     objects.value[k] = r
+    // 建表、删表、导入后强制刷新：对象树里这个库的下一层也跟着刷新
+    const l = { path: [db], catalog: '' }
+    if (force && opts.nav !== false && nav.value[levelKey(connId, l)]) refreshNav(connId, l).catch(() => {})
     return r as ObjectList
+  }
+
+  // ---------- 对象树（/nav） ----------
+
+  const navInflight = new Map<string, Promise<NavLevel>>()
+
+  async function fetchNav(connId: string, l: LevelRef, cursor = ''): Promise<{ nodes: NavNode[]; next_cursor: string }> {
+    const r = await api.get(`/connections/${connId}/nav${navQuery(l, { cursor })}`)
+    return { nodes: r.nodes || [], next_cursor: r.next_cursor || '' }
+  }
+
+  /** 取对象树的一层（已有时直接返回，force 时重新取第一页）。 */
+  async function loadNav(connId: string, l: LevelRef = ROOT_LEVEL, force = false): Promise<NavLevel> {
+    const k = levelKey(connId, l)
+    if (nav.value[k] && !force) return nav.value[k]
+    const busy = navInflight.get(k)
+    if (busy && !force) return busy
+    const p = fetchNav(connId, l).then((r) => {
+      const lv = { nodes: r.nodes, next: r.next_cursor }
+      nav.value[k] = lv
+      return lv
+    })
+    navInflight.set(k, p)
+    try {
+      return await p
+    } finally {
+      if (navInflight.get(k) === p) navInflight.delete(k)
+    }
+  }
+
+  function refreshNav(connId: string, l: LevelRef) { return loadNav(connId, l, true) }
+
+  /** 这一层的下一页（「加载更多」）。 */
+  async function loadMoreNav(connId: string, l: LevelRef) {
+    const k = levelKey(connId, l)
+    const cur = nav.value[k]
+    if (!cur?.next) return cur
+    const r = await fetchNav(connId, l, cur.next)
+    const seen = new Set(cur.nodes.map((n) => n.key))
+    const lv = { nodes: [...cur.nodes, ...r.nodes.filter((n) => !seen.has(n.key))], next: r.next_cursor }
+    nav.value[k] = lv
+    return lv
+  }
+
+  function navLevel(connId: string, l: LevelRef): NavLevel | undefined { return nav.value[levelKey(connId, l)] }
+
+  /** 这个连接已加载的全部层（筛选时看有没有匹配的对象）。 */
+  function navLevels(connId: string): NavLevel[] {
+    const p = connId + '\u0000'
+    return Object.entries(nav.value).filter(([k]) => k.startsWith(p)).map(([, v]) => v)
   }
 
   function invalidate(connId: string) {
     delete dbs.value[connId]
-    for (const k of Object.keys(objects.value)) if (k.startsWith(connId + '\u0000')) delete objects.value[k]
+    const p = connId + '\u0000'
+    for (const k of Object.keys(objects.value)) if (k.startsWith(p)) delete objects.value[k]
+    for (const k of Object.keys(nav.value)) if (k.startsWith(p)) delete nav.value[k]
   }
 
   watch(() => session.current?.id, () => {
     list.value = []
     dbs.value = {}
     objects.value = {}
+    nav.value = {}
     load()
   })
 
-  return { list, folders, drivers, loading, dbs, objects, health, byId, load, loadDrivers, driver, loadDatabases, loadObjects, invalidate }
+  return { list, folders, drivers, loading, dbs, objects, nav, health, byId, load, loadDrivers, driver, loadDatabases, loadObjects,
+    loadNav, refreshNav, loadMoreNav, navLevel, navLevels, invalidate }
 })
 
-/** 打开某个数据库对象对应的标签页（各模块与智能体共用）。 */
+/** 打开某个数据库对象对应的标签页（各模块与智能体共用）。catalog 只有 PostgreSQL 这类有 catalog 层的驱动用。 */
 export const openers = {
-  console(t: ReturnType<typeof import('./tabs').useTabs>, c: Conn, database = '', opts: { sql?: string; fromAI?: boolean; title?: string } = {}) {
-    return t.open('console', { connectionId: c.id, database, sql: opts.sql || '' }, { title: opts.title || `${c.name}${database ? ' · ' + database : ''}`, connectionId: c.id, fromAI: opts.fromAI })
+  console(t: ReturnType<typeof import('./tabs').useTabs>, c: Conn, database = '', opts: { sql?: string; fromAI?: boolean; title?: string; catalog?: string } = {}) {
+    const params: Record<string, any> = { connectionId: c.id, database, sql: opts.sql || '' }
+    if (opts.catalog) params.catalog = opts.catalog
+    const where = database ? ' · ' + (opts.catalog ? opts.catalog + '.' : '') + database : ''
+    return t.open('console', params, { title: opts.title || `${c.name}${where}`, connectionId: c.id, fromAI: opts.fromAI })
   },
   table(t: ReturnType<typeof import('./tabs').useTabs>, c: Conn, database: string, table: string, params: Record<string, any> = {}, fromAI = false) {
-    return t.open('table', { connectionId: c.id, database, table, ...params }, { title: table, key: `table:${c.id}:${database}:${table}`, connectionId: c.id, fromAI })
+    const key = params.catalog ? `table:${c.id}:${params.catalog}:${database}:${table}` : `table:${c.id}:${database}:${table}`
+    return t.open('table', { connectionId: c.id, database, table, ...params }, { title: table, key, connectionId: c.id, fromAI })
   },
 }

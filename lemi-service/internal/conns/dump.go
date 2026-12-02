@@ -44,11 +44,12 @@ func (s *Service) hDumpExport(srv *web.Server, w http.ResponseWriter, r *http.Re
 		KeepDefiner    bool     `json:"keep_definer"`
 		CreateDatabase bool     `json:"create_database"`
 		Gzip           bool     `json:"gzip"`
+		Catalog        string   `json:"catalog"`
 	}
 	if err := web.ReadJSON(r, &req); err != nil {
 		return err
 	}
-	sc, err := s.SQL(r.Context(), c)
+	sc, err := s.SQLAt(r.Context(), c, req.Catalog)
 	if err != nil {
 		return err
 	}
@@ -165,7 +166,7 @@ func (s *Service) hDumpImport(srv *web.Server, w http.ResponseWriter, r *http.Re
 		src = gz
 		total = 0
 	}
-	sc, err := s.SQL(r.Context(), c)
+	sc, err := s.SQLAt(r.Context(), c, opts["catalog"])
 	if err != nil {
 		return err
 	}

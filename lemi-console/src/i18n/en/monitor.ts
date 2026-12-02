@@ -2,6 +2,9 @@ export default {
   title: 'Server monitor', titleSqlite: 'Database status', connMissing: 'The connection no longer exists, or you no longer have access to it',
   sec: { processes: 'Processes', status: 'Status', variables: 'Variables', tables: 'Table sizes', slow: 'Slow queries', file: 'File', compile: 'Compile options' },
   noMatch: 'No matches', updated: 'Updated {time}', every5s: 'every 5 s', time: 'Time',
+  // 通用监控（按驱动返回的分区元数据）
+  noSections: 'Nothing to monitor on this connection', rowCount: '{n} of {total} rows', everyN: 'every {n} s', allValues: 'All values',
+  actionTitle: '{action} {id}?', actionHint: '“{action}” will be run on {id}.', actionDone: '{action}: {id}',
   uptimeDH: '{d}d {h}h', uptimeHM: '{h}h {m}m', uptimeMS: '{m}m {s}s',
   // 进程
   off: 'Off', autoRefresh: 'Auto refresh', filterProc: 'Filter by user, host, database, statement', hideSleep: 'Hide Sleep', noProcesses: 'No processes',

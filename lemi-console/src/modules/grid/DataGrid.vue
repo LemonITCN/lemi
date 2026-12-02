@@ -1,5 +1,6 @@
 <script setup lang="ts">
 // 数据表格：行列双向虚拟滚动，像 Excel 一样框选、复制粘贴、直接编辑；改动在本地累积，由父组件提交。
+// 非关系库（model 不是 relational）的结果按文档处理：单元格有 $json / $ext / $none 编码（lib/cells.ts），字段可以缺失，键（_id）不能改。
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import CtxMenu from '@/components/ui/ContextMenu.vue'
 import type { MenuItem } from '@/components/ui/Menu.vue'
@@ -8,11 +9,12 @@ import ValueEditor from './ValueEditor.vue'
 import type { Cell, ResultColumn } from '@/lib/meta'
 import type { Dialect } from '@/lib/sql'
 import { copyText } from '@/lib/cm'
+import { compactJSON, isExtCell, isJsonCell, isNoneCell, validateExt } from '@/lib/cells'
 import { useUI } from '@/stores/ui'
 import { useToast } from '@/stores/toast'
 import { i18n } from '@/i18n'
 import { appZoom } from '@/lib/zoom'
-import { NUMERIC_KINDS, buildChanges, copyAs, displayText, filterFor, isDefault, parseTSV, plainText, sameCell, textWidth, toTSV, type CopyFormat } from './model'
+import { NUMERIC_KINDS, buildChanges, cellKind, copyAs, displayText, docFilterFor, filterFor, isDefault, parseTSV, plainText, sameCell, searchFilterFor, textWidth, toTSV, type CopyFormat } from './model'
 
 const props = withDefaults(defineProps<{
   columns: ResultColumn[]
@@ -32,7 +34,13 @@ const props = withDefaults(defineProps<{
   loadFull?: (row: number, col: number) => Promise<Cell>
   /** 行号从几开始（翻页时） */
   rowOffset?: number
-}>(), { editable: false, dialect: 'mysql', keyCols: () => [], readonlyCols: () => [], nullable: () => ({}), enums: () => ({}), sort: null, rowOffset: 0 })
+  /** 数据模型：relational | document | keyvalue | search */
+  model?: string
+  /** 表头可以点排序 */
+  sortable?: boolean
+  /** 右键菜单里追加的项（例如控制台的「查看整篇文档」） */
+  extraMenu?: (row: number, col: number) => MenuItem[]
+}>(), { editable: false, dialect: 'mysql', keyCols: () => [], readonlyCols: () => [], nullable: () => ({}), enums: () => ({}), sort: null, rowOffset: 0, model: 'relational', sortable: true })
 
 const emit = defineEmits<{
   sort: [col: string, dir: 'asc' | 'desc' | null]
@@ -48,6 +56,11 @@ const t = i18n.global.t
 
 const rowH = computed(() => (ui.isMobile ? 32 : ui.density === 'comfortable' ? 28 : 25))
 const headH = computed(() => rowH.value + 4)
+/** 文档类结果（非关系库） */
+const docMode = computed(() => props.model !== 'relational')
+/** 新行的空单元格：关系库为 DEFAULT，文档为「没有这个字段」 */
+const blank = (): Cell => (docMode.value ? { $none: true } : { $default: true })
+const colName = (c: number) => props.columns[c].origin || props.columns[c].name
 
 // ---------- 数据与改动 ----------
 const edits = shallowRef(new Map<number, Map<number, Cell>>())
@@ -94,12 +107,19 @@ function emitChanged() { emit('changed', changeCount.value) }
 function colEditable(c: number) {
   const col = props.columns[c]
   if (!props.editable || !col) return false
-  if (!col.origin && !col.table) return false
+  if (!docMode.value && !col.origin && !col.table) return false
   return !props.readonlyCols.includes(col.origin || col.name)
 }
 
+/** 单元格能否编辑：文档的键（_id）不能改，只有新行可以指定。 */
+function cellEditable(r: number, c: number) {
+  if (!colEditable(c)) return false
+  if (docMode.value && r < n0.value && props.keyCols.includes(colName(c))) return false
+  return true
+}
+
 function setValue(r: number, c: number, v: Cell, record = true) {
-  if (!colEditable(c) || deleted.value.has(r)) return
+  if (!cellEditable(r, c) || deleted.value.has(r)) return
   if (r < n0.value) {
     const orig = props.rows[r][c]
     const m = new Map(edits.value)
@@ -124,7 +144,7 @@ function undo() {
   if (!u) return
   if (u.addedRow) {
     const row = added.value[u.r - n0.value]
-    if (row) row[u.c] = u.prev === undefined ? { $default: true } : u.prev
+    if (row) row[u.c] = u.prev === undefined ? blank() : u.prev
   } else {
     setValue(u.r, u.c, u.prev === undefined ? props.rows[u.r][u.c] : (u.prev as Cell), false)
   }
@@ -138,7 +158,7 @@ function undo() {
 
 function addRow(copyFrom?: number): number {
   if (!props.editable) return -1
-  const row: Cell[] = props.columns.map((_, c) => (copyFrom !== undefined && !props.keyCols.includes(props.columns[c].origin || props.columns[c].name) ? value(copyFrom, c) ?? null : { $default: true }))
+  const row: Cell[] = props.columns.map((_, c) => (copyFrom !== undefined && !props.keyCols.includes(colName(c)) ? value(copyFrom, c) ?? null : blank()))
   added.value.push(row)
   const r = total.value - 1
   focus.r = anchor.r = r
@@ -315,16 +335,26 @@ const editing = ref<{ r: number; c: number; text: string; enumVals?: string[] } 
 const editorEl = ref<HTMLInputElement | HTMLSelectElement>()
 const valuePanel = ref<{ r: number; c: number } | null>(null)
 
+/** 行内编辑框里的初始文字：特殊类型只编辑 v，$json 标量编辑 JSON 文本，没有的字段从空开始。 */
+function editText(v: Cell | undefined): string {
+  if (isExtCell(v)) return v.v
+  if (isJsonCell(v)) return compactJSON(v.$json)
+  if (isNoneCell(v) || isDefault(v) || v === null || v === undefined) return ''
+  return plainText(v)
+}
+
 function startEdit(r: number, c: number, initial?: string) {
-  if (!colEditable(c) || deleted.value.has(r)) return
+  if (!cellEditable(r, c) || deleted.value.has(r)) return
   const v = value(r, c)
   const col = props.columns[c]
-  if (ui.isMobile || (typeof v === 'string' && v.includes('\n')) || (v && typeof v === 'object' && ('$trunc' in v || '$bin' in v)) || col.kind === 'json' || col.kind === 'text' && typeof v === 'string' && v.length > 200) {
+  // $json 的对象 / 数组在值面板里按 JSON 编辑
+  const jsonDoc = isJsonCell(v) && v.$json !== null && typeof v.$json === 'object'
+  if (ui.isMobile || (typeof v === 'string' && v.includes('\n')) || (v && typeof v === 'object' && ('$trunc' in v || '$bin' in v)) || col.kind === 'json' || col.kind === 'text' && typeof v === 'string' && v.length > 200 || jsonDoc) {
     valuePanel.value = { r, c }
     return
   }
   const name = col.origin || col.name
-  editing.value = { r, c, text: initial !== undefined ? initial : isDefault(v) || v === null || v === undefined ? '' : plainText(v), enumVals: props.enums[name] }
+  editing.value = { r, c, text: initial !== undefined ? initial : editText(v), enumVals: props.enums[name] }
   nextTick(() => {
     const el = editorEl.value
     if (!el) return
@@ -333,13 +363,42 @@ function startEdit(r: number, c: number, initial?: string) {
   })
 }
 
-function commitEdit(move?: [number, number]) {
+/**
+ * 编辑框文字转成要写入的值；undefined 表示没有改动，null 以外的错误放在 error 里（i18n 键）。
+ * 特殊类型（$ext）只改 v、类型不变并按类型校验；$json 标量按 JSON 解析；没有的字段（$none）输入文字即新增该字段。
+ */
+function editedValue(cur: Cell | undefined, text: string, enumVals?: string[]): { value?: Cell; error?: string; params?: Record<string, string> } {
+  if (isExtCell(cur)) {
+    if (text === cur.v) return {}
+    const err = validateExt(cur.$ext, text)
+    if (err) return { error: 'grid.extErr.' + err, params: { type: cur.$ext } }
+    return { value: { $ext: cur.$ext, v: text.trim() } }
+  }
+  if (isJsonCell(cur)) {
+    if (text === compactJSON(cur.$json)) return {}
+    try { return { value: { $json: JSON.parse(text) } } } catch { return { error: 'grid.badJson' } }
+  }
+  if (isNoneCell(cur)) return text === '' ? {} : { value: text }
+  const was = cur === null || cur === undefined || isDefault(cur) ? null : plainText(cur)
+  if (text !== was && !(was === null && text === '' && !enumVals)) return { value: text }
+  return {}
+}
+
+/** keep：回车 / Tab 提交时值不合法就留在编辑框里；其他情况（点别处、失去焦点）撤销这次编辑。 */
+function commitEdit(move?: [number, number], keep = false) {
   const e = editing.value
   if (!e) return
-  editing.value = null
   const cur = value(e.r, e.c)
-  const was = cur === null || cur === undefined || isDefault(cur) ? null : plainText(cur)
-  if (e.text !== was && !(was === null && e.text === '' && !e.enumVals)) setValue(e.r, e.c, e.text)
+  const out = editedValue(cur, e.text, e.enumVals)
+  if (out.error) {
+    toast.error(t(out.error, out.params || {}))
+    if (keep) return
+    editing.value = null
+    focusSink()
+    return
+  }
+  editing.value = null
+  if (out.value !== undefined) setValue(e.r, e.c, out.value)
   if (move) {
     focus.r = anchor.r = Math.max(0, Math.min(total.value - 1, e.r + move[0]))
     focus.c = anchor.c = Math.max(0, Math.min(props.columns.length - 1, e.c + move[1]))
@@ -352,8 +411,8 @@ function cancelEdit() {
   focusSink()
 }
 function onEditorKey(e: KeyboardEvent) {
-  if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); commitEdit([e.shiftKey ? -1 : 1, 0]) }
-  else if (e.key === 'Tab') { e.preventDefault(); commitEdit([0, e.shiftKey ? -1 : 1]) }
+  if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); commitEdit([e.shiftKey ? -1 : 1, 0], true) }
+  else if (e.key === 'Tab') { e.preventDefault(); commitEdit([0, e.shiftKey ? -1 : 1], true) }
   else if (e.key === 'Escape') { e.preventDefault(); cancelEdit() }
   e.stopPropagation()
 }
@@ -366,6 +425,8 @@ function setNull(cells = selectedCells()) {
   }
 }
 function setDefault(cells = selectedCells()) { for (const [r, c] of cells) setValue(r, c, { $default: true }) }
+/** 文档：删除字段（提交为 {"$none": true}） */
+function deleteField(cells = selectedCells()) { for (const [r, c] of cells) setValue(r, c, { $none: true }) }
 
 function selectedCells(): [number, number][] {
   const s = sel.value
@@ -449,7 +510,7 @@ function selectedMatrix(): { cols: ResultColumn[]; rows: (Cell | undefined)[][];
 
 async function copy(fmt: CopyFormat = 'tsv') {
   const m = selectedMatrix()
-  const text = copyAs(fmt, m.cols, m.rows, { dialect: props.dialect, table: props.table, keyCols: props.keyCols, keyRows: m.keyRows })
+  const text = copyAs(fmt, m.cols, m.rows, { dialect: props.dialect, table: props.table, keyCols: props.keyCols, keyRows: m.keyRows, docMode: docMode.value })
   if (await copyText(text)) toast.success(t('grid.copied', { n: m.rows.length }))
 }
 
@@ -468,13 +529,28 @@ function onPaste(e: ClipboardEvent) {
   pasteText(text)
 }
 
+/** 粘贴一个值：文档的特殊类型与 $json 保持类型（按编辑框的规则转换），不合法的跳过并计数。 */
+function pasteValue(r: number, c: number, text: string): boolean {
+  const cur = value(r, c)
+  if (docMode.value && (isExtCell(cur) || isJsonCell(cur))) {
+    const out = editedValue(cur, text)
+    if (out.error) return false
+    if (out.value !== undefined) setValue(r, c, out.value)
+    return true
+  }
+  setValue(r, c, text)
+  return true
+}
+
 function pasteText(text: string) {
   const data = parseTSV(text)
   if (!data.length) return
   const s = sel.value
+  let skipped = 0
   // 单个值且选了一块区域：填满整个选区
   if (data.length === 1 && data[0].length === 1 && (s.r1 > s.r0 || s.c1 > s.c0)) {
-    for (const [r, c] of selectedCells()) setValue(r, c, data[0][0])
+    for (const [r, c] of selectedCells()) if (!pasteValue(r, c, data[0][0])) skipped++
+    if (skipped) toast.error(t('grid.pasteSkipped', { n: skipped }))
     return
   }
   let r0 = s.r0
@@ -485,7 +561,7 @@ function pasteText(text: string) {
     if (r < 0) break
     data[i].forEach((v, j) => {
       const c = c0 + j
-      if (c < props.columns.length) setValue(r, c, v)
+      if (c < props.columns.length && !pasteValue(r, c, v)) skipped++
     })
   }
   anchor.r = r0
@@ -493,6 +569,7 @@ function pasteText(text: string) {
   focus.r = Math.min(total.value - 1, r0 + data.length - 1)
   focus.c = Math.min(props.columns.length - 1, c0 + Math.max(...data.map((d) => d.length)) - 1)
   toast.info(t('grid.pasted', { n: data.length }))
+  if (skipped) toast.error(t('grid.pasteSkipped', { n: skipped }))
 }
 
 // ---------- 右键菜单 ----------
@@ -500,26 +577,43 @@ const menuItems = computed<MenuItem[]>(() => {
   const r = focus.r
   const c = focus.c
   const col = props.columns[c]
-  const items: MenuItem[] = [
-    { label: t('grid.copy'), icon: 'copy', hint: '⌘C', run: () => copy('tsv') },
-    { heading: t('grid.copyAs') },
-    { label: 'CSV', run: () => copy('csv') },
-    { label: 'JSON', run: () => copy('json') },
-    { label: 'INSERT', run: () => copy('insert') },
-    { label: 'UPDATE', run: () => copy('update') },
-    { label: 'Markdown', run: () => copy('markdown') },
-    { label: t('grid.copyWhere'), run: () => copy('where') },
-  ]
+  // 文档类结果没有 SQL 的 INSERT / UPDATE / WHERE
+  const items: MenuItem[] = docMode.value
+    ? [
+      { label: t('grid.copy'), icon: 'copy', hint: '⌘C', run: () => copy('tsv') },
+      { heading: t('grid.copyAs') },
+      { label: 'CSV', run: () => copy('csv') },
+      { label: 'JSON', run: () => copy('json') },
+      { label: 'Markdown', run: () => copy('markdown') },
+    ]
+    : [
+      { label: t('grid.copy'), icon: 'copy', hint: '⌘C', run: () => copy('tsv') },
+      { heading: t('grid.copyAs') },
+      { label: 'CSV', run: () => copy('csv') },
+      { label: 'JSON', run: () => copy('json') },
+      { label: 'INSERT', run: () => copy('insert') },
+      { label: 'UPDATE', run: () => copy('update') },
+      { label: 'Markdown', run: () => copy('markdown') },
+      { label: t('grid.copyWhere'), run: () => copy('where') },
+    ]
   if (col && hasData.value) {
-    items.push({ separator: true }, { label: t('grid.filterBy'), icon: 'filter', run: () => emit('filter', filterFor(col, value(r, c), props.dialect)) })
+    // 键值库（Redis 键视图）没有筛选条件
+    const cond = props.model === 'document' ? () => docFilterFor(col, value(r, c)) : props.model === 'search' ? () => searchFilterFor(col, value(r, c))
+      : props.model === 'keyvalue' ? null : () => filterFor(col, value(r, c), props.dialect)
+    items.push({ separator: true })
+    if (cond) items.push({ label: t('grid.filterBy'), icon: 'filter', run: () => emit('filter', cond()) })
     items.push({ label: t('grid.viewValue'), icon: 'eye', run: () => (valuePanel.value = { r, c }) })
+    if (props.extraMenu) items.push(...props.extraMenu(r, c))
   }
   if (props.editable) {
     items.push({ separator: true },
-      { label: t('grid.edit'), icon: 'edit', disabled: !colEditable(c), run: () => startEdit(r, c) },
+      { label: t('grid.edit'), icon: 'edit', disabled: !cellEditable(r, c), run: () => startEdit(r, c) },
       { label: t('grid.paste'), icon: 'paste', run: async () => { try { pasteText(await navigator.clipboard.readText()) } catch { toast.error(t('grid.pasteDenied')) } } },
-      { label: t('grid.setNull'), icon: 'null', run: () => setNull() },
-      { label: t('grid.setDefault'), run: () => setDefault() },
+      { label: t('grid.setNull'), icon: 'null', run: () => setNull() })
+    // 关系库：置为默认值；文档：删除字段（键值库的行不是文档，没有这一项）
+    if (!docMode.value) items.push({ label: t('grid.setDefault'), run: () => setDefault() })
+    else if (props.model !== 'keyvalue') items.push({ label: t('grid.deleteField'), icon: 'filter-x', run: () => deleteField() })
+    items.push(
       { label: t('grid.revertCell'), icon: 'undo', disabled: !isEdited(r, c), run: () => { for (const [rr, cc] of selectedCells()) revertCell(rr, cc) } },
       { separator: true },
       { label: t('grid.addRow'), icon: 'row-add', run: () => addRow() },
@@ -541,6 +635,13 @@ function onValueSaved(v: Cell) {
   if (p) setValue(p.r, p.c, v)
 }
 
+/** 单元格的样式类：数值列或数值单元格右对齐，NULL 与「没有这个字段」各自淡色，二进制 / 截断 / 特殊类型着色。 */
+function cellClass(r: number, c: number) {
+  const k = cellKind(value(r, c))
+  return { sel: inSel(r, c), focus: r === focus.r && c === focus.c, num: NUMERIC_KINDS.has(props.columns[c].kind) || k === 'num', null: k === 'null', none: k === 'none',
+    special: k === 'special', edited: isEdited(r, c) }
+}
+
 function headerSort(c: number) {
   const name = props.columns[c].origin || props.columns[c].name
   const cur = props.sort?.col === name ? props.sort.dir : null
@@ -549,7 +650,7 @@ function headerSort(c: number) {
 
 defineExpose({
   changeCount,
-  buildChanges: () => buildChanges(props.rows, edits.value, added.value, deleted.value, props.columns, props.keyCols),
+  buildChanges: () => buildChanges(props.rows, edits.value, added.value, deleted.value, props.columns, props.keyCols, { docMode: docMode.value }),
   revertAll,
   addRow: () => addRow(),
   deleteSelected: () => deleteRows(selectedRowList()),
@@ -578,7 +679,7 @@ defineExpose({
               <Icon v-if="columns[c].pk" name="key" :size="11" class="pk" />
               <span class="hname">{{ columns[c].name }}</span>
               <span class="htype">{{ columns[c].type.toLowerCase() }}</span>
-              <button class="sortbtn" :class="{ on: sort?.col === (columns[c].origin || columns[c].name) }" @mousedown.stop @click.stop="headerSort(c)">
+              <button v-if="sortable" class="sortbtn" :class="{ on: sort?.col === (columns[c].origin || columns[c].name) }" @mousedown.stop @click.stop="headerSort(c)">
                 <Icon :name="sort?.col === (columns[c].origin || columns[c].name) && sort?.dir === 'desc' ? 'arrow-down' : 'arrow-up'" :size="11" />
               </button>
               <span class="rz" @pointerdown="startColResize($event, c)" @mousedown.stop />
@@ -593,9 +694,7 @@ defineExpose({
               <span v-else-if="rowState(r) === 'mod'" class="mark mod">*</span>
               {{ r < n0 ? r + 1 + rowOffset : '' }}
             </div>
-            <div v-for="c in visCols" :key="c" class="cell"
-              :class="{ sel: inSel(r, c), focus: r === focus.r && c === focus.c, num: NUMERIC_KINDS.has(columns[c].kind), null: value(r, c) === null || value(r, c) === undefined,
-                special: !!value(r, c) && typeof value(r, c) === 'object', edited: isEdited(r, c) }"
+            <div v-for="c in visCols" :key="c" class="cell" :class="cellClass(r, c)"
               :style="{ left: lefts[c] + 'px', width: widths[c] + 'px', height: rowH + 'px', lineHeight: rowH - 1 + 'px' }"
               @mousedown="onCellDown($event, r, c)" @mouseenter="onCellEnter(r, c)" @dblclick="startEdit(r, c)">
               {{ displayText(value(r, c)) }}
@@ -618,8 +717,8 @@ defineExpose({
         <div v-if="!total && columns.length" class="empty">{{ $t('grid.noRows') }}</div>
       </div>
     </CtxMenu>
-    <ValueEditor v-if="valuePanel" :column="columns[valuePanel.c]" :value="value(valuePanel.r, valuePanel.c)" :editable="colEditable(valuePanel.c) && !deleted.has(valuePanel.r)"
-      :load-full="loadFull && valuePanel.r < n0 ? () => loadFull!(valuePanel!.r, valuePanel!.c) : undefined" @close="valuePanel = null" @save="onValueSaved" />
+    <ValueEditor v-if="valuePanel" :column="columns[valuePanel.c]" :value="value(valuePanel.r, valuePanel.c)" :editable="cellEditable(valuePanel.r, valuePanel.c) && !deleted.has(valuePanel.r)"
+      :doc-mode="docMode" :load-full="loadFull && valuePanel.r < n0 ? () => loadFull!(valuePanel!.r, valuePanel!.c) : undefined" @close="valuePanel = null" @save="onValueSaved" />
   </div>
 </template>
 
@@ -654,6 +753,8 @@ defineExpose({
 .cell.num { text-align: right; font-variant-numeric: tabular-nums; }
 .cell.null { color: var(--text-3); font-style: italic; }
 .cell.special { color: var(--c-purple); }
+/* 文档没有这个字段：淡色的空（与 NULL、空字符串区分） */
+.row .cell.none { background: var(--bg-sunken); }
 .cell.edited { background: rgba(203, 145, 47, .18) !important; }
 .row.new .cell { background: rgba(68, 131, 97, .12); }
 .row.del .cell { background: rgba(212, 76, 71, .1); text-decoration: line-through; color: var(--text-3); }

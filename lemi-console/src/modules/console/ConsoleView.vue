@@ -1,19 +1,26 @@
 <script setup lang="ts">
-// SQL 控制台：CodeMirror 编辑器 + 服务端会话（手动事务、取消、续取）+ 多结果标签，结果用 DataGrid 显示（单表带主键时可直接改）。
+// 查询控制台：CodeMirror 编辑器 + 服务端会话（手动事务、取消、续取）+ 多结果标签，结果用 DataGrid 显示（单表带主键时可直接改）。
+// 编辑器语言、语句切分、格式化按连接驱动的查询语言从 src/drivers 取（sql:mysql、sql:sqlite、mongo、redis、es…）；
+// 事务与执行计划按驱动描述的 console 能力显示；结果另有 doc（JSON 查看器）与 text（等宽文本），文档类结果可切换「表格 / JSON / 树」。
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { EditorView, keymap } from '@codemirror/view'
+import { EditorView, keymap, placeholder as cmPlaceholder } from '@codemirror/view'
 import { EditorState, Compartment, Prec } from '@codemirror/state'
-import { format as formatSQL } from 'sql-formatter'
 import DataGrid from '@/modules/grid/DataGrid.vue'
 import IconBtn from '@/components/ui/IconBtn.vue'
 import Btn from '@/components/ui/Btn.vue'
 import Icon from '@/components/icons/Icon.vue'
+import Modal from '@/components/ui/Modal.vue'
+import Segmented from '@/components/ui/Segmented.vue'
+import JsonView from '@/components/json/JsonView.vue'
+import JsonTree from '@/components/json/JsonTree.vue'
+import type { MenuItem } from '@/components/ui/Menu.vue'
 import type { Tab } from '@/modules/registry'
 import type { QueryResult } from '@/lib/meta'
 import { fetchCompletion } from '@/lib/meta'
-import { editorBasics, sqlLang } from '@/lib/cm'
-import { splitSQL, statementAt } from '@/lib/sqlsplit'
-import { dialectOf } from '@/lib/dialect'
+import { editorBasics } from '@/lib/cm'
+import { dialectOf, isRelational, languageOf, modelOf } from '@/lib/dialect'
+import { cellsToDoc, compactJSON, rowsToDocs } from '@/lib/cells'
+import { languageFor } from '@/drivers'
 import { api, ApiError } from '@/api/client'
 import { useConns } from '@/stores/conns'
 import { useTabs } from '@/stores/tabs'
@@ -35,9 +42,19 @@ const t = i18n.global.t
 
 const conn = computed(() => conns.byId[props.tab.params.connectionId])
 const dialect = computed(() => dialectOf(conn.value))
+const relational = computed(() => isRelational(conn.value))
+const catalog = computed<string>(() => props.tab.params.catalog || '')
 const database = ref<string>(props.tab.params.database || '')
 const dbList = ref<string[]>([])
 const sid = ref('')
+/** 会话返回的查询语言（与驱动描述一致，以会话为准） */
+const sessionLang = ref('')
+const langId = computed(() => sessionLang.value || languageOf(conn.value))
+const lang = computed(() => languageFor(langId.value))
+/** 驱动描述里的控制台能力；还没取到驱动描述时按 SQL 控制台处理 */
+const consoleInfo = computed(() => (conn.value ? conns.driver(conn.value.driver)?.console : undefined))
+const showExplain = computed(() => consoleInfo.value ? consoleInfo.value.explain : true)
+const showTx = computed(() => consoleInfo.value ? consoleInfo.value.transactions : true)
 const readOnly = ref(false)
 const inTx = ref(false)
 const running = ref(false)
@@ -48,16 +65,23 @@ const editorHost = ref<HTMLDivElement>()
 const splitH = ref<number>(props.tab.params.splitH || 0.5)
 const gridRef = ref<InstanceType<typeof DataGrid>>()
 const changes = ref(0)
+/** 文档类结果的视图：表格 / JSON / 树 */
+const docView = ref<string>(props.tab.params.docView || 'table')
+const docModal = ref<{ value: unknown } | null>(null)
 let view: EditorView | null = null
 const langConf = new Compartment()
+const placeholderConf = new Compartment()
 
 // ---------- 会话 ----------
 async function openSession() {
   if (!conn.value) return
-  const r = await api.post(`/connections/${conn.value.id}/sessions`, { db: database.value })
+  const body: Record<string, any> = { db: database.value }
+  if (catalog.value) body.catalog = catalog.value
+  const r = await api.post(`/connections/${conn.value.id}/sessions`, body)
   sid.value = r.id
   readOnly.value = r.read_only
   inTx.value = false
+  if (r.language) sessionLang.value = r.language
   if (r.database && !database.value) database.value = r.database
 }
 
@@ -83,25 +107,26 @@ function currentSQL(all: boolean): string {
   if (!all && !sel.empty) return st.sliceDoc(sel.from, sel.to)
   const doc = st.doc.toString()
   if (all) return doc
-  return statementAt(doc, dialect.value, sel.head)?.text || ''
+  return lang.value.statementAt(doc, sel.head)?.text || ''
 }
 
 async function run(all = false, sqlOverride?: string) {
   const sql = sqlOverride ?? currentSQL(all)
   if (!sql.trim() || running.value) return
-  const stmts = splitSQL(sql, dialect.value)
-  const dangerous = stmts.some((s) => /^\s*(drop|truncate)\b/i.test(s.text) || /^\s*(update|delete)\b(?![\s\S]*\bwhere\b)/i.test(s.text))
-  if (dangerous && conn.value?.env === 'prod') {
-    if (!(await confirmDialog({ title: t('console.prodDanger'), message: t('console.prodDangerHint', { name: conn.value.name }), danger: true, okText: t('console.runAnyway') }))) return
+  // 生产库的危险语句确认只对 SQL 做
+  if (lang.value.sql && conn.value?.env === 'prod') {
+    const stmts = lang.value.split(sql)
+    const dangerous = stmts.some((s) => /^\s*(drop|truncate)\b/i.test(s.text) || /^\s*(update|delete)\b(?![\s\S]*\bwhere\b)/i.test(s.text))
+    if (dangerous && !(await confirmDialog({ title: t('console.prodDanger'), message: t('console.prodDangerHint', { name: conn.value.name }), danger: true, okText: t('console.runAnyway') }))) return
   }
   running.value = true
   explain.value = null
   try {
-    const r = await withSession(() => api.post(`/sessions/${sid.value}/execute`, { sql, max_rows: 500 }))
+    const r = await withSession(() => api.post(`/sessions/${sid.value}/execute`, { text: sql, max_rows: 500 }))
     results.value = r.results
     inTx.value = r.in_tx
     if (r.database) database.value = r.database
-    activeResult.value = Math.max(0, r.results.findIndex((x: QueryResult) => x.kind === 'rows' || x.kind === 'error'))
+    activeResult.value = Math.max(0, r.results.findIndex((x: QueryResult) => x.kind === 'rows' || x.kind === 'error' || x.kind === 'doc' || x.kind === 'text'))
     if (activeResult.value < 0) activeResult.value = 0
   } catch (e) {
     results.value = [{ statement: sql, kind: 'error', error: errorText(e), affected: 0, duration_ms: 0 }]
@@ -133,29 +158,42 @@ async function doExplain() {
   const sql = currentSQL(false)
   if (!sql.trim()) return
   try {
-    explain.value = await withSession(() => api.post(`/sessions/${sid.value}/explain`, { sql }))
+    explain.value = await withSession(() => api.post(`/sessions/${sid.value}/explain`, { text: sql }))
   } catch (e) { toast.error(errorText(e)) }
 }
+
+/** 非 SQL 语言的执行计划（JSON）用 JSON 查看器显示 */
+const explainJSON = computed(() => {
+  const e = explain.value
+  if (!e || lang.value.sql || e.format !== 'json') return undefined
+  const raw = e.result?.rows?.[0]?.[0]
+  if (typeof raw !== 'string') return e.result?.doc ?? undefined
+  try { return JSON.parse(raw) } catch { return undefined }
+})
 
 async function tx(stmt: 'BEGIN' | 'COMMIT' | 'ROLLBACK') { await run(false, stmt) }
 
 async function useDB(db: string) {
   database.value = db
   tabs.setParams(props.tab.id, { database: db })
-  tabs.update(props.tab.id, { title: `${conn.value?.name}${db ? ' · ' + db : ''}` })
+  tabs.update(props.tab.id, { title: `${conn.value?.name}${db ? ' · ' + (catalog.value ? catalog.value + '.' : '') + db : ''}` })
   if (sid.value) {
     try { await api.post(`/sessions/${sid.value}/use`, { db }) } catch (e) { toast.error(errorText(e)) }
   }
   loadCompletion()
 }
 
-function doFormat() {
-  if (!view) return
+async function doFormat() {
+  const f = lang.value.format
+  if (!view || !f) return
   const sel = view.state.selection.main
   const from = sel.empty ? 0 : sel.from
   const to = sel.empty ? view.state.doc.length : sel.to
+  const before = view.state.doc.toString()
   try {
-    const out = formatSQL(view.state.sliceDoc(from, to), { language: dialect.value === 'sqlite' ? 'sqlite' : 'mysql', keywordCase: 'upper' })
+    const out = await f(view.state.sliceDoc(from, to))
+    // 格式化是异步的：期间文本被改了就不覆盖
+    if (view.state.doc.toString() !== before) return
     view.dispatch({ changes: { from, to, insert: out } })
   } catch (e: any) { toast.error(t('console.formatFailed') + e.message) }
 }
@@ -165,23 +203,86 @@ async function submitResult() {
   const list = gridRef.value?.buildChanges() || []
   if (!r?.editable?.ok || !list.length) return
   try {
-    const a = await api.post(`/connections/${conn.value!.id}/data/apply`, { db: r.editable.db, table: r.editable.table, changes: list, session: sid.value })
-    if (a.failed_at >= 0) { toast.error(t('table.applyFailed', { n: a.failed_at + 1, err: a.error })); return }
+    const body: Record<string, any> = { db: r.editable.db, table: r.editable.table, changes: list, session: sid.value }
+    if (catalog.value) body.catalog = catalog.value
+    const a = await api.post(`/connections/${conn.value!.id}/data/apply`, body)
+    if (a.failed_at >= 0) {
+      const atomic = a.atomic !== false
+      if (!atomic && a.applied > 0) {
+        toast.error(t('table.applyFailedPartial', { n: a.failed_at + 1, applied: a.applied, err: a.error }))
+        await run(false, r.statement)
+      } else {
+        toast.error(t(atomic ? 'table.applyFailed' : 'table.applyFailedNone', { n: a.failed_at + 1, err: a.error }))
+      }
+      return
+    }
     toast.success(t('table.applied', { n: a.applied }))
     await run(false, r.statement)
   } catch (e) { toast.error(errorText(e)) }
 }
 
+// ---------- 文档结果 ----------
+
+/** 结果是文档时（model = document）可切换表格 / JSON / 树 */
+const isDocRows = computed(() => cur.value?.kind === 'rows' && cur.value.model === 'document')
+const docs = computed(() => (isDocRows.value && docView.value !== 'table' ? rowsToDocs(cur.value!.columns || [], cur.value!.rows || []) : []))
+const docsText = computed(() => (docView.value === 'json' ? JSON.stringify(docs.value, null, 2) : ''))
+const gridModel = computed(() => cur.value?.model || (relational.value ? 'relational' : modelOf(conn.value)))
+watch(docView, (v) => tabs.setParams(props.tab.id, { docView: v }))
+
+/** 整篇文档（服务端只认当前结果集，也就是最后一个返回行的结果） */
+const lastRowsResult = computed(() => {
+  for (let i = results.value.length - 1; i >= 0; i--) if (results.value[i].kind === 'rows') return i
+  return -1
+})
+function docMenu(row: number): MenuItem[] {
+  if (!isDocRows.value || activeResult.value !== lastRowsResult.value) return []
+  return [{ label: t('console.viewDocument'), icon: 'code', run: () => showDocument(row) }]
+}
+async function showDocument(row: number) {
+  try {
+    const r = await withSession(() => api.get(`/sessions/${sid.value}/document?row=${row}`))
+    docModal.value = { value: cellsToDoc(r.document) }
+  } catch (e) { toast.error(errorText(e)) }
+}
+
 // ---------- 编辑器 ----------
 let saveTimer: any
+function placeholderText() {
+  if (lang.value.sql) return t('console.placeholder')
+  const ex = consoleInfo.value?.example || lang.value.example || ''
+  return ex ? t('console.placeholderOther', { example: ex }) : t('console.placeholderPlain')
+}
+
 async function loadCompletion() {
   if (!conn.value || !view) return
   try {
-    const db = database.value || (dialect.value === 'sqlite' ? 'main' : '')
-    const schema = db ? await fetchCompletion(conn.value.id, db) : {}
-    view.dispatch({ effects: langConf.reconfigure(sqlLang(dialect.value, schema)) })
+    const db = database.value || (dialect.value === 'sqlite' && relational.value ? 'main' : '')
+    const schema = db ? await fetchCompletion(conn.value.id, db, false, catalog.value) : {}
+    view.dispatch({ effects: langConf.reconfigure(lang.value.extension(schema)) })
   } catch {}
 }
+
+/** 数据库下拉：关系库取 /databases，其他按对象树根层的库 */
+async function loadDbList() {
+  const c = conn.value
+  if (!c) return
+  if (relational.value) {
+    const list = await conns.loadDatabases(c.id)
+    dbList.value = list.map((d) => d.name)
+    if (!database.value && dialect.value === 'sqlite') database.value = 'main'
+    return
+  }
+  const lv = await conns.loadNav(c.id, { path: [], catalog: catalog.value })
+  dbList.value = lv.nodes.filter((n) => n.kind === 'database').map((n) => n.ref?.db || n.name)
+}
+
+// 驱动描述或会话晚到时（刷新后恢复的标签）换成对应的语言
+watch(langId, () => {
+  if (!view) return
+  view.dispatch({ effects: [langConf.reconfigure(lang.value.extension()), placeholderConf.reconfigure(cmPlaceholder(placeholderText()))] })
+  loadCompletion()
+})
 
 onMounted(async () => {
   view = new EditorView({
@@ -192,10 +293,11 @@ onMounted(async () => {
         Prec.highest(keymap.of([
           { key: 'Mod-Enter', run: () => { run(false); return true } },
           { key: 'Shift-Mod-Enter', run: () => { run(true); return true } },
-          { key: 'Mod-Shift-f', run: () => { doFormat(); return true } },
+          { key: 'Mod-Shift-f', run: () => { if (!lang.value.format) return false; doFormat(); return true } },
         ])),
-        editorBasics({ placeholder: t('console.placeholder') }),
-        langConf.of(sqlLang(dialect.value)),
+        editorBasics(),
+        placeholderConf.of(cmPlaceholder(placeholderText())),
+        langConf.of(lang.value.extension()),
         EditorView.updateListener.of((u) => {
           if (!u.docChanged) return
           clearTimeout(saveTimer)
@@ -206,11 +308,7 @@ onMounted(async () => {
   })
   if (!conns.list.length && !conns.loading) await conns.load()
   if (conn.value) {
-    try {
-      const list = await conns.loadDatabases(conn.value.id)
-      dbList.value = list.map((d) => d.name)
-      if (!database.value && dialect.value === 'sqlite') database.value = 'main'
-    } catch {}
+    try { await loadDbList() } catch {}
     loadCompletion()
     try { await openSession() } catch (e) { toast.error(errorText(e)) }
   }
@@ -221,8 +319,10 @@ onMounted(async () => {
   }
   registerTabState(props.tab.id, () => ({
     kind: 'console', tab_id: props.tab.id, connection_id: conn.value?.id, db: database.value, sql: view?.state.doc.toString() || '', in_tx: inTx.value,
+    ...(relational.value ? {} : { language: langId.value, catalog: catalog.value || undefined }),
     results: results.value.map((r) => ({ kind: r.kind, statement: r.statement, columns: r.columns?.map((c) => c.name), rows_loaded: r.rows?.length || 0, affected: r.affected, error: r.error, duration_ms: r.duration_ms,
-      sample: (r.rows || []).slice(0, 20).map((row) => row.map((v) => plainText(v, 'NULL'))) })),
+      sample: (r.rows || []).slice(0, 20).map((row) => row.map((v) => plainText(v, 'NULL'))),
+      ...(r.kind === 'text' ? { text: r.text } : {}), ...(r.kind === 'doc' ? { doc: compactJSON(r.doc, 4000) } : {}) })),
     selection: gridRef.value?.selection(),
   }), {
     run: async (sql: string) => {
@@ -244,7 +344,8 @@ watch(() => ui.theme, () => view?.requestMeasure())
 watch(changes, (n) => tabs.update(props.tab.id, { dirty: n > 0 }))
 
 const cur = computed(() => results.value[activeResult.value])
-const tabLabel = (r: QueryResult, i: number) => r.kind === 'rows' ? `${t('console.result')} ${i + 1}` : r.kind === 'error' ? t('console.error') : `${t('console.exec')} ${i + 1}`
+const tabLabel = (r: QueryResult, i: number) => r.kind === 'rows' || r.kind === 'doc' || r.kind === 'text' ? `${t('console.result')} ${i + 1}` : r.kind === 'error' ? t('console.error') : `${t('console.exec')} ${i + 1}`
+const tabIcon = (r: QueryResult) => r.kind === 'rows' ? 'table' : r.kind === 'error' ? 'error' : r.kind === 'doc' ? 'code' : r.kind === 'text' ? 'text' : 'check'
 
 // 结果区高度拖动
 function startSplit(e: PointerEvent) {
@@ -263,14 +364,14 @@ function startSplit(e: PointerEvent) {
       <Btn size="sm" variant="primary" icon="play" :disabled="running" :title="$t('console.runHint')" @click="run(false)">{{ $t('console.run') }}</Btn>
       <IconBtn icon="play-all" :label="$t('console.runAll')" :size="16" :disabled="running" @click="run(true)" />
       <IconBtn icon="stop" :label="$t('console.cancel')" :size="15" :disabled="!running" @click="cancel" />
-      <IconBtn icon="explain" :label="$t('console.explain')" :size="16" @click="doExplain" />
-      <IconBtn icon="format" :label="$t('console.format')" :size="16" @click="doFormat" />
+      <IconBtn v-if="showExplain" icon="explain" :label="$t('console.explain')" :size="16" @click="doExplain" />
+      <IconBtn v-if="lang.format" icon="format" :label="$t('console.format')" :size="16" @click="doFormat" />
       <span class="sep" />
       <select v-if="dbList.length > 1" class="dbsel" :value="database" @change="useDB(($event.target as HTMLSelectElement).value)">
         <option value="">{{ $t('console.noDb') }}</option>
         <option v-for="d in dbList" :key="d" :value="d">{{ d }}</option>
       </select>
-      <template v-if="!readOnly">
+      <template v-if="!readOnly && showTx">
         <span class="sep" />
         <Btn v-if="!inTx" size="sm" variant="ghost" icon="commit" @click="tx('BEGIN')">{{ $t('console.begin') }}</Btn>
         <template v-else>
@@ -290,15 +391,27 @@ function startSplit(e: PointerEvent) {
         <div v-if="explain" class="rtabs"><button class="rt on">{{ $t('console.explain') }}</button><span class="lm-spacer" /><IconBtn icon="close" :size="14" @click="explain = null" /></div>
         <div v-else-if="results.length" class="rtabs">
           <button v-for="(r, i) in results" :key="i" class="rt" :class="{ on: i === activeResult, err: r.kind === 'error' }" @click="activeResult = i">
-            <Icon :name="r.kind === 'rows' ? 'table' : r.kind === 'error' ? 'error' : 'check'" :size="13" />{{ tabLabel(r, i) }}
+            <Icon :name="tabIcon(r)" :size="13" />{{ tabLabel(r, i) }}
           </button>
         </div>
         <div class="rbody">
-          <ExplainTree v-if="explain" :format="explain.format" :result="explain.result" />
+          <template v-if="explain">
+            <JsonView v-if="explainJSON !== undefined" :value="explainJSON" :expand-depth="2" />
+            <ExplainTree v-else :format="explain.format" :result="explain.result" />
+          </template>
           <template v-else-if="cur">
-            <DataGrid v-if="cur.kind === 'rows'" ref="gridRef" :key="activeResult + ':' + cur.statement" :columns="cur.columns || []" :rows="cur.rows || []"
-              :editable="!!cur.editable?.ok" :dialect="dialect" :table="cur.editable?.table" :key-cols="cur.editable?.key || []"
-              @changed="(n: number) => (changes = n)" @submit="submitResult" />
+            <template v-if="cur.kind === 'rows'">
+              <div v-if="isDocRows" class="dview">
+                <Segmented v-model="docView" :options="[{ value: 'table', label: $t('console.viewTable') }, { value: 'json', label: 'JSON' }, { value: 'tree', label: $t('console.viewTree') }]" />
+              </div>
+              <DataGrid v-if="!isDocRows || docView === 'table'" ref="gridRef" :key="activeResult + ':' + cur.statement" :columns="cur.columns || []" :rows="cur.rows || []"
+                :editable="!!cur.editable?.ok" :dialect="dialect" :table="cur.editable?.table" :key-cols="cur.editable?.key || []" :model="gridModel" :extra-menu="relational ? undefined : docMenu"
+                @changed="(n: number) => (changes = n)" @submit="submitResult" />
+              <pre v-else-if="docView === 'json'" class="plain">{{ docsText }}</pre>
+              <div v-else class="treewrap"><JsonTree :value="docs" :expand-depth="0" /></div>
+            </template>
+            <JsonView v-else-if="cur.kind === 'doc'" :value="cur.doc" />
+            <pre v-else-if="cur.kind === 'text'" class="plain">{{ cur.text }}</pre>
             <div v-else class="msg" :class="{ bad: cur.kind === 'error' }">
               <code class="stmt">{{ cur.statement.length > 400 ? cur.statement.slice(0, 400) + '…' : cur.statement }}</code>
               <p v-if="cur.kind === 'error'">{{ cur.error }}</p>
@@ -316,11 +429,14 @@ function startSplit(e: PointerEvent) {
           <span>· {{ cur.duration_ms }} ms</span>
           <span v-if="cur.kind === 'rows' && !cur.editable?.ok && cur.editable?.reason" class="lm-faint lm-ellipsis">· {{ cur.editable.reason }}</span>
           <span class="lm-spacer" />
-          <IconBtn v-if="cur.kind === 'rows' && conn" icon="download" :label="$t('table.export')" :size="15" @click="openExport({ conn: conn!, database, sql: cur.statement })" />
+          <IconBtn v-if="cur.kind === 'rows' && conn" icon="download" :label="$t('table.export')" :size="15" @click="openExport({ conn: conn!, database, sql: cur.statement, catalog })" />
           <Btn v-if="changes" size="sm" variant="primary" icon="check" @click="submitResult">{{ $t('table.submit') }} {{ changes }}</Btn>
         </div>
       </div>
     </div>
+    <Modal :open="!!docModal" :title="$t('console.document')" :width="720" :padded="false" @update:open="(v: boolean) => !v && (docModal = null)">
+      <div v-if="docModal" class="docbody"><JsonView :value="docModal.value" :expand-depth="2" /></div>
+    </Modal>
   </div>
 </template>
 
@@ -339,6 +455,9 @@ function startSplit(e: PointerEvent) {
 .rt.on { background: var(--bg); color: var(--text); }
 .rt.err { color: var(--danger); }
 .rbody { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+.dview { flex: none; display: flex; align-items: center; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.plain { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 8px 12px 16px; font-family: var(--font-mono); font-size: 12.5px; line-height: 1.55; white-space: pre; color: var(--text); }
+.treewrap { flex: 1; min-height: 0; overflow: auto; }
 .msg { margin: 12px; padding: 12px 14px; border-radius: var(--radius-m); background: var(--bg-soft); font-size: 13px; overflow: auto; }
 .msg.bad { background: var(--danger-bg); color: var(--danger); }
 .msg p { margin: 8px 0 0; white-space: pre-wrap; font-family: var(--font-mono); font-size: 12.5px; }
@@ -348,4 +467,5 @@ function startSplit(e: PointerEvent) {
 .keys { margin-top: 6px; }
 .rstatus { height: 30px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 12px; border-top: 1px solid var(--border); font-size: 12px; color: var(--text-2); background: var(--bg-soft); }
 .link { border: 0; background: none; color: var(--accent); padding: 0; font-size: 12px; }
+.docbody { height: calc(60vh / var(--app-zoom)); display: flex; flex-direction: column; min-height: 0; }
 </style>

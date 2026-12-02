@@ -31,31 +31,48 @@ type Version struct {
 	Files   map[string]File `json:"files"`   // 平台 → 文件
 }
 
-// Manifest 是随代码发布的工具清单。
+// Manifest 是随代码发布的工具清单。Versions 是 mysql 族（顶层，格式不变）；其他工具族在 Families 下（见 family.go）。
 type Manifest struct {
-	Versions []Version `json:"versions"`
+	Versions []Version                 `json:"versions"`
+	Families map[string]FamilyManifest `json:"families,omitempty"`
 }
 
-// ParseManifest 解析清单并校验字段。
+// ParseManifest 解析清单并校验字段（mysql 族与其他工具族用同样的规则）。
 func ParseManifest(b []byte) (*Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(b, &m); err != nil {
 		return nil, fmt.Errorf("mysqldump 工具清单格式不正确：%w", err)
 	}
-	for i, v := range m.Versions {
-		if !validVersion(v.Version) || v.Tag == "" || strings.ContainsAny(v.Tag, "/\\") {
-			return nil, fmt.Errorf("mysqldump 工具清单第 %d 项不正确", i+1)
+	if err := checkVersions("mysqldump", m.Versions); err != nil {
+		return nil, err
+	}
+	for name, fm := range m.Families {
+		if name == "" || name == "mysql" || strings.ContainsAny(name, "/\\.") {
+			return nil, fmt.Errorf("工具清单里的工具族名 %q 不正确", name)
 		}
-		if v.Series == "" {
-			m.Versions[i].Series = seriesOf(v.Version)
-		}
-		for p, f := range v.Files {
-			if f.Name == "" || strings.ContainsAny(f.Name, "/\\") || len(f.SHA256) != 64 {
-				return nil, fmt.Errorf("mysqldump 工具清单 %s/%s 不正确", v.Version, p)
-			}
+		if err := checkVersions(name, fm.Versions); err != nil {
+			return nil, err
 		}
 	}
 	return &m, nil
+}
+
+// checkVersions 校验一族的版本列表（就地补全 series）。
+func checkVersions(label string, list []Version) error {
+	for i, v := range list {
+		if !validVersion(v.Version) || v.Tag == "" || strings.ContainsAny(v.Tag, "/\\") {
+			return fmt.Errorf("%s 工具清单第 %d 项不正确", label, i+1)
+		}
+		if v.Series == "" {
+			list[i].Series = seriesOf(v.Version)
+		}
+		for p, f := range v.Files {
+			if f.Name == "" || strings.ContainsAny(f.Name, "/\\") || len(f.SHA256) != 64 {
+				return fmt.Errorf("%s 工具清单 %s/%s 不正确", label, v.Version, p)
+			}
+		}
+	}
+	return nil
 }
 
 // Builtin 返回随程序发布的清单。

@@ -1,0 +1,5 @@
+# 脚本一律 LF（Windows 的 Git Bash 下 CRLF 会让 bash 报错）
+*.sh text eol=lf
+*.bash text eol=lf
+Dockerfile text eol=lf
+*.Dockerfile text eol=lf

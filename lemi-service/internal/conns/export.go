@@ -27,25 +27,29 @@ import (
 // Downloads 一次性下载（由装配时注入）。
 var Downloads *downloads.Store
 
-// ExportRequest 导出请求：sql 或 表 + 条件 二选一。
+// ExportRequest 导出请求：查询文本（text，旧字段 sql）或 表 + 条件 二选一。
 type ExportRequest struct {
-	SQL      string `json:"sql"`
-	Database string `json:"db"`
-	Table    string `json:"table"`
-	Where    string `json:"where"`
-	OrderBy  string `json:"order_by"`
-	Format   string `json:"format"` // csv | tsv | json | sql | markdown | xlsx
-	Header   *bool  `json:"header"`
-	NullText string `json:"null_text"`
-	SQLTable string `json:"sql_table"` // SQL INSERT 用的表名
-	MaxRows  int    `json:"max_rows"`
-	Filename string `json:"filename"`
+	Text       string `json:"text"`
+	SQL        string `json:"sql"`
+	Catalog    string `json:"catalog"`
+	Database   string `json:"db"`
+	Table      string `json:"table"`
+	Where      string `json:"where"`
+	OrderBy    string `json:"order_by"`
+	Projection string `json:"projection"`
+	Format     string `json:"format"` // csv | tsv | json | ndjson | sql | markdown | xlsx
+	Header     *bool  `json:"header"`
+	NullText   string `json:"null_text"`
+	SQLTable   string `json:"sql_table"` // SQL INSERT 用的表名
+	MaxRows    int    `json:"max_rows"`
+	Filename   string `json:"filename"`
 }
 
 var exportTypes = map[string][2]string{
 	"csv":      {"text/csv; charset=utf-8", ".csv"},
 	"tsv":      {"text/tab-separated-values; charset=utf-8", ".tsv"},
 	"json":     {"application/json; charset=utf-8", ".json"},
+	"ndjson":   {"application/x-ndjson; charset=utf-8", ".ndjson"},
 	"sql":      {"application/sql; charset=utf-8", ".sql"},
 	"markdown": {"text/markdown; charset=utf-8", ".md"},
 	"xlsx":     {"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".xlsx"},
@@ -64,7 +68,13 @@ func (s *Service) hExport(srv *web.Server, w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return apperr.Bad("不支持的导出格式")
 	}
-	sc, err := s.SQL(r.Context(), c)
+	if strings.TrimSpace(req.Text) != "" {
+		req.SQL = req.Text
+	}
+	if !s.relational(c) {
+		return s.hExportDocs(srv, w, r, c, lvl, &req, ft)
+	}
+	sc, err := s.SQLAt(r.Context(), c, req.Catalog)
 	if err != nil {
 		return err
 	}
@@ -94,7 +104,7 @@ func (s *Service) hExport(srv *web.Server, w http.ResponseWriter, r *http.Reques
 			req.SQLTable = req.Table
 		}
 	} else {
-		info := sqlclass.Classify(stmt, sc.Dialect())
+		info := sqlclass.ClassifyLang("sql:"+sc.Dialect(), stmt)
 		if !info.ReturnsRows || info.Kind != sqlclass.Read {
 			return apperr.Bad("只能导出查询语句的结果")
 		}
@@ -121,7 +131,7 @@ func errText(err error) string {
 	return err.Error()
 }
 
-// cellText 导出用的文本（二进制写成 0x 十六进制）。
+// cellText 导出用的文本（二进制写成 0x 十六进制；$json 为紧凑 JSON，$ext 为文本值，$none 为空）。
 func cellText(v any, null string) (string, bool) {
 	switch x := v.(type) {
 	case nil:
@@ -133,19 +143,26 @@ func cellText(v any, null string) (string, bool) {
 		return "0x" + hex.EncodeToString(b), false
 	case driver.TruncValue:
 		return x.Text, false
+	case driver.JSONValue:
+		b, _ := json.Marshal(x.V)
+		return string(b), false
+	case driver.ExtValue:
+		return x.V, false
+	case driver.NoneValue:
+		return "", false
 	}
 	return fmt.Sprint(v), false
 }
 
-// export 流式导出，返回行数。
+// export 流式导出关系库的查询结果，返回行数。
 func (s *Service) export(ctx context.Context, u *accounts.User, c *Connection, lvl, db, stmt string, req *ExportRequest, out io.Writer) (int64, error) {
-	cs, err := s.OpenConsole(ctx, u, c, lvl, db, audit.SrcUI, true, 0)
+	cs, err := s.OpenConsoleAt(ctx, u, c, lvl, Target{Catalog: req.Catalog, Database: db}, audit.SrcUI, true, 0)
 	if err != nil {
 		return 0, err
 	}
 	defer s.CloseConsole(cs.ID)
-	cs.S.CellLimit = 64 << 20
-	res, err := cs.S.Exec(ctx, stmt, nil, 2000)
+	cs.Q.SetCellLimit(64 << 20)
+	res, err := cs.Q.Exec(ctx, stmt, nil, 2000)
 	if err != nil {
 		return 0, err
 	}
@@ -161,7 +178,7 @@ func (s *Service) export(ctx context.Context, u *accounts.User, c *Connection, l
 			res = nil
 			return rows, more, nil
 		}
-		return cs.S.Fetch(ctx, 5000)
+		return cs.Q.Fetch(ctx, 5000)
 	}
 	names := make([]string, len(cols))
 	for i, col := range cols {
@@ -200,7 +217,7 @@ func (s *Service) export(ctx context.Context, u *accounts.User, c *Connection, l
 			_ = sw.SetRow("A1", row)
 		}
 	}
-	sc, _ := s.SQL(ctx, c)
+	sc, _ := s.SQLAt(ctx, c, req.Catalog)
 	for {
 		rows, more, err := next()
 		if err != nil {
@@ -220,7 +237,7 @@ func (s *Service) export(ctx context.Context, u *accounts.User, c *Connection, l
 				if err := cw.Write(rec); err != nil {
 					return n, err
 				}
-			case "json":
+			case "json", "ndjson":
 				obj := make(map[string]any, len(row))
 				for i, v := range row {
 					if v == nil {
@@ -238,6 +255,10 @@ func (s *Service) export(ctx context.Context, u *accounts.User, c *Connection, l
 					obj[names[i]] = t
 				}
 				b, _ := json.Marshal(obj)
+				if req.Format == "ndjson" {
+					_, _ = bw.Write(append(b, '\n'))
+					break
+				}
 				if n > 0 {
 					_, _ = bw.WriteString(",\n")
 				}
