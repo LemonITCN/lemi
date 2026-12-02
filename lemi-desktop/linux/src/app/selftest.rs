@@ -509,18 +509,25 @@ async fn local_sqlite_check(rep: &mut Report, main: &Rc<MainWindow>, ws: &str) {
     let dir = std::env::temp_dir().join(format!("lemi-selftest-sqlite-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join("local.sqlite");
-    let body = json!({"name": "local.sqlite", "driver": "sqlite", "params": {"file_mode": "local_path", "path": path}, "network": {}, "ai_level": "read", "ai_allow": [], "env": "", "folder": "", "color": "", "read_only": false, "notes": ""});
-    let r = match api::post(SERVER, &format!("/workspaces/{}/connections", api::enc(ws)), body).await {
+    let _ = call("file.write_text", json!({"path": path, "text": ""})).await;
+    let body = json!({"name": "local.sqlite", "driver": "sqlite", "params": {"file_mode": "local_path", "path": path}});
+    let url = format!("/workspaces/{}/connections", api::enc(ws));
+    let r = match api::post(SERVER, &url, body.clone()).await {
         Ok(v) => {
-            let id = api::s(v.get("connection").unwrap_or(&v), "id").to_string();
+            let view = v.get("connection").unwrap_or(&v).clone();
+            let id = api::s(&view, "id").to_string();
             ctx().invalidate_conns(SERVER);
+            let again = api::post(SERVER, &url, body).await.map(|v| v.get("connection").unwrap_or(&v).clone());
             match api::get(SERVER, &format!("/connections/{}/nav", api::enc(&id))).await {
-                Ok(n) if path.exists() => {
-                    main.sidebar.explorer.reload_workspace(SERVER, ws);
-                    main.sidebar.explorer.reveal_connection(SERVER, ws, &id);
-                    Ok(format!("{} nodes", api::arr(&n, "nodes").len()))
-                }
-                Ok(_) => Err("connection created but the file was not created on disk".to_string()),
+                Ok(n) => match again {
+                    Ok(a) if api::s(&a, "id") == id && api::b(&a, "reused") && api::b(&view, "local_only") => {
+                        main.sidebar.explorer.reload_workspace(SERVER, ws);
+                        main.sidebar.explorer.reveal_connection(SERVER, ws, &id);
+                        Ok(format!("{} nodes, reused", api::arr(&n, "nodes").len()))
+                    }
+                    Ok(a) => Err(format!("second open should reuse the connection: {a}")),
+                    Err(e) => Err(format!("reopen: {}", err_text(e))),
+                },
                 Err(e) => Err(format!("nav: {}", err_text(e))),
             }
         }

@@ -205,12 +205,12 @@ impl SqlitePicker {
         }
     }
 
-    /// 写进连接参数：本机文件用 file_mode=local_path + path，其余写 file。
+    /// 写进连接参数：本机文件用 {file_mode: local_path, path, readonly?}（§5.3），其余写 file。
     fn apply(&self, params: &mut Map<String, Value>) {
         if self.mode.value() == "local" {
             params.insert("file_mode".into(), json!("local_path"));
             params.insert("path".into(), json!(self.local_path.text().trim()));
-            params.insert("file".into(), json!(""));
+            params.remove("file");
         } else {
             params.remove("file_mode");
             params.remove("path");
@@ -759,7 +759,7 @@ fn sqlite_filter_names() -> (String, String) {
     (tr("client.sqlite_filter"), tr("client.all_files"))
 }
 
-/// 「打开 / 新建 SQLite 文件」菜单：选好路径后就地建（或复用）本机连接（§5.3）。
+/// 「打开 / 新建 SQLite 文件」菜单：选好路径后就地建（或复用）本机连接（§5.3）。新建时先写一个空文件（0 字节的文件当作新库）。
 pub fn open_sqlite_dialog(create: bool) {
     glib::spawn_future_local(async move {
         let parent = crate::app::main_window();
@@ -770,44 +770,40 @@ pub fn open_sqlite_dialog(create: bool) {
         } else {
             dialogs::open_file(parent.as_ref(), &tr("client.open_sqlite_title"), &filters).await
         };
-        if let Some(p) = path {
-            open_sqlite_file(p);
+        let Some(p) = path else { return };
+        if create {
+            if let Err(e) = call("file.write_text", json!({"path": p.to_string_lossy(), "text": ""})).await {
+                util::toast_error(&e.text());
+                return;
+            }
         }
+        open_sqlite_file(p);
     });
 }
 
-/// 就地打开本机的 SQLite 文件：同一路径已有本机连接就复用，否则新建（file_mode = local_path），然后在对象树里展开它。
+/// 就地打开本机的 SQLite 文件：建 file_mode = local_path 的本机连接（同一个文件内核直接返回已有的连接，带 reused），
+/// 然后在对象树里展开选中它。
 pub fn open_sqlite_file(path: PathBuf) {
     glib::spawn_future_local(async move {
         let Some(s) = ctx().server("local") else { return };
         let Some(ws) = s.workspaces().into_iter().find(|w| w.my_role == "owner").or_else(|| s.workspaces().into_iter().next()) else { return };
-        let p = std::fs::canonicalize(&path).unwrap_or(path.clone()).to_string_lossy().to_string();
-        let list = match ctx().load_conns("local", &ws.id).await {
-            Ok(l) => l,
-            Err(e) => {
-                util::toast_error(&e.text());
-                return;
-            }
-        };
-        let reveal = |conn_id: &str| {
-            if let Some(m) = crate::app::main() {
-                m.sidebar.explorer.reload_workspace("local", &ws.id);
-                m.sidebar.explorer.reveal_connection("local", &ws.id, conn_id);
-            }
-        };
-        if let Some(c) = list.conns.iter().find(|c| c.driver == "sqlite" && api::s(&c.params, "file_mode") == "local_path" && api::s(&c.params, "path") == p) {
-            util::toast_info(&tr("client.sqlite_reused"));
-            reveal(&c.id);
-            return;
-        }
-        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "SQLite".into());
-        let body = json!({"name": name, "driver": "sqlite", "params": {"file_mode": "local_path", "path": p}, "network": {}, "ai_level": "read", "ai_allow": [], "env": "", "folder": "", "color": "", "read_only": false, "notes": ""});
+        let abs = if path.is_absolute() { path.clone() } else { std::env::current_dir().map(|d| d.join(&path)).unwrap_or(path.clone()) };
+        let name = abs.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "SQLite".into());
+        let body = json!({"name": name, "driver": "sqlite", "params": {"file_mode": "local_path", "path": abs.to_string_lossy()}});
         match api::post("local", &format!("/workspaces/{}/connections", api::enc(&ws.id)), body).await {
             Ok(v) => {
+                let view = v.get("connection").unwrap_or(&v);
+                let id = api::s(view, "id").to_string();
+                if api::b(view, "reused") {
+                    util::toast_info(&tr("client.sqlite_reused"));
+                } else {
+                    util::toast_ok(&crate::trf!("client.sqlite_opened", name = name));
+                }
                 ctx().invalidate_conns("local");
-                let id = api::s(v.get("connection").unwrap_or(&v), "id").to_string();
-                util::toast_ok(&crate::trf!("client.sqlite_opened", name = name));
-                reveal(&id);
+                if let Some(m) = crate::app::main() {
+                    m.sidebar.explorer.reload_workspace("local", &ws.id);
+                    m.sidebar.explorer.reveal_connection("local", &ws.id, &id);
+                }
             }
             Err(e) => util::toast_error(&e.text()),
         }
