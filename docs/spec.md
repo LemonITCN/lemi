@@ -17,7 +17,7 @@
 lemi/
   docs/spec.md                 本文
   lemi-service/                Go 服务（module github.com/LemonITCN/lemi/lemi-service）
-    cmd/lemi/                  命令行入口：serve / admin / service / update / backup-file / version
+    cmd/lemi/                  命令行入口：serve / admin / service / update / backup-file / desktop / version
     internal/...               见 §22
   lemi-console/                Vue 3 + Vite + TypeScript 前端，dist 打包时嵌进服务
   lemi-desktop/                原生客户端界面：macos（Swift/AppKit）、windows（C#/WPF）、linux（Rust/GTK4）、scripts（打包），见 docs/desktop.md
@@ -101,6 +101,7 @@ lemi service install|uninstall|start|stop|status [--data DIR] [--listen ADDR]
 lemi update [--check]                          检查并升级到最新正式版（校验发布签名）
 lemi healthcheck [--timeout 5s]                请求本机 /healthz（Docker HEALTHCHECK 用；按 LEMI_LISTEN 选地址，TLS 时只连本机并跳过证书校验）
 lemi backup-file decrypt|to-sql <备份文件> [-o 输出]   离线解密 / 解压备份为 .sql（需要备份密码）
+lemi desktop --rpc stdio [--data DIR] [--lang zh-CN|en]   原生客户端的公共核心：由界面进程拉起，经标准输入输出通信（docs/desktop.md）
 lemi version
 ```
 
@@ -132,6 +133,8 @@ lemi version
 - 登录限速：每 IP 每分钟 10 次、每账号连续失败 5 次锁 15 分钟（之后翻倍，最长 24 小时）。失败只回「用户名或密码错误」，不区分。锁定与解锁记审计并通知该用户。
 - 新设备 / 新 IP 登录、两步验证被关闭、密码修改时通知用户本人（邮件或其个人通知渠道）。
 - 会话：服务端随机令牌（32 字节）存哈希。Cookie `lemi_session`：HttpOnly、SameSite=Lax、HTTPS 下 Secure、Path=/。空闲 12 小时失效，最长 7 天。改密码、重置两步验证时吊销该用户其他会话。可在设置里看并踢掉登录设备。
+- 客户端会话：Lemi 原生客户端登录时请求体带 `client: {kind: "desktop", name, platform, version}`（docs/desktop.md §6），会话空闲 14 天失效、最长 30 天；登录设备列表显示「Lemi 客户端 · <名称>」（`/me/sessions` 每项带 `client`，浏览器会话为 null），可以照常踢掉。两步验证、限速、锁定、二次验证、改口令吊销其他会话等其余规则与浏览器会话完全相同。`client` 只用于有效期与显示，不参与授权。
+- 本机所有者（原生客户端本机内核自动创建的实例管理员，用户标记 `local_owner`，docs/desktop.md §5.1）：只经进程内通道使用；任何网络登录一律回「用户名或口令不正确」（与用户不存在相同），不能有网络会话，不能被删除、停用、改角色。
 - 敏感操作（改密码、关两步验证、查看/导出连接密码以外的密钥都不允许、删除工作空间、创建 MCP 令牌）需要 10 分钟内输过密码或两步验证码（re-auth）。
 
 ### 5.2 Web 防护
@@ -666,6 +669,7 @@ internal/
   selfupdate  在线升级
   version     版本
   logx        日志
+  desktop     原生客户端的公共核心：stdio RPC、本机内核（进程内调用）、远程服务器代理、对外服务（docs/desktop.md）
 ```
 
 ## 23. 备份/健康检查/通知接口

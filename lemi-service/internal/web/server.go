@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/LemonITCN/lemi/lemi-service/internal/accounts"
@@ -56,6 +57,9 @@ type Server struct {
 	MCP http.Handler
 	// Bootstrap 额外字段（例如模型是否已配置），由模块注入
 	BootstrapExtra []func(ctx context.Context, u *accounts.User, out map[string]any)
+
+	handlerOnce sync.Once
+	handler     http.Handler
 }
 
 // NewServer 创建 HTTP 服务。
@@ -92,7 +96,40 @@ const (
 	keyAuth ctxKey = iota
 	keyIP
 	keyHTTPS
+	keyLocal // 进程内调用（原生客户端核心）：值为本机所有者的用户 ID，只能由 LocalHandler 设置
 )
+
+// LocalIP 是进程内调用在审计与日志里记录的来源。
+const LocalIP = "local"
+
+// LocalSessionID 进程内调用使用的合成会话 ID：不是 64 位十六进制，永远不会与真实会话（令牌的 SHA-256）相同，
+// 也不存进 sessions 表。
+const LocalSessionID = "local-in-process-session-0000000000000000000000000000000000000000"
+
+// localUserID 返回进程内调用的身份（不是进程内调用为空）。
+func localUserID(r *http.Request) string {
+	v, _ := r.Context().Value(keyLocal).(string)
+	return v
+}
+
+// IsLocal 请求是否来自进程内通道（原生客户端核心直接调用，不经网络）。
+func IsLocal(r *http.Request) bool { return localUserID(r) != "" }
+
+// LocalHandler 返回进程内调用入口（docs/desktop.md §5.1）：请求以 userID（必须是本机所有者）的身份处理，
+// 会话阶段视为已完成并且刚做过二次验证，不读 Cookie、不校验 CSRF 与来源，审计与日志里的来源 IP 记为 local。
+//
+// 这个身份放在只有本包能设置的 context 键里，经网络到达的请求（http.Server 新建的 context）不可能带上它，
+// 所以对外监听与这里共用同一套路由也不会把进程内身份暴露给网络。
+func (s *Server) LocalHandler(userID string) http.Handler {
+	h := s.Handler()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if userID == "" {
+			WriteJSON(w, 401, map[string]any{"error": apperr.New(401, "unauthorized", "请先登录")})
+			return
+		}
+		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), keyLocal, userID)))
+	})
+}
 
 // AuthInfo 是当前请求的身份。
 type AuthInfo struct {
@@ -134,6 +171,12 @@ func ConnID(r *http.Request) string {
 
 func (s *Server) realIP(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if IsLocal(r) {
+			ctx := context.WithValue(r.Context(), keyIP, LocalIP)
+			ctx = context.WithValue(ctx, keyHTTPS, false)
+			next.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
 		host, _, err := net.SplitHostPort(r.RemoteAddr)
 		if err != nil {
 			host = r.RemoteAddr
@@ -262,9 +305,19 @@ func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 // SessionCookie 会话 Cookie 名。
 const SessionCookie = "lemi_session"
 
-// authenticate 解析会话 Cookie；不拒绝请求，只填充身份。
+// authenticate 解析会话 Cookie；不拒绝请求，只填充身份。进程内调用不看 Cookie，身份固定为本机所有者。
 func (s *Server) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if uid := localUserID(r); uid != "" {
+			if u, err := s.Accounts.UserByID(r.Context(), uid); err == nil && u.LocalOwner && u.Status == "active" {
+				now := time.Now().UnixMilli()
+				sess := &auth.Session{ID: LocalSessionID, UserID: u.ID, Stage: auth.StageDone, CreatedAt: now, LastSeenAt: now,
+					ExpiresAt: now + 24*3600*1000, ReauthAt: now, IP: LocalIP, UA: "Lemi Desktop"}
+				r = r.WithContext(context.WithValue(r.Context(), keyAuth, &AuthInfo{User: u, Session: sess}))
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
 		if c, err := r.Cookie(SessionCookie); err == nil {
 			if sess, u, err := s.Auth.LookupSession(r.Context(), c.Value); err == nil {
 				r = r.WithContext(context.WithValue(r.Context(), keyAuth, &AuthInfo{User: u, Session: sess}))
@@ -280,6 +333,11 @@ func (s *Server) csrf(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			next.ServeHTTP(w, r)
+			return
+		}
+		if IsLocal(r) {
+			// 进程内调用不经浏览器，不存在跨站请求
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -369,8 +427,13 @@ func limitBody(next http.Handler) http.Handler {
 	})
 }
 
-// Handler 组装全部路由。
+// Handler 返回全部路由（第一次调用时组装，之后复用同一份；模块的路由必须在第一次调用前挂好）。
 func (s *Server) Handler() http.Handler {
+	s.handlerOnce.Do(func() { s.handler = s.buildHandler() })
+	return s.handler
+}
+
+func (s *Server) buildHandler() http.Handler {
 	r := chi.NewRouter()
 	r.Use(s.recoverer, s.realIP, s.securityHeaders, s.accessLog)
 	r.Get("/healthz", func(w http.ResponseWriter, r *http.Request) { WriteJSON(w, 200, map[string]any{"ok": true}) })
@@ -421,6 +484,11 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
+	if IsLocal(r) {
+		// 进程内的实时消息走 realtime.Hub.Attach，不升级 WebSocket
+		s.WriteError(w, r, apperr.Bad("进程内调用不支持 WebSocket"))
+		return
+	}
 	a := AuthOf(r)
 	if a == nil || a.Session.Stage != auth.StageDone {
 		s.WriteError(w, r, apperr.New(401, "unauthorized", "请先登录"))
