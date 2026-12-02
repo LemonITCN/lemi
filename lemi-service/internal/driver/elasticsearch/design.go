@@ -206,7 +206,7 @@ func (c *Conn) planTemplate(ctx context.Context, kind, name string, tpl json.Raw
 	if err := validTemplateName(name); err != nil {
 		return nil, err
 	}
-	body, err := objectOrErr(tpl, "模板定义")
+	body, err := objectOrErr(esapi.CleanTemplate(tpl), "模板定义")
 	if err != nil {
 		return nil, err
 	}

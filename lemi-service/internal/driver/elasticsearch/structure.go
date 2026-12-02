@@ -314,7 +314,7 @@ func (c *Conn) templateDef(ctx context.Context, kind, name string) (json.RawMess
 		}
 		for _, t := range out.IndexTemplates {
 			if t.Name == name {
-				return t.IndexTemplate, nil
+				return esapi.CleanTemplate(t.IndexTemplate), nil
 			}
 		}
 	case "component_template":
@@ -329,7 +329,7 @@ func (c *Conn) templateDef(ctx context.Context, kind, name string) (json.RawMess
 		}
 		for _, t := range out.ComponentTemplates {
 			if t.Name == name {
-				return t.ComponentTemplate, nil
+				return esapi.CleanTemplate(t.ComponentTemplate), nil
 			}
 		}
 	case "legacy_template":
@@ -338,7 +338,7 @@ func (c *Conn) templateDef(ctx context.Context, kind, name string) (json.RawMess
 			return nil, err
 		}
 		if d, ok := out[name]; ok {
-			return d, nil
+			return esapi.CleanTemplate(d), nil
 		}
 	}
 	return nil, driver.ErrNotFound

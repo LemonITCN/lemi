@@ -172,6 +172,42 @@ func writeString(b *bytes.Buffer, s string) {
 	b.Write(bytes.TrimRight(tmp.Bytes(), "\n"))
 }
 
+// templateManaged 是 ES 9 在读模板时附带、写回时不接受的系统属性。
+var templateManaged = map[string]bool{"created_date": true, "created_date_millis": true, "modified_date": true, "modified_date_millis": true}
+
+// CleanTemplate 去掉模板定义顶层的系统属性（ES 9 读出来带 created_date_millis 等，原样 PUT 回去会被拒绝）。不是对象时原样返回。
+func CleanTemplate(raw json.RawMessage) json.RawMessage {
+	fs, err := Object(raw)
+	if err != nil {
+		return raw
+	}
+	drop := false
+	for _, f := range fs {
+		drop = drop || templateManaged[f.Key]
+	}
+	if !drop {
+		return raw
+	}
+	var b bytes.Buffer
+	b.WriteByte('{')
+	first := true
+	for _, f := range fs {
+		if templateManaged[f.Key] {
+			continue
+		}
+		if !first {
+			b.WriteByte(',')
+		}
+		first = false
+		k, _ := Marshal(f.Key)
+		b.Write(k)
+		b.WriteByte(':')
+		b.Write(f.Value)
+	}
+	b.WriteByte('}')
+	return b.Bytes()
+}
+
 // Marshal 序列化（不转义 HTML 字符 < > &，与 ES 保存的原文一致）。
 func Marshal(v any) ([]byte, error) {
 	var b bytes.Buffer

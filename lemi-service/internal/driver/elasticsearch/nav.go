@@ -453,7 +453,7 @@ func (c *Conn) templates(ctx context.Context, skipManaged bool) ([]templateItem,
 			} `json:"_meta"`
 		}
 		_ = json.Unmarshal(t.IndexTemplate, &d)
-		out = append(out, templateItem{Kind: "index_template", Name: t.Name, Patterns: d.IndexPatterns, Def: t.IndexTemplate, Managed: d.Meta.Managed})
+		out = append(out, templateItem{Kind: "index_template", Name: t.Name, Patterns: d.IndexPatterns, Def: esapi.CleanTemplate(t.IndexTemplate), Managed: d.Meta.Managed})
 	}
 	var ct struct {
 		ComponentTemplates []struct {
@@ -471,7 +471,7 @@ func (c *Conn) templates(ctx context.Context, skipManaged bool) ([]templateItem,
 			} `json:"_meta"`
 		}
 		_ = json.Unmarshal(t.ComponentTemplate, &d)
-		out = append(out, templateItem{Kind: "component_template", Name: t.Name, Def: t.ComponentTemplate, Managed: d.Meta.Managed})
+		out = append(out, templateItem{Kind: "component_template", Name: t.Name, Def: esapi.CleanTemplate(t.ComponentTemplate), Managed: d.Meta.Managed})
 	}
 	var legacy map[string]json.RawMessage
 	if err := c.call(ctx, http.MethodGet, "_template", nil, nil, &legacy); err == nil {
@@ -480,7 +480,7 @@ func (c *Conn) templates(ctx context.Context, skipManaged bool) ([]templateItem,
 				IndexPatterns []string `json:"index_patterns"`
 			}
 			_ = json.Unmarshal(def, &d)
-			out = append(out, templateItem{Kind: "legacy_template", Name: name, Patterns: d.IndexPatterns, Def: def})
+			out = append(out, templateItem{Kind: "legacy_template", Name: name, Patterns: d.IndexPatterns, Def: esapi.CleanTemplate(def)})
 		}
 	}
 	if skipManaged {

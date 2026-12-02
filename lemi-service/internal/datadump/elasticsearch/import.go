@@ -227,7 +227,7 @@ func (im *importer) template(kind, name string, body []byte) error {
 	if api == "" {
 		return fmt.Errorf("不认识的模板类型 %s", kind)
 	}
-	if err := im.call(http.MethodPut, []string{api, name}, nil, json.RawMessage(body), nil); err != nil {
+	if err := im.call(http.MethodPut, []string{api, name}, nil, esapi.CleanTemplate(json.RawMessage(body)), nil); err != nil {
 		return fmt.Errorf("还原模板 %s 失败：%w", name, err)
 	}
 	im.st.Templates++

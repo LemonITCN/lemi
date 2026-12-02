@@ -311,7 +311,7 @@ func listTemplates(ctx context.Context, r esapi.Requester) ([]tplItem, error) {
 	}
 	for _, t := range ct.ComponentTemplates {
 		if !managed(t.ComponentTemplate) && !strings.HasPrefix(t.Name, ".") {
-			out = append(out, tplItem{"component", t.Name, t.ComponentTemplate})
+			out = append(out, tplItem{"component", t.Name, esapi.CleanTemplate(t.ComponentTemplate)})
 		}
 	}
 	var it struct {
@@ -325,14 +325,14 @@ func listTemplates(ctx context.Context, r esapi.Requester) ([]tplItem, error) {
 	}
 	for _, t := range it.IndexTemplates {
 		if !managed(t.IndexTemplate) && !strings.HasPrefix(t.Name, ".") {
-			out = append(out, tplItem{"index", t.Name, t.IndexTemplate})
+			out = append(out, tplItem{"index", t.Name, esapi.CleanTemplate(t.IndexTemplate)})
 		}
 	}
 	var legacy map[string]json.RawMessage
 	if err := esapi.Call(ctx, r, http.MethodGet, []string{"_template"}, nil, nil, &legacy); err == nil {
 		for name, def := range legacy {
 			if !strings.HasPrefix(name, ".") {
-				out = append(out, tplItem{"legacy", name, def})
+				out = append(out, tplItem{"legacy", name, esapi.CleanTemplate(def)})
 			}
 		}
 	}

@@ -153,6 +153,28 @@ func canonical(t *testing.T, raw json.RawMessage) string {
 	return string(c)
 }
 
+// templateOf 一个模板的定义（去掉 ES 9 附带的创建、修改时间，规范化后比较）。
+func templateOf(t *testing.T, r esapi.Requester, path string) string {
+	t.Helper()
+	var v struct {
+		IndexTemplates []struct {
+			IndexTemplate json.RawMessage `json:"index_template"`
+		} `json:"index_templates"`
+		ComponentTemplates []struct {
+			ComponentTemplate json.RawMessage `json:"component_template"`
+		} `json:"component_templates"`
+	}
+	_ = json.Unmarshal(call(t, r, "GET", path, nil), &v)
+	for _, x := range v.IndexTemplates {
+		return canonical(t, esapi.CleanTemplate(x.IndexTemplate))
+	}
+	for _, x := range v.ComponentTemplates {
+		return canonical(t, esapi.CleanTemplate(x.ComponentTemplate))
+	}
+	t.Fatalf("没有模板 %s", path)
+	return ""
+}
+
 // mappingOf 一个索引的映射、别名与要比较的设置。
 func structureOf(t *testing.T, r esapi.Requester, idx string) (mapping, aliases string, settings map[string]string) {
 	t.Helper()
@@ -260,7 +282,7 @@ func roundTrip(t *testing.T, tg target) {
 	}
 	tplBefore := map[string]string{}
 	for _, x := range []string{"_index_template/" + p + "-tpl", "_index_template/" + p + "-dst", "_component_template/" + p + "-comp"} {
-		tplBefore[x] = canonical(t, call(t, r, "GET", x, nil))
+		tplBefore[x] = templateOf(t, r, x)
 	}
 
 	// 导出
@@ -346,7 +368,7 @@ func roundTrip(t *testing.T, tg target) {
 		}
 	}
 	for x, want := range tplBefore {
-		if got := canonical(t, call(t, r, "GET", x, nil)); got != want {
+		if got := templateOf(t, r, x); got != want {
 			t.Fatalf("模板 %s 往返后不同：\n%s\n%s", x, got, want)
 		}
 	}
