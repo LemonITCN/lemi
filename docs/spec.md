@@ -6,7 +6,8 @@
 
 - 纯 Web 的数据库管理工具：DataGrip 式的库表树、SQL 控制台、像 Excel 一样编辑的大表格；databasus 式的定时备份、健康检查与通知；内置 AI 智能体（服务端 agent loop），同一套工具同时以 MCP 暴露给 Claude Code、Cursor、Codex 等外部智能体。
 - 一个可执行文件：Go 服务内嵌 Vue 3 前端产物，运行一个程序就是整个系统。
-- 第一期数据库：MySQL（含 MariaDB）、SQLite。驱动做成插件式（§6），以后加 PostgreSQL、MongoDB、Elasticsearch、Redis 不改主干。
+- 数据库：MySQL（含 MariaDB）、SQLite、PostgreSQL、MongoDB、Redis、Elasticsearch（含 OpenSearch）。驱动做成插件式（§6），按数据模型通用实现，多数据库的扩展契约见 `docs/drivers.md`。
+- 原生客户端：macOS / Windows / Linux 三端原生界面，自带本机内核、可打开对外服务、也可作为远程 Lemi 服务器的界面，契约见 `docs/desktop.md`。
 - 多用户 + 工作空间；界面中文 + 英文；电脑、平板、手机浏览器完整适配。
 - 设计前提：服务会直接暴露在公网。安全是第一优先级（§5）。
 
@@ -19,6 +20,9 @@ lemi/
     cmd/lemi/                  命令行入口：serve / admin / service / update / backup-file / version
     internal/...               见 §22
   lemi-console/                Vue 3 + Vite + TypeScript 前端，dist 打包时嵌进服务
+  lemi-desktop/                原生客户端界面：macos（Swift/AppKit）、windows（C#/WPF）、linux（Rust/GTK4）、scripts（打包），见 docs/desktop.md
+  docs/desktop.md              原生客户端契约
+  docs/drivers.md              多数据库驱动契约；docs/drivers/<驱动>.md 为各驱动细节
   docker/                      Dockerfile、docker-compose.yml
   scripts/                     本地构建脚本（CI 也用）
   .github/workflows/
@@ -200,7 +204,7 @@ type Info struct {
 | users | `UserAdmin` | 数据库账号、授权、一键建只读账号 |
 | readonly | 会话选项 | 会话层强制只读（§8.3） |
 
-文档型、搜索型数据库以后实现 `navigate` + `introspect` + 自己的 `Querier`（查询语言不同），表格按顶层字段展开，复杂值在值面板看 JSON。
+文档型、键值型、搜索型数据库（MongoDB、Redis、Elasticsearch）实现 `navigate` + `introspect` + 自己的查询会话（查询语言不同），表格按顶层字段展开，复杂值在值面板看 JSON；通用对象树 `/nav`、catalog 层级、单元格扩展编码、按语言的语句分类等见 `docs/drivers.md`。
 
 ### 6.2 前端
 
