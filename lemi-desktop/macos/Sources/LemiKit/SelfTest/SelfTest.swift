@@ -164,7 +164,9 @@ enum SelfTest {
         await settle(2500)
         _ = snapshot(content, "07-agent")
 
-        // 深色模式
+        // 深色模式：先切外观再让运行循环转几圈（控件在外观变化后的下一轮才重画），再取图
+        content.appearance = NSAppearance(named: .darkAqua)
+        await settle(600)
         _ = snapshot(content, "08-dark", dark: true)
         await renderCharts()
         await renderMermaid()

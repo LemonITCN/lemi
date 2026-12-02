@@ -138,10 +138,16 @@ final class TreeCell: NSTableCellView {
         // Dot 自带宽高约束，这里改用frame排版
         dot.translatesAutoresizingMaskIntoConstraints = true
         for v in [strip, icon, name, detail, dot, spin] as [NSView] { addSubview(v) }
+        // 挂到出口上：VoiceOver 读行名、选中行反白都靠它
         textField = name
         imageView = icon
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    /// 选中行（强调色底）时补充说明也跟着反白（系统只处理 textField 出口）。
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { detail.cell?.backgroundStyle = backgroundStyle }
+    }
 
     private func addBadge(_ v: NSView) {
         addSubview(v)
