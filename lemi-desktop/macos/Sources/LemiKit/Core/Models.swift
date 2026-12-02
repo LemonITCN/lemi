@@ -166,6 +166,11 @@ public enum Format {
         let f = RelativeDateTimeFormatter()
         f.locale = Locale(identifier: L10n.lang == "en" ? "en" : "zh-Hans")
         f.unitsStyle = .short
-        return f.localizedString(for: Date(timeIntervalSince1970: ms / 1000), relativeTo: Date())
+        f.dateTimeStyle = .named
+        // 服务器时钟可能比本机略快：一分钟内（含未来）都算「刚刚」，不出现「0 秒后」
+        let d = Date(timeIntervalSince1970: ms / 1000)
+        let now = Date()
+        if abs(d.timeIntervalSince(now)) < 60 { return f.localizedString(from: DateComponents(second: 0)) }
+        return f.localizedString(for: min(d, now), relativeTo: now)
     }
 }

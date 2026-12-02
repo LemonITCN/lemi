@@ -340,5 +340,6 @@ extension TabRegistry {
         register("erd", icon: "erd") { ERDTab(tab: $0) }
         // 第二轮模块：各自登记标签类型与活动栏
         Reports.register()
+        Health.register()
     }
 }

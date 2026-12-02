@@ -502,6 +502,9 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
         return out
     }
 
+    /// 连接右键菜单里由其他模块加的项（同网页版 registerTreeAction）
+    static var connMenuExtras: [(ConnNode, Conn) -> [NSMenuItem]] = []
+
     private func connMenu(_ c: ConnNode) -> [NSMenuItem] {
         guard let conn = c.conn else { return [] }
         var out: [NSMenuItem] = [
@@ -509,6 +512,9 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
             menuItem(tr("common.refresh"), icon: "refresh") { Sidebar.invalidate(server: c.sid, connection: c.connId) },
             menuItem(tr("explorer.test"), icon: "plug") { [weak self] in self?.testConnection(c) },
         ]
+        // 其他模块加的项（健康状态、备份……）
+        let extras = Sidebar.connMenuExtras.flatMap { $0(c, conn) }
+        if !extras.isEmpty { out.append(.separator()); out += extras }
         if conn.canManage {
             out.append(.separator())
             out.append(menuItem(tr("common.edit"), icon: "edit") { [weak self] in ConnectionEditor.present(server: c.sid, workspace: c.ws, conn: conn, window: self?.view.window) })

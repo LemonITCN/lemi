@@ -184,6 +184,15 @@ enum SelfTest {
             record("09-report", ok: false, error: "selftest.seed 没有返回 report_id")
         }
 
+        // 健康检查：先手动检查一次，再打开这个连接的详情，侧栏切到健康列表
+        _ = try? await API.post(local.id, "/workspaces/\(ws)/health/\(c.id)/check")
+        let ht = Health.open(local.id, ws, connId: c.id, name: c.name)
+        _ = ht.controller?.view
+        if let item = ActivityRegistry.items.first(where: { $0.id == "health" }) { w.sidebarHost.select(item) }
+        await settle(2500)
+        _ = snapshot(content, "10-health")
+        if let item = ActivityRegistry.items.first(where: { $0.id == "explorer" }) { w.sidebarHost.select(item) }
+
         // 深色模式：先切外观再让运行循环转几圈（控件在外观变化后的下一轮才重画），再取图
         content.appearance = NSAppearance(named: .darkAqua)
         await settle(600)
