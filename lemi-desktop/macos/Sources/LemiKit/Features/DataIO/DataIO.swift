@@ -48,7 +48,7 @@ enum FileOps {
         let p = NSOpenPanel()
         p.allowsMultipleSelection = false
         p.canChooseDirectories = false
-        if let t = types { p.allowedFileTypes = t }
+        if let t = types { p.allow(extensions: t) }
         if let w = window {
             p.beginSheetModal(for: w) { r in if r == .OK, let u = p.url { MainActor.assumeIsolated { done(u) } } }
         } else if p.runModal() == .OK, let u = p.url { done(u) }
@@ -442,7 +442,8 @@ final class ImportDialog: SheetController {
         let body: JSON = ["import_id": preview["import_id"], "db": JSON(db), "table": JSON(table), "sheet": JSON(sheetPopup.titleOfSelectedItem ?? ""),
                           "header": JSON(header.state == .on), "mapping": .object(m), "empty_as_null": JSON(emptyNull.state == .on),
                           "null_text": JSON(nullMarker.stringValue), "skip_errors": JSON(skipErrors.indexOfSelectedItem == 1)]
-        Task {
+        Task { [weak self] in
+            guard let self else { return }
             do {
                 let r = try await API.post(server, "/connections/\(conn.id)/import/run", body)
                 let n = r["inserted"].intValue, f = r["failed"].intValue

@@ -163,7 +163,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     @objc func openSQLFile(_ sender: Any?) {
         guard let w = window else { return }
         let p = NSOpenPanel()
-        p.allowedFileTypes = ["sql", "txt"]
+        p.allow(extensions: ["sql", "txt"])
         p.beginSheetModal(for: w) { [weak self] r in
             guard r == .OK, let url = p.url else { return }
             MainActor.assumeIsolated { self?.openFileInConsole(url.path) }

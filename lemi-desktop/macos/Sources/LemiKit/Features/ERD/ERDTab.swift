@@ -281,7 +281,7 @@ final class ERDTab: TabController, NSTableViewDataSource, NSTableViewDelegate, N
         guard let s = sceneView.scene, let w = view.window else { return }
         let p = NSSavePanel()
         p.nameFieldStringValue = "\(db)-er.png"
-        p.allowedFileTypes = ["png"]
+        p.allow(extensions: ["png"])
         p.beginSheetModal(for: w) { r in
             guard r == .OK, let url = p.url else { return }
             MainActor.assumeIsolated {
@@ -296,7 +296,7 @@ final class ERDTab: TabController, NSTableViewDataSource, NSTableViewDelegate, N
         let params = erdParams(allTables.filter { selected.contains($0) })
         let p = NSSavePanel()
         p.nameFieldStringValue = "\(db)-er.svg"
-        p.allowedFileTypes = ["svg"]
+        p.allow(extensions: ["svg"])
         p.beginSheetModal(for: w) { r in
             guard r == .OK, let url = p.url else { return }
             Task { @MainActor in

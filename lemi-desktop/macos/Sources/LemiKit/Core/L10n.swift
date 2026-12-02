@@ -2,7 +2,7 @@ import Foundation
 
 /// 界面文案：全部来自核心 core.strings（docs/desktop.md §8.1），界面不写死中英文。
 /// 查找顺序：带 .macos 后缀的键 → 原键。占位符 {name} 由这里替换。
-/// 核心起不来时（找不到程序、启动失败）还没有文案，先用随应用打包的 macos.<语言>.json 兜底。
+/// 核心起不来时（找不到程序、启动失败）还没有文案，先用随应用打包的文案文件兜底。
 public enum L10n {
     public static private(set) var lang = "zh-CN"
     private static var table: [String: String] = [:]
@@ -25,17 +25,24 @@ public enum L10n {
         table = t
     }
 
-    /// 兜底文案：应用包 Resources/strings/macos.<语言>.json，或开发时 LEMI_STRINGS_DIR 指向的目录。
+    /// 兜底文案（核心起不来时用）：应用包 Resources/strings 下的 web / desktop / macos.<语言>.json，
+    /// 按核心同样的顺序合并（后面的覆盖前面的）；开发时可用 LEMI_STRINGS_DIR 指向 lemi-service/internal/desktop/strings。
     public static func loadFallback(lang l: String) {
         setLang(l)
         var dirs: [URL] = []
         if let d = ProcessInfo.processInfo.environment["LEMI_STRINGS_DIR"] { dirs.append(URL(fileURLWithPath: d)) }
         if let r = Bundle.main.resourceURL { dirs.append(r.appendingPathComponent("strings")) }
         for d in dirs {
-            let f = d.appendingPathComponent("macos.\(lang).json")
-            if let data = try? Data(contentsOf: f), let j = try? JSON.parse(data) {
-                var t: [String: String] = [:]
-                flatten(j, prefix: "", into: &t)
+            var t: [String: String] = [:]
+            var found = false
+            for f in ["web", "desktop", "macos"] {
+                let url = d.appendingPathComponent("\(f).\(lang).json")
+                if let data = try? Data(contentsOf: url), let j = try? JSON.parse(data) {
+                    flatten(j, prefix: "", into: &t)
+                    found = true
+                }
+            }
+            if found {
                 fallback = t
                 return
             }

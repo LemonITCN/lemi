@@ -1,0 +1,10 @@
+/* Info.plist 的中文：系统隐私提示里显示的说明 */
+"NSLocalNetworkUsageDescription" = "Lemi 需要连接局域网里的数据库服务器与 Lemi 服务器。";
+"NSDesktopFolderUsageDescription" = "Lemi 需要打开和保存你选择的 SQL 脚本、数据库文件与导出文件。";
+"NSDocumentsFolderUsageDescription" = "Lemi 需要打开和保存你选择的 SQL 脚本、数据库文件与导出文件。";
+"NSDownloadsFolderUsageDescription" = "Lemi 需要打开和保存你选择的 SQL 脚本、数据库文件与导出文件。";
+"NSRemovableVolumesUsageDescription" = "Lemi 需要打开和保存你选择的 SQL 脚本、数据库文件与导出文件。";
+"NSNetworkVolumesUsageDescription" = "Lemi 需要打开和保存你选择的 SQL 脚本、数据库文件与导出文件。";
+/* 文档类型名称（键是 Info.plist 里 CFBundleTypeName 的英文值） */
+"SQLite Database" = "SQLite 数据库";
+"SQL Script" = "SQL 脚本";

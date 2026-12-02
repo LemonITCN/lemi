@@ -573,7 +573,7 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
     private func openFile() {
         guard let w = view.window else { return }
         let p = NSOpenPanel()
-        p.allowedFileTypes = ["sql", "txt", "js", "json"]
+        p.allow(extensions: ["sql", "txt", "js", "json"])
         p.beginSheetModal(for: w) { [weak self] r in
             guard r == .OK, let url = p.url else { return }
             MainActor.assumeIsolated {
@@ -602,7 +602,7 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
         if !`as`, !existing.isEmpty { write(to: existing); return }
         guard let w = view.window else { return }
         let p = NSSavePanel()
-        p.allowedFileTypes = ["sql"]
+        p.allow(extensions: ["sql"])
         p.nameFieldStringValue = existing.isEmpty ? (tab.title.replacingOccurrences(of: " · ", with: "-")) + ".sql" : (existing as NSString).lastPathComponent
         p.beginSheetModal(for: w) { [weak self] r in
             guard r == .OK, let url = p.url else { return }

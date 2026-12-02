@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 
 // 通用小控件与布局工具：标签、图标按钮、徽标、「i」说明气泡、闭包菜单、提示条、确认框。
 
@@ -542,4 +543,11 @@ public func padded(_ v: NSView, _ insets: NSEdgeInsets) -> NSView {
     let box = NSView()
     box.pin(v, insets: insets)
     return box
+}
+
+extension NSSavePanel {
+    /// 按扩展名限制可选的文件（打开与保存面板通用；allowedFileTypes 从 macOS 12 起弃用）。
+    func allow(extensions: [String]) {
+        allowedContentTypes = extensions.compactMap { UTType(filenameExtension: $0) }
+    }
 }
