@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -251,34 +252,44 @@ INSERT INTO "`+schema+`".t VALUES (1, 'a:b\c''d', '\x00ff'), (2, NULL, NULL);
 		return out.Bytes()
 	}
 	plain := dump(c, "plain")
-	if !bytes.Contains(plain, []byte("PostgreSQL database dump")) || !bytes.Contains(plain, []byte("a:b\\c'd")) {
+	if !bytes.Contains(plain, []byte("PostgreSQL database dump")) || !bytes.Contains(plain, []byte(`a:b\\c'd`)) {
 		t.Fatalf("pg_dump 输出不对：%.600s", plain)
 	}
 	// 经本机回环地址上的临时转发（SSH 隧道、代理时走这条路）
 	fc := c
 	fc.Dial = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
-	if got := dump(fc, "plain"); !bytes.Contains(got, []byte("a:b\\c'd")) {
+	if got := dump(fc, "plain"); !bytes.Contains(got, []byte(`a:b\\c'd`)) {
 		t.Fatalf("经转发的 pg_dump 输出不对：%.600s", got)
 	}
 	custom := dump(c, "custom")
 	if !bytes.HasPrefix(custom, []byte("PGDMP")) {
 		t.Fatalf("custom 格式不对：%q", custom[:min(len(custom), 16)])
 	}
-	// 删掉再用 pg_restore 还原 custom，再导出一次应与第一次的数据段一致
-	restore(c, "plain", strings.NewReader(`DROP SCHEMA "`+schema+`" CASCADE;`))
-	restore(c, "custom", bytes.NewReader(custom))
-	again := dump(c, "plain")
-	data := func(b []byte) string {
-		i := bytes.Index(b, []byte("COPY "))
-		if i < 0 {
-			t.Fatalf("没有 COPY 段：%.600s", b)
+	// 删掉再用 pg_restore 还原 custom，再导出一次应与第一次的数据段一致。
+	// 客户端比服务器新时跳过：Lemi 按服务器主版本选同主版本的客户端，而新客户端的还原脚本可能带旧服务器不认识的设置
+	// （例如 17+ 的 SET transaction_timeout），PostgreSQL 本身也不保证能还原到更旧的主版本。
+	serverMajor := 0
+	if m := regexp.MustCompile(`Dumped from database version (\d+)`).FindSubmatch(plain); m != nil {
+		serverMajor, _ = strconv.Atoi(string(m[1]))
+	}
+	if serverMajor >= tool.Major {
+		restore(c, "plain", strings.NewReader(`DROP SCHEMA "`+schema+`" CASCADE;`))
+		restore(c, "custom", bytes.NewReader(custom))
+		again := dump(c, "plain")
+		data := func(b []byte) string {
+			i := bytes.Index(b, []byte("COPY "))
+			if i < 0 {
+				t.Fatalf("没有 COPY 段：%.600s", b)
+			}
+			return string(b[i : i+bytes.Index(b[i:], []byte("\\.\n"))])
 		}
-		return string(b[i : i+bytes.Index(b[i:], []byte("\\.\n"))])
+		if data(again) != data(plain) {
+			t.Fatalf("pg_restore 后数据不一致：\n%s\n---\n%s", data(plain), data(again))
+		}
+	} else {
+		t.Logf("客户端 %d 比服务器 %d 新，跳过 pg_restore 往返", tool.Major, serverMajor)
 	}
-	if data(again) != data(plain) {
-		t.Fatalf("pg_restore 后数据不一致：\n%s\n---\n%s", data(plain), data(again))
-	}
-	// 口令错误：失败，且不会去读 ~/.pgpass 或环境变量
+	// 口令错误：失败，且不会去读 ~/.pgpass 或环境变量（服务器对回环地址配置了 trust 时这一项没有意义）
 	bad := c
 	bad.Password = "wrong"
 	if _, err := tool.Restore(ctx, bad, "plain", t.TempDir(), strings.NewReader("SELECT 1;\n")); err == nil {
