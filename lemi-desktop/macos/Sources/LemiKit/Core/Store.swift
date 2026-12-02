@@ -115,11 +115,13 @@ public final class Store {
     public var local: ServerInfo? { servers.first { $0.isLocal } }
 
     private var attached = false
-    /// 每台服务器最近一次 server.state 事件（带到达序号）。事件可能早于 core.hello / servers.list 的响应到达（§4.3），
-    /// 用清单（快照）重建服务器时，发请求之后才到的事件可能比快照新，以事件为准（例如核心重启后远程服务器已经连上，
-    /// 随后到达的 hello 里还是「连接中」）；发请求之前到的事件已经反映在快照里，不再套用。核心每次启动时清空。
-    private var eventSeq = 0
-    private var lastState: [String: (seq: Int, patch: JSON)] = [:]
+    /// 每台服务器最近套用的状态序号（docs/desktop.md §4.4「事件与快照按 seq 取新」）：server.state 事件与服务器快照
+    /// （hello、servers.list 等）到达先后不确定，seq 小于它的丢掉状态字段，等于或大于的套用。核心重启时清空。
+    private var appliedSeq: [String: Int] = [:]
+    /// 早于清单到达、还不认识的服务器的状态事件：等清单里出现这台服务器时按 seq 套用
+    private var pendingState: [String: JSON] = [:]
+    /// 状态字段：只有它们按 seq 取舍，name、version、bootstrap 等照常更新
+    private static let stateKeys = ["seq", "state", "stage", "error", "error_code", "error_extra", "user"]
     /// 服务器从已连接变成需要登录（会话失效）：界面弹登录框（docs/desktop.md §6）
     public let sessionExpired = Signal<String>()
 
@@ -128,7 +130,9 @@ public final class Store {
         guard !attached else { return }
         attached = true
         let core = Core.shared
-        core.stateChanged.on(self) { [weak self] st in if st == .starting { self?.lastState.removeAll() } }
+        core.stateChanged.on(self) { [weak self] st in
+            if st == .starting { self?.appliedSeq.removeAll(); self?.pendingState.removeAll() }
+        }
         core.on("server.state", owner: self) { [weak self] p in self?.onServerState(p) }
         core.on("server.event", owner: self) { [weak self] p in self?.onServerEvent(p) }
         core.on("service.state", owner: self) { [weak self] p in
@@ -141,21 +145,37 @@ public final class Store {
         core.on("file.progress", owner: self) { [weak self] p in self?.fileProgress.emit(p) }
     }
 
-    /// 用清单重建服务器。since：发请求时的事件序号（hello 的清单传 0：核心这次启动以来的事件都可能比它新）。
-    public func load(servers list: JSON, since: Int = 0) {
+    /// 用清单（快照）重建服务器：快照的 seq 比已套用的小时只更新与状态无关的字段。
+    public func load(servers list: JSON) {
         let old = Dictionary(uniqueKeysWithValues: servers.map { ($0.id, $0) })
         servers = list.arrayValue.map { j in
-            let s = old[j["id"].str] ?? ServerInfo(j)
-            if old[j["id"].str] != nil { s.apply(j) }
-            if let e = lastState[s.id], e.seq > since { s.apply(e.patch) }
+            let id = j["id"].str
+            guard let s = old[id] else {
+                let n = ServerInfo(j)
+                if let q = j["seq"].int { appliedSeq[id] = max(q, appliedSeq[id] ?? q) }
+                if let p = pendingState.removeValue(forKey: id), (p["seq"].int ?? 0) >= (j["seq"].int ?? 0) { n.apply(p) }
+                return n
+            }
+            s.apply(snapshotPatch(id, j))
             return s
         }
         serversChanged.emit()
     }
 
+    /// 快照里要套用的部分：seq 不小于已套用的就整份套用，否则去掉状态字段。
+    private func snapshotPatch(_ id: String, _ j: JSON) -> JSON {
+        guard let q = j["seq"].int else { return j }
+        if let cur = appliedSeq[id], q < cur {
+            var o = j.object ?? JSONObject()
+            for k in Store.stateKeys { o[k] = nil }
+            return .object(o)
+        }
+        appliedSeq[id] = q
+        return j
+    }
+
     public func reloadServers() async {
-        let since = eventSeq
-        if let r = try? await Core.shared.call("servers.list") { load(servers: r["servers"], since: since) }
+        if let r = try? await Core.shared.call("servers.list") { load(servers: r["servers"]) }
     }
 
     /// 用户主动退出登录：这次变成 auth_required 不算会话失效，不自动弹登录框。
@@ -174,11 +194,17 @@ public final class Store {
     }
 
     private func onServerState(_ p: JSON) {
+        let id = p["server"].str
+        // 比已套用的旧：丢掉（§4.4）
+        if let q = p["seq"].int {
+            if let cur = appliedSeq[id], q < cur { return }
+            appliedSeq[id] = q
+        }
         var patch: JSON = ["state": p["state"], "stage": p["stage"], "error": p["error"], "error_code": p["error_code"], "error_extra": p["error_extra"]]
+        if !p["seq"].isNull { patch["seq"] = p["seq"] }
         if !p["user"].isNull { patch["user"] = p["user"] }
-        eventSeq += 1
-        lastState[p["server"].str] = (eventSeq, patch)
-        guard let s = server(p["server"].str) else {
+        guard let s = server(id) else {
+            pendingState[id] = patch
             Task { await reloadServers() }
             return
         }
