@@ -1,5 +1,6 @@
 # 手动触发：从 PostgreSQL 官方二进制包里只取 pg_dump、pg_restore、psql 及其依赖库 → 发布到本仓库 tools-postgres-<主版本> Release，
-# 并汇总出可直接替换 lemi-service/internal/dumptools/manifest_postgres.json 的清单（docs/drivers/postgres.md §14）。
+# 并汇总出可直接替换 lemi-service/internal/dumptools/manifest.json 的清单：只改 families.postgres，mysql 族与其他工具族原样保留
+# （docs/drivers/postgres.md §14）。
 #
 # 来源：
 #   Linux（amd64 / arm64）：PGDG 的 apt 仓库（apt.postgresql.org，apt 按仓库签名校验），在 PGDG 仍在更新的最老发行版容器里
@@ -329,18 +330,17 @@ jobs:
             group_by(.version)
             | map({version: .[0].version, series: .[0].series, tag: .[0].tag,
                    files: (sort_by(.platform as $p | $order | index($p)) | map({key: .platform, value: {name, sha256}}) | from_entries)})' "${frags[@]}")
-          cur=lemi-service/internal/dumptools/manifest_postgres.json
-          if [ -f "${cur}" ] && jq -e '.postgres.versions | type == "array"' "${cur}" >/dev/null 2>&1; then
-            old=$(jq -c '.postgres' "${cur}")
-          else
-            old='{"versions":[]}'
-          fi
-          # 同一主版本只留一项（本次的新小版本替换旧的），其他主版本原样保留
+          # 以仓库里现有的 manifest.json 为底，只改 families.postgres：同一主版本只留一项（本次的新小版本替换旧的），其他主版本原样保留
+          cur=lemi-service/internal/dumptools/manifest.json
+          old=$(jq -c . "${cur}")
           jq --indent 2 -n --argjson old "${old}" --argjson new "${new}" '
             ($new | map(.series)) as $ns
-            | {postgres: ($old + {versions: ([$old.versions[] | select(.series as $s | ($ns | any(. == $s)) | not)] + $new
-                                             | sort_by(.version | split(".") | map(tonumber)))})}' > manifest_postgres.json
-          cat manifest_postgres.json
+            | ($old.families.postgres.versions // []) as $ov
+            | $old + {families: (($old.families // {}) + {postgres: (($old.families.postgres // {}) + {versions:
+                ([$ov[] | select(.series as $s | ($ns | any(. == $s)) | not)] + $new | sort_by(.version | split(".") | map(tonumber)))})})}' > manifest.json
+          # mysql 族（顶层 versions）不能被改动
+          [ "$(jq -c .versions manifest.json)" = "$(jq -c .versions "${cur}")" ] || { echo "::error::汇总时改动了 mysql 族"; exit 1; }
+          jq '.families.postgres' manifest.json
           {
             echo "## PostgreSQL 客户端工具"
             echo
@@ -354,10 +354,10 @@ jobs:
               jq -r '"- \(.version) \(.platform)"' "${missing[@]}"
             fi
             echo
-            echo "### 清单（可直接替换 \`lemi-service/internal/dumptools/manifest_postgres.json\`）"
+            echo "### 清单（可直接替换 \`lemi-service/internal/dumptools/manifest.json\`，只改了 families.postgres）"
             echo
             echo '```json'
-            cat manifest_postgres.json
+            jq '{families: {postgres: .families.postgres}}' manifest.json
             echo '```'
           } >> "${GITHUB_STEP_SUMMARY}"
 
@@ -365,5 +365,5 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: dumptools-manifest-postgres
-          path: manifest_postgres.json
+          path: manifest.json
           if-no-files-found: error

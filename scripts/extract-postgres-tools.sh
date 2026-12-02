@@ -10,7 +10,7 @@
 #
 # 产物（写到输出目录，自检通过后才写）：
 #   postgres-client-<版本>-<平台>.tar.gz（Windows 为 .zip）
-#   manifest-<版本>-<平台>.json   清单片段，工作流汇总成 lemi-service/internal/dumptools/manifest_postgres.json
+#   manifest-<版本>-<平台>.json   清单片段，工作流汇总进 lemi-service/internal/dumptools/manifest.json 的 families.postgres
 #
 # 包内布局（Go 端按此解压与查找，不能改）：没有顶层目录，
 #   bin/pg_dump、bin/pg_restore、bin/psql   Windows 为 .exe，所需 DLL 也放 bin/

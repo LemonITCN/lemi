@@ -271,7 +271,8 @@ jobs:
             export LEMI_TEST_PG_BIN="$bin" LEMI_TEST_PG_ADDR=127.0.0.1:5432 LEMI_TEST_PG_PASSWORD="$PG_PASSWORD"
             echo "官方工具真实调用用：${bin}"
           fi
-          go test -count=1 -p 1 -timeout 60m ./internal/driver/postgres/ ./internal/sqldump/ ./internal/dumptools/
+          # 驱动、自研导出器、官方工具调用、经 HTTP 的端到端（对象树、控制台、表格、设计器、监控、账号、导出）、备份还原与还原校验
+          go test -count=1 -p 1 -timeout 60m ./internal/driver/postgres/... ./internal/sqldump/ ./internal/dumptools/ ./internal/conns/
 
   build:
     name: 交叉编译（6 个平台）
