@@ -1,0 +1,18 @@
+graph LR
+    A --- B
+    B -.-> C
+    C ==> D
+    D <--> E
+    E --o F
+    F --x G
+    A -- 文字 --> C
+    B -. 虚线文字 .-> D
+    C == 粗线文字 ==> E
+    G --> H & I
+    H & I --> J
+    J ---> A
+    %% 样式
+    classDef hot fill:#f96,stroke:#333,stroke-width:2px,color:#fff
+    class J hot
+    style G fill:#bbf,stroke:#f66,stroke-dasharray: 5 5
+    linkStyle 0 stroke:#ff3,stroke-width:3px
