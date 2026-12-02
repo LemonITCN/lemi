@@ -105,6 +105,7 @@ internal static class AppHost
         await AfterHello();
         if (MainWindow.Instance == null)
         {
+            Modules.RegisterAll();
             var w = new MainWindow();
             App.MainWindow = w;
             if (Settings.RestoreTabs) w.Workbench.Restore();

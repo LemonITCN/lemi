@@ -81,6 +81,18 @@ internal static class TreeActions
         };
         if (c.DriverInfo?.Has("introspect") == true && c.Driver == "sqlite")
             items.Add(new MenuSpec(L.T("erd.open"), () => MainWindow.OpenErd(c, "main", ""), "erd"));
+        // 功能模块追加的项（备份、健康检查、监控、数据库账号……）
+        var extra = new List<MenuSpec?>();
+        foreach (var f in Modules.ConnectionMenus)
+        {
+            try { extra.AddRange(f(c).Where(x => x != null)); }
+            catch (Exception e) { Log.Error("连接菜单项出错：" + e.Message); }
+        }
+        if (extra.Count > 0)
+        {
+            items.Add(MenuSpec.Sep);
+            items.AddRange(extra);
+        }
         if (c.CanManage)
         {
             items.Add(MenuSpec.Sep);

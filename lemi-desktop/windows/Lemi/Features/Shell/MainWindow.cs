@@ -322,8 +322,19 @@ internal sealed class MainWindow : Window
         var saved = K.IconButton("star", L.T("win.saved.title"), () => ShowSide(new SavedQueriesPanel(this)), 18, 34);
         var settings = K.IconButton("settings", L.T("common.settings") + " (Ctrl+,)", () => SettingsWindow.Open(), 18, 34);
         var top = K.Col(4, explorer, saved);
-        foreach (var r in RailRegistry.Items.Where(x => x.Available))
-            top.Children.Add(K.IconButton(r.Icon, L.T(r.Label), r.Open, 18, 34));
+        var moduleButtons = new List<(Modules.RailItem Item, Btn Button)>();
+        foreach (var r in Modules.Rail)
+        {
+            var item = r;
+            Btn? b = null;
+            b = K.IconButton(r.Icon, L.T(r.Label), () =>
+            {
+                if (item.Panel != null) ShowModulePanel(item);
+                else item.Open?.Invoke(this);
+            }, 18, 34);
+            moduleButtons.Add((item, b));
+            top.Children.Add(b);
+        }
         var g = new Grid { Width = 44 };
         g.SetResourceReference(Grid.BackgroundProperty, TK.Chrome);
         top.Margin = new Thickness(5, 6, 5, 0);
@@ -337,6 +348,7 @@ internal sealed class MainWindow : Window
         {
             explorer.Active = sideHost.Child is Explorer && sideVisible;
             saved.Active = sideHost.Child is SavedQueriesPanel && sideVisible;
+            foreach (var (item, b) in moduleButtons) b.Active = item.Panel != null && sideVisible && Equals(sideHost.Tag, item.Id);
         }
         railSync = Sync;
         return border;
@@ -346,9 +358,31 @@ internal sealed class MainWindow : Window
 
     private void ShowSide(FrameworkElement panel)
     {
-        var same = sideHost.Child?.GetType() == panel.GetType();
+        var same = sideHost.Child?.GetType() == panel.GetType() && sideHost.Tag == null;
         if (same && sideVisible) { ToggleSide(); return; }
-        if (!same) sideHost.Child = panel is Explorer ? Explorer : panel;
+        if (!same)
+        {
+            sideHost.Tag = null;
+            sideHost.Child = panel is Explorer ? Explorer : panel;
+        }
+        if (!sideVisible) ToggleSide();
+        railSync?.Invoke();
+    }
+
+    /// <summary>功能模块的侧栏面板（报告列表等）：再点一次收起；面板按需重建</summary>
+    private void ShowModulePanel(Modules.RailItem item)
+    {
+        if (Equals(sideHost.Tag, item.Id) && sideVisible)
+        {
+            ToggleSide();
+            return;
+        }
+        FrameworkElement panel;
+        try { panel = item.Panel!(this); }
+        catch (Exception e) { panel = K.Margin(K.Error(Errors.Text(e)), 12); }
+        Region.Detach(panel);
+        sideHost.Child = panel;
+        sideHost.Tag = item.Id;
         if (!sideVisible) ToggleSide();
         railSync?.Invoke();
     }
@@ -965,15 +999,3 @@ internal sealed class CaptionGlyph : FrameworkElement
 }
 
 /// <summary>活动栏的功能入口（第二轮：备份、健康、定时任务、报告；登记了但 Available=false 时不显示）</summary>
-internal static class RailRegistry
-{
-    internal sealed record Item(string Id, string Icon, string Label, Action Open, bool Available);
-
-    public static readonly List<Item> Items = new()
-    {
-        new("backup", "archive", "backup.title", () => { }, false),
-        new("health", "pulse", "health.title", () => { }, false),
-        new("tasks", "clock", "tasks.title", () => { }, false),
-        new("reports", "report", "reports.title", () => { }, false),
-    };
-}

@@ -122,6 +122,7 @@ internal static class SelfTest
         var conn = Ui.Wait(AppState.FindConn("local", cid), 30000) ?? throw new InvalidOperationException("seed 建的连接找不到：" + cid);
         ProbeNav(cid);
 
+        Modules.RegisterAll();
         var w = new MainWindow();
         var root = w.RootElement;
         w.Content = null;

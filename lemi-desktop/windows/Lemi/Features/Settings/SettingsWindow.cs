@@ -16,23 +16,49 @@ internal sealed class SettingsWindow : Dialog
     private string wsId;
     private readonly Region nav, body;
 
-    internal sealed record Page(string Id, string Label, string Icon, string Group, bool PerServer, Func<SettingsWindow, FrameworkElement> Build, bool Available = true);
+    /// <summary>
+    /// 设置的一页（同网页版 SettingsPage）。Group：client（本机客户端）、account（当前服务器上的账号）、workspace（当前工作空间，
+    /// MinRole 为需要的最低角色）、admin（实例管理员才有）、about。同组按 Order 排。功能模块用 AddPage 加页（Modules.RegisterAll）。
+    /// </summary>
+    internal sealed record Page(string Id, string Label, string Icon, string Group, bool PerServer, Func<SettingsWindow, FrameworkElement> Build,
+        bool Available = true, int Order = 0, string? MinRole = null);
 
     public static readonly List<Page> Pages = new()
     {
-        new("general", "client.settings.general", "settings", "client", false, w => w.GeneralPage()),
-        new("editor", "client.settings.editor", "code", "client", false, w => w.EditorPage()),
-        new("grid", "client.settings.grid", "table", "client", false, w => w.GridPage()),
-        new("service", "service.title", "globe", "client", false, w => new ServicePage()),
-        new("account", "settings.account", "user", "server", true, w => w.AccountPage()),
-        new("security", "settings.security", "shield", "server", true, w => w.SecurityPage()),
-        new("workspace", "settings.workspace", "folder", "server", true, w => w.WorkspacePage()),
-        new("members", "settings.members", "users", "server", true, w => w.MembersPage()),
-        // 第二轮：实例管理、审计、模型供应商、MCP、通知与存储目标
-        new("admin-users", "settings.users", "users", "admin", true, _ => new Border(), false),
-        new("admin-system", "settings.system", "server", "admin", true, _ => new Border(), false),
-        new("about", "settings.about", "info", "about", false, w => w.AboutPage()),
+        new("general", "client.settings.general", "settings", "client", false, w => w.GeneralPage(), Order: 10),
+        new("editor", "client.settings.editor", "code", "client", false, w => w.EditorPage(), Order: 20),
+        new("grid", "client.settings.grid", "table", "client", false, w => w.GridPage(), Order: 30),
+        new("service", "service.title", "globe", "client", false, w => new ServicePage(), Order: 40),
+        new("account", "settings.account", "user", "account", true, w => w.AccountPage(), Order: 10),
+        new("security", "settings.security", "shield", "account", true, w => w.SecurityPage(), Order: 20),
+        new("workspace", "settings.workspace", "folder", "workspace", true, w => w.WorkspacePage(), Order: 10, MinRole: "viewer"),
+        new("members", "settings.members", "users", "workspace", true, w => w.MembersPage(), Order: 20, MinRole: "viewer"),
+        new("about", "settings.about", "info", "about", false, w => w.AboutPage(), Order: 99),
     };
+
+    /// <summary>功能模块加设置页（同一 Id 只保留后加的）</summary>
+    public static void AddPage(Page p)
+    {
+        Pages.RemoveAll(x => x.Id == p.Id);
+        Pages.Add(p);
+    }
+
+    /// <summary>页面里用：当前选中的服务器与工作空间</summary>
+    public ServerInfo? CurrentServer => Server;
+    public WorkspaceInfo? CurrentWs => Ws;
+
+    /// <summary>这一页在当前服务器 / 空间 / 角色下能不能看</summary>
+    private bool Visible(Page p)
+    {
+        if (!p.Available) return false;
+        switch (p.Group)
+        {
+            case "account": return Server is { Connected: true } && !(p.Id == "security" && Server.IsLocal);
+            case "workspace": return Server is { Connected: true } && Ws != null && (p.MinRole == null || Ws.AtLeast(p.MinRole));
+            case "admin": return Server is { Connected: true, IsAdmin: true };
+            default: return true;
+        }
+    }
 
     public static void Open(string page = "general", string? server = null, string? ws = null)
     {
@@ -111,8 +137,9 @@ internal sealed class SettingsWindow : Dialog
             b.Click += () => Go(p.Id);
             return b;
         }
+        IEnumerable<Page> Of(string group) => Pages.Where(p => p.Group == group && Visible(p)).OrderBy(p => p.Order);
         Group(L.T("win.settings.client"));
-        foreach (var p in Pages.Where(p => p.Group == "client" && p.Available)) col.Children.Add(Item(p));
+        foreach (var p in Of("client")) col.Children.Add(Item(p));
         Group(L.T("client.settings.servers"));
         var servers = AppState.Servers.Where(s => s.Connected).ToList();
         if (servers.Count > 1)
@@ -121,19 +148,35 @@ internal sealed class SettingsWindow : Dialog
             cb.Margin = new Thickness(12, 2, 12, 6);
             col.Children.Add(cb);
         }
-        foreach (var p in Pages.Where(p => p.Group == "server" && p.Available))
+        Group(L.T("settings.groupAccount"));
+        foreach (var p in Of("account")) col.Children.Add(Item(p));
+        var wsPages = Of("workspace").ToList();
+        if (wsPages.Count > 0)
         {
-            if (p.Id == "security" && Server?.IsLocal == true) continue;
-            col.Children.Add(Item(p));
+            Group(L.T("settings.groupWorkspace"));
+            var spaces = Server?.Workspaces ?? new List<WorkspaceInfo>();
+            if (spaces.Count > 1)
+            {
+                var cb = K.Combo(spaces.Select(w => (w.Id, w.Name)), Ws?.Id ?? "", v => Go(page, null, v), 180);
+                cb.Margin = new Thickness(12, 2, 12, 6);
+                col.Children.Add(cb);
+            }
+            foreach (var p in wsPages) col.Children.Add(Item(p));
+        }
+        var adminPages = Of("admin").ToList();
+        if (adminPages.Count > 0)
+        {
+            Group(L.T("settings.groupAdmin"));
+            foreach (var p in adminPages) col.Children.Add(Item(p));
         }
         Group(L.T("settings.about"));
-        foreach (var p in Pages.Where(p => p.Group == "about")) col.Children.Add(Item(p));
+        foreach (var p in Of("about")) col.Children.Add(Item(p));
         return K.Scroll(col);
     }
 
     private UIElement BuildBody()
     {
-        var p = Pages.FirstOrDefault(x => x.Id == page && x.Available) ?? Pages[0];
+        var p = Pages.FirstOrDefault(x => x.Id == page && Visible(x)) ?? Pages[0];
         FrameworkElement content;
         try { content = p.Build(this); }
         catch (Exception e) { content = K.Error(Errors.Text(e)); }
