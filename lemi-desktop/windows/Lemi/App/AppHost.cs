@@ -220,8 +220,13 @@ internal static class AppHost
         foreach (var a in args.Where(a => !a.StartsWith("--", StringComparison.Ordinal) && File.Exists(a))) OpenFile(a);
     }
 
-    /// <summary>双击 .sqlite / .db 文件：上传到本机内核并新建 SQLite 连接；.sql 文件在控制台打开</summary>
-    private static void OpenFile(string path)
+    public static bool IsSqliteFile(string path) => IOPath.GetExtension(path).ToLowerInvariant() is ".sqlite" or ".sqlite3" or ".db" or ".db3";
+
+    /// <summary>
+    /// 打开文件（双击关联的文件、拖进窗口、菜单「打开 SQLite 文件」）：.sqlite / .db 就地打开成本机连接（desktop.md §5.3，
+    /// 同一路径已有连接时复用）并在对象树里展开；.sql 文件在控制台打开
+    /// </summary>
+    public static void OpenFile(string path)
     {
         var ext = IOPath.GetExtension(path).ToLowerInvariant();
         var local = AppState.Local;
@@ -229,22 +234,34 @@ internal static class AppHost
         if (local == null || ws == null) return;
         Ui.Run(async () =>
         {
-            if (ext is ".sqlite" or ".sqlite3" or ".db" or ".db3")
+            if (IsSqliteFile(path))
             {
-                var up = await FileOps.Upload(local.Id, $"/workspaces/{ws.Id}/sqlite-files", path);
-                var body = Json.O("name", IOPath.GetFileNameWithoutExtension(path), "driver", "sqlite", "params", Json.O("file", up.Str("ref", "upload:" + up.Str("id"))),
-                    "color", "", "folder", "", "env", "", "read_only", false, "ai_level", "read", "ai_allow", new JArr(), "notes", path);
-                await Core.Post(local.Id, $"/workspaces/{ws.Id}/connections", body);
-                AppState.InvalidateConns(local.Id, ws.Id);
-                Toast.Success(L.T("win.file.sqliteAdded", "name", IOPath.GetFileName(path)));
+                var full = IOPath.GetFullPath(path);
+                var conns = await AppState.Connections(local.Id, ws.Id);
+                var conn = conns.List.FirstOrDefault(c => c.Driver == "sqlite" && c.Params.Str("file_mode") == "local_path"
+                    && string.Equals(c.Params.Str("path"), full, StringComparison.OrdinalIgnoreCase));
+                var id = conn?.Id;
+                if (id == null)
+                {
+                    var body = Json.O("name", IOPath.GetFileNameWithoutExtension(full), "driver", "sqlite", "params", Json.O("file_mode", "local_path", "path", full),
+                        "color", "", "folder", "", "env", "", "read_only", false, "ai_level", "read", "ai_allow", new JArr(), "notes", "");
+                    id = (await Core.Post(local.Id, $"/workspaces/{ws.Id}/connections", body)).Str("id");
+                    AppState.InvalidateConns(local.Id, ws.Id);
+                    Toast.Success(L.T("win.file.sqliteAdded", "name", IOPath.GetFileName(full)));
+                }
+                var w = MainWindow.Instance;
+                if (w != null && id.Length > 0)
+                {
+                    w.ShowExplorer();
+                    await w.Explorer.RevealConnection(local.Id, ws.Id, id);
+                }
             }
             else if (ext is ".sql" or ".txt")
             {
                 var conn = (await AppState.Connections(local.Id, ws.Id)).List.FirstOrDefault();
                 if (conn == null) return;
                 var r = await Core.Obj("file.read_text", Json.O("path", path));
-                var tab = MainWindow.OpenConsole(conn, conn.DefaultDb, "", r.Str("text"), title: IOPath.GetFileName(path));
-                tab.FilePath = path;
+                MainWindow.OpenConsole(conn, conn.DefaultDb, "", r.Str("text"), title: IOPath.GetFileName(path), filePath: path, fileBom: r.Bool("bom"));
             }
         });
     }

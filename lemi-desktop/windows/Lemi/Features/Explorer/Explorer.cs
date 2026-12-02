@@ -154,6 +154,38 @@ internal sealed class Explorer : Border
         Refresh();
     }
 
+    /// <summary>展开节点（已经展开且载入过的不动）</summary>
+    public Task ExpandNode(TreeNode n) => n.Expanded && n.Children != null ? Task.CompletedTask : Expand(n, true);
+
+    public IReadOnlyList<TreeNode> Roots => roots;
+
+    /// <summary>展开到某个连接并选中（打开本机 SQLite 文件后、自测）；expandConn 时连接本身也展开</summary>
+    public async Task<TreeNode?> RevealConnection(string server, string ws, string connId, bool expandConn = true)
+    {
+        var s = roots.FirstOrDefault(r => r.Key == "s:" + server);
+        if (s == null) return null;
+        await ExpandNode(s);
+        var w = s.Children?.FirstOrDefault(c => c.Key == $"w:{server}/{ws}");
+        if (w == null) return null;
+        await ExpandNode(w);
+        var key = $"c:{server}/{connId}";
+        TreeNode? Find() => w.Children?.SelectMany(x => x.Type == "folder" ? x.Children ?? new List<TreeNode>() : new List<TreeNode> { x }).FirstOrDefault(x => x.Key == key);
+        var c = Find();
+        if (c == null)
+        {
+            // 刚建的连接：空间的清单可能还没重新取
+            await LoadChildren(w);
+            c = Find();
+        }
+        if (c == null) return null;
+        if (c.Parent is { Type: "folder" } f) await ExpandNode(f);
+        if (expandConn) await ExpandNode(c);
+        Refresh();
+        list.SelectedItem = c;
+        list.ScrollIntoView(c);
+        return c;
+    }
+
     private void SaveExpanded()
     {
         UiState.Section("tree")["expanded"] = Json.A(expanded.Take(500));

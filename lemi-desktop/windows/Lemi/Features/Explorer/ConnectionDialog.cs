@@ -177,17 +177,54 @@ internal sealed class ConnectionDialog : Dialog
             K.FormRow(L.T("conn.color"), sw));
     }
 
-    /// <summary>SQLite 文件：已上传的文件（可上传新的）或实例管理员允许的服务器目录（spec §7.4）</summary>
+    /// <summary>
+    /// SQLite 文件：本机内核还可以就地打开这台电脑上任意位置的文件（desktop.md §5.3，参数 file_mode=local_path + path，只给本机界面用）；
+    /// 另外两种同网页版：已上传的文件（可上传新的）或实例管理员允许的服务器目录（spec §7.4）
+    /// </summary>
     private FrameworkElement SqlitePicker(FormField f)
     {
-        var mode = Json.AsString(values[f.Key]) is { Length: > 0 } cur && !cur.StartsWith("upload:", StringComparison.Ordinal) ? "server" : "upload";
-        var seg = new Segmented(new[] { ("upload", L.T("conn.sqliteUploaded")), ("server", L.T("conn.sqliteServer")) }, mode);
+        var localPath = Json.AsString(values["file_mode"]) == "local_path";
+        var mode = localPath ? "local"
+            : Json.AsString(values[f.Key]) is { Length: > 0 } cur && !cur.StartsWith("upload:", StringComparison.Ordinal) ? "server"
+            : server.IsLocal && conn == null ? "local" : "upload";
+        var modes = new List<(string, string)>();
+        if (server.IsLocal) modes.Add(("local", L.T("win.conn.sqliteLocal")));
+        modes.Add(("upload", L.T("conn.sqliteUploaded")));
+        modes.Add(("server", L.T("conn.sqliteServer")));
+        var seg = new Segmented(modes, mode);
         var list = new StackPanel();
         var bar = new ProgressBar { Visibility = Visibility.Collapsed };
         var group = "sqlite" + Guid.NewGuid().ToString("N");
+        void SetLocal(string path)
+        {
+            values["file_mode"] = "local_path";
+            values["path"] = path;
+            values[f.Key] = path;
+        }
+        void ClearLocal()
+        {
+            if (Json.AsString(values["file_mode"]) != "local_path") return;
+            values.Remove("file_mode");
+            values.Remove("path");
+            values[f.Key] = "";
+        }
         async Task Load()
         {
             list.Children.Clear();
+            if (seg.Value == "local")
+            {
+                var path = new Field(Json.AsString(values["path"]), @"C:\data\app.db", mono: true);
+                path.Changed += v => SetLocal(v.Trim());
+                if (path.Text.Length > 0) SetLocal(path.Text.Trim());
+                var browse = K.Button(L.T("win.form.browse"), () =>
+                {
+                    var dlg = new OpenFileDialog { Filter = "SQLite|*.db;*.sqlite;*.sqlite3;*.db3|*.*|*.*", CheckFileExists = false };
+                    if (dlg.ShowDialog() == true) path.Text = dlg.FileName;
+                });
+                list.Children.Add(K.Row(6, K.Grow(path), browse, K.Info(L.T("win.conn.sqliteLocalHelp"))));
+                return;
+            }
+            ClearLocal();
             try
             {
                 if (seg.Value == "upload")
@@ -359,7 +396,15 @@ internal sealed class ConnectionDialog : Dialog
     private JObj Payload()
     {
         var form = new FormView(drv!.Form, values, secretsSet, null, false);
-        var p = Json.O("name", name.Trim(), "driver", drv.Id, "params", form.Collect(), "color", color, "folder", folder.Trim(), "env", env, "read_only", readOnly,
+        var prm = form.Collect();
+        if (Json.AsString(values["file_mode"]) == "local_path")
+        {
+            // 本机文件就地打开（desktop.md §5.3）：参数换成 file_mode + path，不带上传引用
+            if (drv.Form.FirstOrDefault(x => x.Type == "sqlite_file") is { } ff) prm.Remove(ff.Key);
+            prm["file_mode"] = "local_path";
+            prm["path"] = Json.AsString(values["path"]);
+        }
+        var p = Json.O("name", name.Trim(), "driver", drv.Id, "params", prm, "color", color, "folder", folder.Trim(), "env", env, "read_only", readOnly,
             "ai_level", aiLevel, "ai_allow", Json.A(aiAllow.Split('\n', ',').Select(x => x.Trim()).Where(x => x.Length > 0)), "notes", notes);
         if (drv.Network)
         {

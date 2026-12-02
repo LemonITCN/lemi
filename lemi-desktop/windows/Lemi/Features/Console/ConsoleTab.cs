@@ -18,7 +18,8 @@ internal sealed class ConsoleTab : TabPage
     public bool Autorun;
     public string FilePath = "";
     private string savedText = "";
-    private bool fileBom;
+    /// <summary>打开的文件原来带 UTF-8 BOM：保存时照原样写回</summary>
+    public bool FileBom;
     private double split = 0.5;
 
     public SqlEditor Editor = null!;
@@ -768,7 +769,7 @@ internal sealed class ConsoleTab : TabPage
         {
             var r = await Core.Obj("file.read_text", Json.O("path", dlg.FileName));
             Editor.Text = r.Str("text");
-            fileBom = r.Bool("bom");
+            FileBom = r.Bool("bom");
             FilePath = dlg.FileName;
             savedText = Editor.Text;
             SetTitle(IOPath.GetFileName(FilePath));
@@ -788,7 +789,7 @@ internal sealed class ConsoleTab : TabPage
         var text = Editor.Text;
         Ui.Run(async () =>
         {
-            await Core.Call("file.write_text", Json.O("path", path, "text", text, "bom", fileBom));
+            await Core.Call("file.write_text", Json.O("path", path, "text", text, "bom", FileBom));
             FilePath = path;
             savedText = text;
             SetTitle(IOPath.GetFileName(path));
@@ -806,6 +807,7 @@ internal sealed class ConsoleTab : TabPage
         o["sql"] = text.Length > 256 * 1024 ? text.Substring(0, 256 * 1024) : text;
         o["split"] = split;
         o["file"] = FilePath;
+        o["bom"] = FileBom;
         return o;
     }
 
@@ -814,6 +816,7 @@ internal sealed class ConsoleTab : TabPage
         InitialSql = o.Str("sql");
         split = Math.Max(0.15, Math.Min(0.85, o.Num("split", 0.5)));
         FilePath = o.Str("file");
+        FileBom = o.Bool("bom");
     }
 
     public override string? Pending => inTx ? L.T("win.quit.tx") : gridChanges > 0 ? L.T("table.pending", "n", gridChanges) : null;

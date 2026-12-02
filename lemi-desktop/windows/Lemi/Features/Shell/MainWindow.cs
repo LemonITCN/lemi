@@ -175,6 +175,10 @@ internal sealed class MainWindow : Window
 
         StateChanged += (_, _) => { FixMaximizedMargin(); maxGlyph.Kind = WindowState == WindowState.Maximized ? CaptionKind.Restore : CaptionKind.Maximize; };
         PreviewKeyDown += OnKey;
+        AllowDrop = true;
+        PreviewDragOver += OnPreviewDragOver;
+        PreviewDragEnter += OnPreviewDragOver;
+        PreviewDrop += OnPreviewDrop;
         Closing += OnClosing;
         Closed += (_, _) => AppHost.Shutdown();
         SourceInitialized += (_, _) =>
@@ -226,6 +230,7 @@ internal sealed class MainWindow : Window
                     MenuSpec.Sep,
                     new(L.T("explorer.newConsole"), NewConsole, "terminal", "Ctrl+T"),
                     new(L.T("menu.open_file"), OpenSqlFile, "file", "Ctrl+O"),
+                    new(L.T("win.menu.openSqlite"), OpenSqliteFile, "database", "Ctrl+Shift+O"),
                     new(L.T("menu.save_file"), () => console?.SaveFile(), "save", "Ctrl+S", console != null),
                     new(L.T("menu.save_as"), () => console?.SaveFile(true), null, "Ctrl+Shift+S", console != null),
                     new(L.T("shell.closeTab"), () => { if (active != null) Workbench.Close(active); }, "close", "Ctrl+W", active != null),
@@ -486,13 +491,14 @@ internal sealed class MainWindow : Window
 
     // ================= 打开标签 =================
 
-    public static ConsoleTab OpenConsole(ConnInfo c, string db, string catalog, string? sql = null, bool autorun = false, string? title = null, bool fromAI = false, bool activate = true)
+    public static ConsoleTab OpenConsole(ConnInfo c, string db, string catalog, string? sql = null, bool autorun = false, string? title = null, bool fromAI = false, bool activate = true,
+        string? filePath = null, bool fileBom = false)
     {
         var t = new ConsoleTab
         {
             ServerId = c.Server.Id, WorkspaceId = c.WorkspaceId, ConnectionId = c.Id, Db = db, Catalog = catalog, FromAI = fromAI,
             Title = title ?? c.Name + (db.Length > 0 && !(c.Driver == "sqlite" && db == "main") ? " · " + db : ""),
-            InitialSql = sql ?? "", Autorun = autorun,
+            InitialSql = sql ?? "", Autorun = autorun, FilePath = filePath ?? "", FileBom = fileBom,
         };
         return Instance!.Workbench.Open(t, activate);
     }
@@ -588,9 +594,36 @@ internal sealed class MainWindow : Window
         Ui.Run(async () =>
         {
             var r = await Core.Obj("file.read_text", Json.O("path", dlg.FileName));
-            var tab = OpenConsole(conn, db.Length > 0 ? db : conn.DefaultDb, cat, r.Str("text"), title: IOPath.GetFileName(dlg.FileName));
-            tab.FilePath = dlg.FileName;
+            OpenConsole(conn, db.Length > 0 ? db : conn.DefaultDb, cat, r.Str("text"), title: IOPath.GetFileName(dlg.FileName), filePath: dlg.FileName, fileBom: r.Bool("bom"));
         });
+    }
+
+    /// <summary>就地打开电脑上的 SQLite 文件（desktop.md §5.3：只给本机界面用的连接）</summary>
+    private void OpenSqliteFile()
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog { Filter = "SQLite|*.sqlite;*.sqlite3;*.db;*.db3|*.*|*.*" };
+        if (dlg.ShowDialog(this) != true) return;
+        AppHost.OpenFile(dlg.FileName);
+    }
+
+    /// <summary>文件拖进窗口：SQLite 文件建本机连接，.sql 在控制台打开（先于编辑器、对象树处理）</summary>
+    private void OnPreviewDragOver(object sender, DragEventArgs e)
+    {
+        if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+        e.Effects = DragDropEffects.Copy;
+        e.Handled = true;
+    }
+
+    private void OnPreviewDrop(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetData(DataFormats.FileDrop) is not string[] files) return;
+        e.Handled = true;
+        foreach (var f in files.Where(System.IO.File.Exists)) AppHost.OpenFile(f);
+    }
+
+    public void ShowExplorer()
+    {
+        if (!(sideHost.Child is Explorer && sideVisible)) ShowSide(Explorer);
     }
 
     // ================= 缩放 =================
@@ -643,6 +676,7 @@ internal sealed class MainWindow : Window
             case Key.OemPlus or Key.Add: e.Handled = true; StepZoom(1); return;
             case Key.OemMinus or Key.Subtract: e.Handled = true; StepZoom(-1); return;
             case Key.D0 or Key.NumPad0: e.Handled = true; SetZoom(1); return;
+            case Key.O when shift: e.Handled = true; OpenSqliteFile(); return;
             case Key.O: e.Handled = true; OpenSqlFile(); return;
             case Key.N when shift: e.Handled = true; NewConnection(); return;
         }
