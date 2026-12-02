@@ -18,7 +18,7 @@ import type { Tab } from '@/modules/registry'
 import type { QueryResult } from '@/lib/meta'
 import { fetchCompletion } from '@/lib/meta'
 import { editorBasics } from '@/lib/cm'
-import { dialectOf, isRelational, languageOf, modelOf } from '@/lib/dialect'
+import { dialectOf, hasCatalogs, isRelational, languageOf, modelOf } from '@/lib/dialect'
 import { cellsToDoc, compactJSON, rowsToDocs } from '@/lib/cells'
 import { languageFor } from '@/drivers'
 import { api, ApiError } from '@/api/client'
@@ -46,6 +46,8 @@ const relational = computed(() => isRelational(conn.value))
 const catalog = computed<string>(() => props.tab.params.catalog || '')
 const database = ref<string>(props.tab.params.database || '')
 const dbList = ref<string[]>([])
+/** 有 catalog 层（PostgreSQL）且连接设置了「显示全部数据库」时可以切换数据库：换数据库要换一个会话 */
+const catList = ref<string[]>([])
 const sid = ref('')
 /** 会话返回的查询语言（与驱动描述一致，以会话为准） */
 const sessionLang = ref('')
@@ -173,6 +175,22 @@ const explainJSON = computed(() => {
 
 async function tx(stmt: 'BEGIN' | 'COMMIT' | 'ROLLBACK') { await run(false, stmt) }
 
+/** 换数据库（catalog）：结束当前会话（未提交的事务先确认），之后的语句在新数据库的会话里执行。 */
+async function switchCatalog(cat: string) {
+  if (cat === catalog.value) return
+  if (inTx.value && !(await confirmDialog({ title: t('console.switchCatalogTitle'), message: t('console.switchCatalogHint'), danger: true, okText: t('common.confirm') }))) {
+    return
+  }
+  if (sid.value) api.del(`/sessions/${sid.value}`).catch(() => {})
+  sid.value = ''
+  inTx.value = false
+  database.value = ''
+  tabs.setParams(props.tab.id, { catalog: cat, database: '' })
+  tabs.update(props.tab.id, { title: `${conn.value?.name}${cat ? ' · ' + cat : ''}` })
+  try { await loadDbList() } catch (e) { toast.error(errorText(e)) }
+  loadCompletion()
+}
+
 async function useDB(db: string) {
   database.value = db
   tabs.setParams(props.tab.id, { database: db })
@@ -263,14 +281,20 @@ async function loadCompletion() {
   } catch {}
 }
 
-/** 数据库下拉：关系库取 /databases，其他按对象树根层的库 */
+/** 数据库下拉：关系库取 /databases（PostgreSQL 是当前 catalog 里的模式），其他按对象树根层的库 */
 async function loadDbList() {
   const c = conn.value
   if (!c) return
   if (relational.value) {
-    const list = await conns.loadDatabases(c.id)
+    const list = await conns.loadDatabases(c.id, false, catalog.value)
     dbList.value = list.map((d) => d.name)
     if (!database.value && dialect.value === 'sqlite') database.value = 'main'
+    if (hasCatalogs(c) && c.params?.show_all_databases) {
+      try {
+        const root = await conns.loadNav(c.id, { path: [], catalog: '' })
+        catList.value = root.nodes.filter((n) => n.kind === 'catalog').map((n) => n.ref?.catalog || n.name)
+      } catch { catList.value = [] }
+    }
     return
   }
   const lv = await conns.loadNav(c.id, { path: [], catalog: catalog.value })
@@ -367,6 +391,10 @@ function startSplit(e: PointerEvent) {
       <IconBtn v-if="showExplain" icon="explain" :label="$t('console.explain')" :size="16" @click="doExplain" />
       <IconBtn v-if="lang.format" icon="format" :label="$t('console.format')" :size="16" @click="doFormat" />
       <span class="sep" />
+      <select v-if="catList.length > 1" class="dbsel" :value="catalog || conn?.params?.database || ''" :title="$t('console.catalog')"
+        @change="switchCatalog(($event.target as HTMLSelectElement).value)">
+        <option v-for="d in catList" :key="d" :value="d">{{ d }}</option>
+      </select>
       <select v-if="dbList.length > 1" class="dbsel" :value="database" @change="useDB(($event.target as HTMLSelectElement).value)">
         <option value="">{{ $t('console.noDb') }}</option>
         <option v-for="d in dbList" :key="d" :value="d">{{ d }}</option>

@@ -197,7 +197,7 @@
 ## 11. 网页版
 
 - 对象树改用 `/nav`；控制台编辑器按 `query_language` 选 CodeMirror 语言（PG 方言、JavaScript 风格的 Mongo shell、Redis 命令、ES Dev Tools 格式），补全来自对应接口；结果区支持「表格 / JSON / 树」切换；表格支持 `$json`/`$ext`/`$none`；新增标签：Redis 键视图、集合/索引结构页（索引、校验规则、映射）；监控与账号页按驱动返回的元数据通用渲染，驱动特有面板放在 `src/drivers/<id>/`。
-- 查询语言在 `src/drivers/<驱动 id>/index.ts` 用 `registerLanguage(lang, spec)` 登记（`src/drivers/registry.ts`），spec：`extension(schema?)`（CodeMirror 语言扩展，schema 为补全接口的结构快照）、`split(text)` 与 `statementAt(text, cursor)`（偏移为 UTF-16 下标，规则与服务端同一语言的切分一致）、可选 `format`（可异步，没有时不显示格式化按钮）、`example`、`sql`（SQL 语言才做生产库危险语句确认）、可选 `browseTemplate(table, filter)`（表格页「在控制台打开」的查询）。没有登记的语言按纯文本、整段一条处理。mysql、sqlite 已登记，postgres、mongodb、redis、elasticsearch 只有注册点（简单切分、无高亮补全），由各驱动负责人补全。
+- 查询语言在 `src/drivers/<驱动 id>/index.ts` 用 `registerLanguage(lang, spec)` 登记（`src/drivers/registry.ts`），spec：`extension(schema?)`（CodeMirror 语言扩展，schema 为补全接口的结构快照）、`split(text)` 与 `statementAt(text, cursor)`（偏移为 UTF-16 下标，规则与服务端同一语言的切分一致）、可选 `format`（可异步，没有时不显示格式化按钮）、`example`、`sql`（SQL 语言才做生产库危险语句确认）、可选 `browseTemplate(table, filter)`（表格页「在控制台打开」的查询）。没有登记的语言按纯文本、整段一条处理。mysql、sqlite、postgres 已登记完整实现，mongodb、redis、elasticsearch 只有注册点（简单切分、无高亮补全），由各驱动负责人补全。
 
 ## 12. Go 接口（驱动施工依据）
 
@@ -277,8 +277,8 @@ type ReadOnlyPooler interface { SeparateReadOnlyPool(params map[string]any) bool
 | introspect | `SQLConn.Databases / Objects / Table / DDL`；补全由主干查 | `StructureReader`（CollectionInfo）、`Completer` |
 | edit | 主干生成 SQL 变更集（spec §9） | `DataBrowser`、`DataEditor`、`CellReader` |
 | ddl | `SQLConn.AlterSQL`（TableDesign） | `Designer`、`ObjectAdmin` |
-| monitor | `Monitor`（MySQL / SQLite 专门页面） | `MonitorProvider` |
-| users | `UserAdmin`（MySQL 专门页面） | `AccountAdmin` |
+| monitor | `Monitor`（MySQL / SQLite 专门页面）；PostgreSQL 用通用的 `MonitorProvider` | `MonitorProvider` |
+| users | `UserAdmin`（MySQL 专门页面）；PostgreSQL 用通用的 `AccountAdmin` | `AccountAdmin` |
 | backup | `backup.Kit`（§12.10） | 同左 |
 | dump | `internal/sqldump` | `internal/datadump`（由各驱动负责人建） |
 

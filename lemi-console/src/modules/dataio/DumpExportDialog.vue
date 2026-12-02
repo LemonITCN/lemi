@@ -13,12 +13,15 @@ import { useToast } from '@/stores/toast'
 import { dialectOf } from '@/lib/dialect'
 import { errorText, i18n } from '@/i18n'
 
-const props = defineProps<{ conn: Conn; database: string; tables?: string[]; onDone: (v?: boolean) => void }>()
+const props = defineProps<{ conn: Conn; database: string; tables?: string[]; catalog?: string; onDone: (v?: boolean) => void }>()
 const conns = useConns()
 const toast = useToast()
 const t = i18n.global.t
 const open = ref(true)
 const mysql = computed(() => dialectOf(props.conn) === 'mysql')
+const pg = computed(() => dialectOf(props.conn) === 'postgres')
+/** PostgreSQL：数据用 COPY … FROM stdin（默认；导入快、文件小），关掉时用 INSERT */
+const pgCopy = ref(true)
 
 const objects = ref<{ name: string; view: boolean }[]>([])
 const picked = ref(new Set<string>())
@@ -35,7 +38,7 @@ const busy = ref(false)
 
 onMounted(async () => {
   try {
-    const o = await conns.loadObjects(props.conn.id, props.database)
+    const o = await conns.loadObjects(props.conn.id, props.database, false, { catalog: props.catalog })
     objects.value = [...o.tables.map((x) => ({ name: x.name, view: false })), ...o.views.map((x) => ({ name: x.name, view: true }))]
     const pre = props.tables?.length ? props.tables : objects.value.map((x) => x.name)
     picked.value = new Set(pre.filter((n) => objects.value.some((x) => x.name === n)))
@@ -70,11 +73,15 @@ async function run() {
   busy.value = true
   try {
     const body: Record<string, any> = {
-      databases: [mysql.value ? props.database : 'main'],
+      databases: [dialectOf(props.conn) === 'sqlite' ? 'main' : props.database],
       no_data: content.value === 'structure', no_structure: content.value === 'data', no_drop: !drop.value,
       extended_insert: extended.value, gzip: gzip.value,
     }
     if (mysql.value) { body.create_database = createDb.value; body.keep_definer = keepDefiner.value }
+    if (pg.value) {
+      body.pg_copy = pgCopy.value
+      if (props.catalog) body.catalog = props.catalog
+    }
     if (!allPicked.value) body.tables = objects.value.filter((x) => picked.value.has(x.name)).map((x) => x.name)
     const r = await api.post(`/connections/${props.conn.id}/dump/export`, body)
     downloadURL(r.url)
@@ -115,7 +122,8 @@ async function run() {
         </div>
       </div>
       <div class="opts">
-        <label class="row"><span>{{ $t('dataio.extendedInsert') }}<InfoTip :text="$t('dataio.extendedInsertHelp')" /></span><Switch v-model="extended" :disabled="content === 'structure'" /></label>
+        <label v-if="pg" class="row"><span>{{ $t('dataio.pgCopy') }}<InfoTip :text="$t('dataio.pgCopyHelp')" /></span><Switch v-model="pgCopy" :disabled="content === 'structure'" /></label>
+        <label class="row"><span>{{ $t('dataio.extendedInsert') }}<InfoTip :text="$t('dataio.extendedInsertHelp')" /></span><Switch v-model="extended" :disabled="content === 'structure' || (pg && pgCopy)" /></label>
         <label class="row"><span>{{ $t('dataio.includeDrop') }}<InfoTip :text="$t('dataio.includeDropHelp')" /></span><Switch v-model="drop" :disabled="content === 'data'" /></label>
         <template v-if="mysql">
           <label class="row"><span>{{ $t('dataio.createDatabase') }}</span><Switch v-model="createDb" /></label>

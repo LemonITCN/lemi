@@ -38,10 +38,13 @@ type Info struct {
 	Dangerous   string     `json:"dangerous,omitempty"` // 危险原因（DROP、TRUNCATE、无 WHERE 的 UPDATE/DELETE）
 	// TablesComplete 表引用是否解析完整（含无法解析的结构时为 false，白名单检查应拒绝）
 	TablesComplete bool `json:"tables_complete"`
-	// Forbidden 非空表示 Lemi 一律不执行这条语句（原因），主干在执行前拒绝。SQL 方言的禁止项仍在会话引擎里检查。
+	// Forbidden 非空表示 Lemi 一律不执行这条语句（值是原因）：主干在执行前拒绝（控制台、智能体工具）；SQL 方言另在
+	// 驱动或会话引擎里再检查一次（PostgreSQL 的 COPY … PROGRAM、pg_read_file 等在驱动层拦截，表格、导入等所有路径都经过）。
 	Forbidden string `json:"forbidden,omitempty"`
 	// Confirm 非空表示即使 AI 档位是「完全放开」也必须逐条确认（原因）。
 	Confirm string `json:"confirm,omitempty"`
+	// sessionRO 会话级语句在只读会话里也允许（PostgreSQL 的 SET/RESET：只读由每条语句外层的 READ ONLY 事务保证）。
+	sessionRO bool
 }
 
 // ReadOnlyOK 在只读会话里是否允许执行。
@@ -50,7 +53,7 @@ func (i Info) ReadOnlyOK() bool {
 	case Read:
 		return true
 	case Session:
-		return i.Keyword == "USE"
+		return i.Keyword == "USE" || i.sessionRO
 	case Tx:
 		return true
 	}
@@ -77,6 +80,9 @@ type token struct {
 
 // tokenize 词法切分：跳过注释（条件注释 /*! */ 的内容当作正文），识别字符串与引号标识符。
 func tokenize(sql, dialect string) []token {
+	if dialect == "postgres" {
+		return tokenizePG(sql)
+	}
 	var out []token
 	i, n := 0, len(sql)
 	for i < n {
@@ -178,8 +184,11 @@ func isWord(t token, ws ...string) bool {
 	return false
 }
 
-// Classify 对单条语句分类。dialect 为 mysql 或 sqlite。
+// Classify 对单条语句分类。dialect 为 mysql、sqlite 或 postgres（规则见 postgres.go）。
 func Classify(sql, dialect string) Info {
+	if dialect == "postgres" {
+		return classifyPG(sql)
+	}
 	toks := tokenize(sql, dialect)
 	// 去掉开头的括号（例如 (SELECT ...) UNION ...）
 	k := 0

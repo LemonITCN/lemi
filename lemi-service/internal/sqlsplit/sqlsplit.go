@@ -1,4 +1,4 @@
-// Package sqlsplit 把 SQL 文本切成一条条语句，MySQL（含 MariaDB）与 SQLite 两种方言。
+// Package sqlsplit 把 SQL 文本切成一条条语句，MySQL（含 MariaDB）、SQLite 与 PostgreSQL（规则见 postgres.go）三种方言。
 //
 // 控制台用 Split 找光标所在语句，导入器用 Splitter 流式切分任意大的 .sql 文件（内存只与单条语句大小有关）。
 // 前端 TypeScript 版本与本包共用 testdata/cases.json 里的用例，改规则时两边一起改。
@@ -108,8 +108,9 @@ type Splitter struct {
 	err  error
 
 	delim  string
-	inCond bool  // 在 MySQL 条件注释内
-	trig   uint8 // SQLite 触发器状态
+	inCond bool    // 在 MySQL 条件注释内
+	trig   uint8   // SQLite 触发器状态
+	pg     pgState // PostgreSQL 括号与 BEGIN … END 跟踪
 
 	stmtStart int64 // 当前语句第一个有效字节的绝对偏移，-1 = 还没开始
 	stmtLine  int
@@ -126,7 +127,7 @@ func NewSplitterOptions(r io.Reader, d Dialect, o Options) *Splitter {
 	if o.MaxStatementBytes <= 0 {
 		o.MaxStatementBytes = DefaultMaxStatementBytes
 	}
-	if d != SQLite {
+	if d != SQLite && d != Postgres {
 		d = MySQL
 	}
 	return &Splitter{r: r, dialect: d, opt: o, line: 1, delim: ";", trig: stInvalid, stmtStart: -1}
@@ -267,6 +268,9 @@ func (s *Splitter) feed(tk int) {
 func (s *Splitter) Next() (Statement, error) {
 	if s.err != nil {
 		return Statement{}, s.err
+	}
+	if s.dialect == Postgres {
+		return s.nextPG()
 	}
 	mysql := s.dialect == MySQL
 	for {
