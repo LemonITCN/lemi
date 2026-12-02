@@ -19,7 +19,11 @@ export interface Conn {
 }
 export interface DatabaseInfo { name: string; charset?: string; collation?: string; system?: boolean; size_bytes?: number; tables?: number }
 export interface ObjectInfo { name: string; comment?: string; rows?: number; size_bytes?: number; engine?: string; table?: string; detail?: string }
-export interface ObjectList { tables: ObjectInfo[]; views: ObjectInfo[]; procedures: ObjectInfo[]; functions: ObjectInfo[]; triggers: ObjectInfo[]; events: ObjectInfo[] }
+export interface ObjectList {
+  tables: ObjectInfo[]; views: ObjectInfo[]; procedures: ObjectInfo[]; functions: ObjectInfo[]; triggers: ObjectInfo[]; events: ObjectInfo[]
+  /** PostgreSQL 另有的分组 */
+  matviews?: ObjectInfo[]; sequences?: ObjectInfo[]; types?: ObjectInfo[]; extensions?: ObjectInfo[]
+}
 
 export const useConns = defineStore('conns', () => {
   const session = useSession()

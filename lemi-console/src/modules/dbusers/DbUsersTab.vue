@@ -17,13 +17,13 @@ import { useConns } from '@/stores/conns'
 import { useTabs } from '@/stores/tabs'
 import { useToast } from '@/stores/toast'
 import { useUI } from '@/stores/ui'
-import { hasCap } from '@/lib/dialect'
+import { dialectOf, hasCap } from '@/lib/dialect'
 import { confirmDialog } from '@/lib/confirm'
 import { copyText } from '@/lib/cm'
 import { errorText, i18n } from '@/i18n'
-import { PRIV_GROUPS, allowedAt, scopeOf, type Op } from './privs'
+import { PG_PRIV_GROUPS, PRIV_GROUPS, allowedAt as allowedAtMy, allowedAtPg, scopeOf, type Op } from './privs'
 
-interface DBUser { user: string; host: string; plugin?: string; locked?: boolean }
+interface DBUser { user: string; host: string; plugin?: string; locked?: boolean; attrs?: string[]; member_of?: string[]; valid_until?: string }
 
 const props = defineProps<{ tab: Tab; active: boolean }>()
 const conns = useConns()
@@ -39,6 +39,11 @@ const canManage = computed(() => conn.value?.access === 'manage')
 const readOnlyConn = computed(() => !!conn.value?.read_only)
 const isProd = computed(() => conn.value?.env === 'prod')
 const cid = computed(() => String(props.tab.params.connectionId || ''))
+// PostgreSQL 的账号是角色：没有 host，权限按 数据库 / 模式 / 表 授予
+const isPg = computed(() => dialectOf(conn.value) === 'postgres')
+const privGroups = computed(() => (isPg.value ? PG_PRIV_GROUPS : PRIV_GROUPS))
+const allowedAt = (p: string, s: ReturnType<typeof scopeOf>) => (isPg.value ? allowedAtPg(p, s) : allowedAtMy(p, s))
+const accountText = (u: { user: string; host: string }) => (isPg.value ? `"${u.user}"` : `'${u.user}'@'${u.host}'`)
 
 // ---------- 账号列表 ----------
 const users = ref<DBUser[]>([])
@@ -206,7 +211,7 @@ async function execute() {
     }
     if (op === 'create' || op === 'readonly') {
       selectedKey.value = account
-      Object.assign(created, { account: `'${p.user}'@'${p.host}'`, password: form.password })
+      Object.assign(created, { account: accountText({ user: String(p.user), host: String(p.host) }), password: form.password })
       dlg.step = 'done'
     } else {
       dlg.open = false
@@ -276,7 +281,7 @@ const createMenu = computed<MenuItem[]>(() => [
             <p v-else-if="!listLoaded" class="lm-empty">{{ $t('common.loading') }}</p>
             <p v-else-if="!filtered.length" class="lm-empty">{{ users.length ? $t('dbusers.noMatch') : $t('dbusers.noUsers') }}</p>
             <button v-for="u in filtered" :key="keyOf(u)" type="button" class="user-row" :class="{ on: keyOf(u) === selectedKey }" @click="select(u)">
-              <span class="name lm-ellipsis"><b>{{ u.user || $t('dbusers.anonymous') }}</b><span class="lm-faint">@{{ u.host }}</span></span>
+              <span class="name lm-ellipsis"><b>{{ u.user || $t('dbusers.anonymous') }}</b><span v-if="!isPg" class="lm-faint">@{{ u.host }}</span></span>
               <Icon v-if="u.locked" name="lock" :size="13" class="locked" />
               <Icon v-if="ui.isMobile" name="chevron-right" :size="15" class="lm-faint" />
             </button>
@@ -291,10 +296,12 @@ const createMenu = computed<MenuItem[]>(() => [
             <div class="d-head">
               <IconBtn v-if="ui.isMobile" icon="chevron-left" :size="18" :label="$t('common.back')" @click="mobileDetail = false" />
               <div class="who">
-                <div class="acct lm-mono lm-ellipsis" :title="keyOf(selected)">'{{ selected.user }}'@'{{ selected.host }}'</div>
+                <div class="acct lm-mono lm-ellipsis" :title="keyOf(selected)">{{ accountText(selected) }}</div>
                 <div class="badges">
                   <span v-if="selected.locked" class="lm-badge warning">{{ $t('dbusers.locked') }}</span>
                   <span v-if="selected.plugin" class="lm-badge">{{ selected.plugin }}</span>
+                  <span v-for="a in selected.attrs || []" :key="a" class="lm-badge">{{ a }}</span>
+                  <span v-for="m in selected.member_of || []" :key="'m' + m" class="lm-badge accent">{{ m }}</span>
                 </div>
               </div>
               <div class="d-acts">
@@ -308,7 +315,7 @@ const createMenu = computed<MenuItem[]>(() => [
               <p v-if="grantsError" class="list-err">{{ grantsError }}</p>
               <p v-else-if="grantsLoading && !grants.length" class="lm-empty">{{ $t('common.loading') }}</p>
               <p v-else-if="!grants.length" class="lm-empty">{{ $t('dbusers.noGrants') }}</p>
-              <SqlView v-else :code="grantsSql" dialect="mysql" :line-numbers="false" wrap :class="{ dim: grantsLoading }" />
+              <SqlView v-else :code="grantsSql" :dialect="isPg ? 'postgres' : 'mysql'" :line-numbers="false" wrap :class="{ dim: grantsLoading }" />
             </div>
           </template>
         </section>
@@ -320,7 +327,7 @@ const createMenu = computed<MenuItem[]>(() => [
       <div v-if="dlg.step === 'form'" class="form">
         <div class="lm-form">
           <TextField v-model="form.user" :label="$t('dbusers.user')" mono :disabled="dlg.op !== 'create' && dlg.op !== 'readonly'" autofocus />
-          <TextField v-model="form.host" :label="$t('dbusers.host')" mono :disabled="dlg.op !== 'create' && dlg.op !== 'readonly'" placeholder="%">
+          <TextField v-if="!isPg" v-model="form.host" :label="$t('dbusers.host')" mono :disabled="dlg.op !== 'create' && dlg.op !== 'readonly'" placeholder="%">
             <template #label><InfoTip :text="$t('dbusers.hostTip')" /></template>
           </TextField>
           <PasswordField v-if="dlg.op === 'create' || dlg.op === 'password' || dlg.op === 'readonly'" v-model="form.password" class="full"
@@ -346,7 +353,7 @@ const createMenu = computed<MenuItem[]>(() => [
 
         <div v-if="dlg.op === 'grant' || dlg.op === 'revoke'" class="privs">
           <label class="priv all"><input type="checkbox" class="ck" :checked="allPriv" @change="togglePriv('ALL PRIVILEGES')" /><span>ALL PRIVILEGES</span></label>
-          <div v-for="g in PRIV_GROUPS" :key="g.key" class="pgroup">
+          <div v-for="g in privGroups" :key="g.key" class="pgroup">
             <div class="pg-title">{{ $t('dbusers.group.' + g.key) }}</div>
             <div class="pg-items">
               <label v-for="p in g.privs" :key="p" class="priv" :class="{ off: !allowedAt(p, scope) || allPriv }" :title="allowedAt(p, scope) ? '' : $t('dbusers.notAtScope')">
@@ -364,7 +371,7 @@ const createMenu = computed<MenuItem[]>(() => [
       <div v-else-if="dlg.step === 'preview'" class="preview">
         <p v-if="dlg.busy && !dlg.statements.length && !dlg.error" class="lm-empty">{{ $t('common.loading') }}</p>
         <p v-if="dlg.op === 'drop' && dlg.statements.length" class="warn-line"><Icon name="warning" :size="14" />{{ $t('dbusers.dropWarn') }}</p>
-        <SqlView v-if="dlg.statements.length" :code="sql" dialect="mysql" :line-numbers="false" wrap max-height="calc(40vh / var(--app-zoom))" />
+        <SqlView v-if="dlg.statements.length" :code="sql" :dialect="isPg ? 'postgres' : 'mysql'" :line-numbers="false" wrap max-height="calc(40vh / var(--app-zoom))" />
         <p v-if="!canExec" class="note"><Icon name="info" :size="14" />{{ readOnlyConn ? $t('dbusers.readOnlyConn') : $t('dbusers.needManage') }}</p>
         <p v-if="dlg.error" class="err" role="alert">{{ dlg.error }}</p>
       </div>

@@ -26,3 +26,17 @@ export function allowedAt(priv: string, scope: Scope): boolean {
   if (scope === 'db') return !GLOBAL_ONLY.has(priv)
   return TABLE_OK.has(priv)
 }
+
+// PostgreSQL 权限（与服务端 driver/postgres/admin.go 的 pgPrivWhitelist 一致）。
+// 范围：global = 当前数据库（CONNECT、CREATE、TEMPORARY），db = 模式里的全部表，table = 一张表。
+export const PG_PRIV_GROUPS: { key: 'data' | 'structure' | 'routine' | 'other'; privs: string[] }[] = [
+  { key: 'data', privs: ['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE'] },
+  { key: 'structure', privs: ['REFERENCES', 'TRIGGER'] },
+  { key: 'other', privs: ['CONNECT', 'CREATE', 'TEMPORARY'] },
+]
+const PG_DATABASE_PRIVS = new Set(['ALL PRIVILEGES', 'CONNECT', 'CREATE', 'TEMPORARY'])
+const PG_TABLE_PRIVS = new Set(['ALL PRIVILEGES', 'SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'])
+
+export function allowedAtPg(priv: string, scope: Scope): boolean {
+  return scope === 'global' ? PG_DATABASE_PRIVS.has(priv) : PG_TABLE_PRIVS.has(priv)
+}

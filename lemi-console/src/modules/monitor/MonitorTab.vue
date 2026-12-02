@@ -11,6 +11,7 @@ import VariablesPane from './VariablesPane.vue'
 import TableSizesPane from './TableSizesPane.vue'
 import SlowPane from './SlowPane.vue'
 import SqliteStatusPane from './SqliteStatusPane.vue'
+import PgStatusPane from '@/drivers/postgres/StatusPane.vue'
 import { useConns } from '@/stores/conns'
 import { useTabs } from '@/stores/tabs'
 import { useUI } from '@/stores/ui'
@@ -28,6 +29,7 @@ const t = i18n.global.t
 const conn = computed(() => conns.byId[props.tab.params.connectionId])
 const connMissing = computed(() => !conn.value && !conns.loading && conns.list.length > 0)
 const sqlite = computed(() => dialectOf(conn.value) === 'sqlite')
+const postgres = computed(() => dialectOf(conn.value) === 'postgres')
 const canKill = computed(() => conn.value?.access === 'manage')
 
 // 进程列表与慢查询含其他会话的 SQL 原文，服务端只对连接管理者开放（其他人不显示这两个分区）
@@ -69,6 +71,7 @@ watch(() => props.active, (a) => { if (a) everActive.value = true })
         <ProcessesPane v-if="section === 'processes'" :tab="tab" :conn-id="conn.id" :conn-name="conn.name" :active="active" :can-kill="canKill" :prod="conn.env === 'prod'" :mobile="ui.isMobile" />
         <template v-else-if="section === 'status'">
           <SqliteStatusPane v-if="sqlite" :conn-id="conn.id" />
+          <PgStatusPane v-else-if="postgres" :conn-id="conn.id" :active="active" />
           <StatusPane v-else :conn-id="conn.id" :active="active" />
         </template>
         <VariablesPane v-else-if="section === 'variables'" :key="conn.id" :conn-id="conn.id" :placeholder="sqlite ? $t('monitor.searchCompile') : $t('monitor.searchVars')" />

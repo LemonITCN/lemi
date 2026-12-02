@@ -155,7 +155,8 @@ function doFormat() {
   const from = sel.empty ? 0 : sel.from
   const to = sel.empty ? view.state.doc.length : sel.to
   try {
-    const out = formatSQL(view.state.sliceDoc(from, to), { language: dialect.value === 'sqlite' ? 'sqlite' : 'mysql', keywordCase: 'upper' })
+    const language = dialect.value === 'sqlite' ? 'sqlite' : dialect.value === 'postgres' ? 'postgresql' : 'mysql'
+    const out = formatSQL(view.state.sliceDoc(from, to), { language, keywordCase: 'upper' })
     view.dispatch({ changes: { from, to, insert: out } })
   } catch (e: any) { toast.error(t('console.formatFailed') + e.message) }
 }

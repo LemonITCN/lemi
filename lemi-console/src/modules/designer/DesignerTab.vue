@@ -14,6 +14,7 @@ import SqlView from '@/components/code/SqlView.vue'
 import ColumnsPane from './ColumnsPane.vue'
 import IndexesPane from './IndexesPane.vue'
 import FksPane from './FksPane.vue'
+import ChecksEditor from '@/drivers/postgres/ChecksEditor.vue'
 import { api } from '@/api/client'
 import { useConns, openers } from '@/stores/conns'
 import { useTabs } from '@/stores/tabs'
@@ -25,7 +26,7 @@ import { confirmDialog } from '@/lib/confirm'
 import { copyText } from '@/lib/cm'
 import { errorText, i18n } from '@/i18n'
 import {
-  MYSQL_CHARSETS, MYSQL_COLLATIONS, MYSQL_ENGINES, MYSQL_TYPES, SQLITE_TYPES,
+  MYSQL_CHARSETS, MYSQL_COLLATIONS, MYSQL_ENGINES, MYSQL_TYPES, PG_TYPES, SQLITE_TYPES,
   designFromDraft, draftFromTable, newDraft, validate, type Draft, type Problem,
 } from './design'
 
@@ -45,6 +46,7 @@ const tableName = computed(() => String(props.tab.params.table || ''))
 const isNew = computed(() => !tableName.value)
 const dialect = computed(() => dialectOf(conn.value))
 const isMy = computed(() => dialect.value === 'mysql')
+const isPg = computed(() => dialect.value === 'postgres')
 const canExec = computed(() => !!conn.value && conn.value.access !== 'read' && !conn.value.read_only)
 const isProd = computed(() => conn.value?.env === 'prod')
 const uid = 'dz-' + props.tab.id
@@ -69,7 +71,7 @@ const sections = computed(() => [
 ])
 
 const tables = computed(() => (conns.objects[props.tab.params.connectionId + '\u0000' + db.value]?.tables || []).map((o) => o.name))
-const types = computed(() => (isMy.value ? MYSQL_TYPES : SQLITE_TYPES))
+const types = computed(() => (isMy.value ? MYSQL_TYPES : isPg.value ? PG_TYPES : SQLITE_TYPES))
 const collFor = (cs: string) => MYSQL_COLLATIONS.filter((c) => c === cs || c.startsWith(cs + '_'))
 
 const dirty = ref(false)
@@ -283,8 +285,15 @@ function problemText(p: Problem) { return t(p.key, p.params || {}) }
               <label class="lm-field"><span class="lm-label">{{ $t('designer.opt.autoInc') }}<InfoTip :text="$t('designer.autoIncTip')" /></span>
                 <input v-model="draft.opts.auto_increment" class="inp" inputmode="numeric" /></label>
             </template>
+            <template v-else-if="isPg">
+              <TextField v-model="draft.opts.comment" :label="$t('designer.opt.comment')" class="full" />
+              <TextField v-model="draft.opts.tablespace" :label="$t('postgres.designer.tablespace')" mono />
+              <label class="lm-field"><span class="lm-label">{{ $t('postgres.designer.restart') }}<InfoTip :text="$t('postgres.designer.restartTip')" /></span>
+                <input v-model="draft.opts.auto_increment" class="inp" inputmode="numeric" /></label>
+            </template>
             <p v-else class="full lm-faint note">{{ $t('designer.sqliteOptions') }}</p>
           </div>
+          <ChecksEditor v-if="isPg && draft.checks" :checks="draft.checks" />
         </div>
       </div>
     </div>
@@ -301,7 +310,8 @@ function problemText(p: Problem) { return t(p.key, p.params || {}) }
     <Modal v-model:open="preview.open" :title="preview.title" :width="760">
       <div v-if="!preview.statements.length" class="lm-empty">{{ $t('designer.noChanges') }}</div>
       <template v-else>
-        <p v-if="!isMy && preview.statements.some((s) => /^BEGIN\b/i.test(s.trim()))" class="hint"><Icon name="info" :size="14" />{{ $t('designer.rebuildHint') }}</p>
+        <p v-if="dialect === 'sqlite' && preview.statements.some((s) => /^BEGIN\b/i.test(s.trim()))" class="hint"><Icon name="info" :size="14" />{{ $t('designer.rebuildHint') }}</p>
+        <p v-else-if="isPg && preview.statements.some((s) => /^BEGIN\b/i.test(s.trim()))" class="hint"><Icon name="info" :size="14" />{{ $t('postgres.designer.txHint') }}</p>
         <SqlView :code="sql" :dialect="dialect" max-height="calc(50vh / var(--app-zoom))" />
       </template>
       <p v-if="preview.execError" class="exec-err" role="alert">{{ preview.execError }}</p>

@@ -38,6 +38,11 @@ const groups: { key: keyof import('@/stores/conns').ObjectList; label: string; i
   { key: 'functions', label: 'explorer.functions', icon: 'function', kind: 'function' },
   { key: 'triggers', label: 'explorer.triggers', icon: 'trigger', kind: 'trigger' },
   { key: 'events', label: 'explorer.events', icon: 'event', kind: 'event' },
+  // PostgreSQL 另有的分组（其他驱动没有这些键，不显示）
+  { key: 'matviews', label: 'postgres.explorer.matviews', icon: 'view', kind: 'matview' },
+  { key: 'sequences', label: 'postgres.explorer.sequences', icon: 'number', kind: 'sequence' },
+  { key: 'types', label: 'postgres.explorer.types', icon: 'tags', kind: 'type' },
+  { key: 'extensions', label: 'postgres.explorer.extensions', icon: 'plug', kind: 'extension' },
 ]
 
 const tree = computed(() => {
@@ -113,7 +118,7 @@ function dbMenu(c: Conn, db: string): MenuItem[] {
 
 function objMenu(c: Conn, db: string, kind: string, o: ObjectInfo): MenuItem[] {
   const items: MenuItem[] = []
-  if (kind === 'table' || kind === 'view') items.push({ label: t('explorer.openData'), icon: 'table', run: () => openers.table(tabs, c, db, o.name) })
+  if (kind === 'table' || kind === 'view' || kind === 'matview') items.push({ label: t('explorer.openData'), icon: 'table', run: () => openers.table(tabs, c, db, o.name) })
   items.push({ label: t('explorer.copyName'), icon: 'copy', run: () => navigator.clipboard.writeText(o.name) })
   items.push(...treeActions(kind, { conn: c, database: db, name: o.name, object: o }))
   return items
@@ -121,7 +126,7 @@ function objMenu(c: Conn, db: string, kind: string, o: ObjectInfo): MenuItem[] {
 
 function openObject(c: Conn, db: string, kind: string, o: ObjectInfo) {
   selected.value = `${c.id}:${db}:${kind}:${o.name}`
-  if (kind === 'table' || kind === 'view') openers.table(tabs, c, db, o.name)
+  if (kind === 'table' || kind === 'view' || kind === 'matview') openers.table(tabs, c, db, o.name)
   else tabs.open('ddl', { connectionId: c.id, database: db, kind, name: o.name }, { title: o.name, key: `ddl:${c.id}:${db}:${kind}:${o.name}`, connectionId: c.id })
 }
 
@@ -226,10 +231,10 @@ const fmtSize = (n?: number) => {
                         <Icon :name="expanded[`g:${c.id}:${d.name}:${grp.key}`] === false ? 'chevron-right' : 'chevron-down'" :size="12" class="tw" />
                         <Icon name="folder" :size="14" />
                         <span class="lm-ellipsis">{{ $t(grp.label) }}</span>
-                        <span class="meta">{{ objs(c, d.name)[grp.key].length }}</span>
+                        <span class="meta">{{ objs(c, d.name)[grp.key]?.length }}</span>
                       </div>
                       <template v-if="expanded[`g:${c.id}:${d.name}:${grp.key}`] !== false">
-                        <CtxMenu v-for="o in objs(c, d.name)[grp.key].filter(matches)" :key="o.name" :items="objMenu(c, d.name, grp.kind, o)" :width="220">
+                        <CtxMenu v-for="o in (objs(c, d.name)[grp.key] || []).filter(matches)" :key="o.name + '\u0000' + (o.detail || '')" :items="objMenu(c, d.name, grp.kind, o)" :width="220">
                           <div class="node leaf" :class="{ sel: selected === `${c.id}:${d.name}:${grp.kind}:${o.name}` }" :style="{ paddingLeft: (g.folder ? 66 : 54) + 'px' }"
                             :title="o.comment || o.name" @dblclick="openObject(c, d.name, grp.kind, o)" @click="selected = `${c.id}:${d.name}:${grp.kind}:${o.name}`; ui.isMobile && openObject(c, d.name, grp.kind, o)">
                             <Icon :name="grp.icon" :size="14" />

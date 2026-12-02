@@ -25,6 +25,9 @@ export interface ColumnInfo {
   invisible?: boolean
   /** MySQL：ON UPDATE 表达式（例如 CURRENT_TIMESTAMP） */
   on_update?: string
+  /** PostgreSQL：identity 列（always / by default）；serial 列的序列 */
+  identity?: string
+  sequence?: string
 }
 
 export interface IndexInfo {
@@ -35,6 +38,11 @@ export interface IndexInfo {
   primary: boolean
   type?: string
   comment?: string
+  /** PostgreSQL：部分索引条件、INCLUDE 列、完整定义、由约束建出（p / u / x） */
+  where?: string
+  include?: string[]
+  definition?: string
+  constraint?: string
 }
 
 export interface ForeignKeyInfo {
@@ -46,7 +54,12 @@ export interface ForeignKeyInfo {
   ref_columns: string[]
   on_delete?: string
   on_update?: string
+  /** PostgreSQL：外键所在表的模式 */
+  database?: string
 }
+
+/** PostgreSQL 检查约束 / 排除约束 */
+export interface CheckInfo { name: string; expr: string; not_valid?: boolean; no_inherit?: boolean; inherited?: boolean }
 
 export interface TableInfo {
   database: string
@@ -68,6 +81,15 @@ export interface TableInfo {
   ddl?: string
   options?: Record<string, string>
   without_rowid?: boolean
+  /** PostgreSQL */
+  tablespace?: string
+  partition?: { strategy?: string; key?: string; parent?: string; bound?: string; children?: { name: string; detail?: string; rows?: number }[] }
+  inherits?: string[]
+  rls?: boolean
+  force_rls?: boolean
+  policies?: { name: string; command: string; permissive: boolean; roles: string[]; using?: string; with_check?: string }[]
+  checks?: CheckInfo[]
+  excludes?: CheckInfo[]
 }
 
 /** 二进制单元格：base64（超过 64KB 截断，len 为原始字节数）。 */
