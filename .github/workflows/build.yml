@@ -4,6 +4,7 @@
 #   前端        npm ci、npm run build、npm audit（高危及以上失败）
 #   服务端      go vet、go test（Linux、macOS、Windows）+ 编译启动冒烟测试
 #   数据库      服务容器起 MySQL 5.7 / 8.0 / 8.4 / 9.x、MariaDB 10.11 / 11.4，跑连接服务、自研导出器、备份的集成测试
+#               服务容器起 PostgreSQL 13–18，跑驱动、自研导出器（含与容器里 pg_dump / psql 交叉）、官方工具调用的集成测试
 #   交叉编译    linux-amd64/arm64、darwin-arm64/amd64、windows-amd64/arm64（CGO 关闭，内嵌前端）
 #   macOS       用固定证书签名并自测（没有证书时临时签名）
 #   安全        gitleaks 扫描全部历史、govulncheck
@@ -213,6 +214,65 @@ jobs:
           # 同一台数据库，包之间串行，避免互相删库
           go test -count=1 -p 1 -timeout 60m "${PKGS[@]}"
 
+  pg-test:
+    name: PostgreSQL 集成测试（${{ matrix.major }}）
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        major: ['13', '14', '15', '16', '17', '18']
+    services:
+      pg:
+        image: postgres:${{ matrix.major }}
+        # 临时容器的口令按运行号生成，不写死在仓库里
+        env:
+          POSTGRES_PASSWORD: lemi-ci-${{ github.run_id }}
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 60
+    env:
+      PG_PASSWORD: lemi-ci-${{ github.run_id }}
+      # 驱动与自研导出器的集成测试：<名称>=<连接串>
+      LEMI_TEST_PG: 'pg${{ matrix.major }}=postgres://postgres:lemi-ci-${{ github.run_id }}@127.0.0.1:5432/postgres?sslmode=disable'
+    defaults:
+      run:
+        shell: bash
+        working-directory: lemi-service
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+          cache-dependency-path: lemi-service/go.sum
+      - name: 加载 pg_stat_statements（服务容器不能带启动参数，改配置后重启）
+        env:
+          PG_CONTAINER: ${{ job.services.pg.id }}
+        run: |
+          docker exec "$PG_CONTAINER" psql -U postgres -Atc "ALTER SYSTEM SET shared_preload_libraries = 'pg_stat_statements'"
+          docker restart "$PG_CONTAINER"
+          ok=0
+          for _ in $(seq 1 60); do
+            if docker exec "$PG_CONTAINER" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then ok=1; break; fi
+            sleep 1
+          done
+          [ "$ok" = 1 ] || { docker logs "$PG_CONTAINER"; echo "::error::PostgreSQL 重启后没有就绪"; exit 1; }
+          docker exec "$PG_CONTAINER" psql -U postgres -Atc "SELECT version(); SHOW shared_preload_libraries"
+      - name: 集成测试（驱动、自研导出器往返与官方客户端交叉、官方工具调用）
+        env:
+          # 有它时 sqldump 额外跑与容器里 pg_dump / psql 的交叉测试
+          LEMI_TEST_PG_DOCKER: pg${{ matrix.major }}=${{ job.services.pg.id }}
+          MAJOR: ${{ matrix.major }}
+        run: |
+          # runner 自带的 PostgreSQL 客户端不低于服务器主版本时，顺带真实运行一次 dumptools 调 pg_dump / psql
+          bin=$(ls -d /usr/lib/postgresql/*/bin 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$bin" ] && [ -x "$bin/pg_dump" ] && [ "$(basename "$(dirname "$bin")")" -ge "$MAJOR" ]; then
+            export LEMI_TEST_PG_BIN="$bin" LEMI_TEST_PG_ADDR=127.0.0.1:5432 LEMI_TEST_PG_PASSWORD="$PG_PASSWORD"
+            echo "官方工具真实调用用：${bin}"
+          fi
+          go test -count=1 -p 1 -timeout 60m ./internal/driver/postgres/ ./internal/sqldump/ ./internal/dumptools/
+
   build:
     name: 交叉编译（6 个平台）
     needs: console
@@ -388,7 +448,7 @@ jobs:
 
   docker:
     name: Docker 镜像（linux/amd64、linux/arm64）
-    needs: [console, test, db-test, build, macos, gitleaks, govulncheck]
+    needs: [console, test, db-test, pg-test, build, macos, gitleaks, govulncheck]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -483,7 +543,7 @@ jobs:
   release:
     name: 发布 Release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [console, test, db-test, build, macos, gitleaks, govulncheck, docker]
+    needs: [console, test, db-test, pg-test, build, macos, gitleaks, govulncheck, docker]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
