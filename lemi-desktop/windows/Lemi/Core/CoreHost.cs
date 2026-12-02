@@ -190,7 +190,7 @@ internal static class Core
     {
         var r = rpc;
         if (r == null || State is Phase.Exited or Phase.Failed or Phase.Stopped && method != "core.shutdown")
-            return Task.FromException<object?>(new CoreError("core_not_ready", L.T("win.boot.exited")));
+            return Task.FromException<object?>(new CoreError("core_not_ready", L.T("client.core.exited")));
         return r.Call(method, p, ct);
     }
 

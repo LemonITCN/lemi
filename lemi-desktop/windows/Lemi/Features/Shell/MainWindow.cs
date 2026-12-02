@@ -69,7 +69,7 @@ internal sealed class MainWindow : Window
         titleText = K.Text("Lemi", 12, TK.Text2);
         titleText.HorizontalAlignment = HorizontalAlignment.Center;
         titleText.IsHitTestVisible = false;
-        var aiToggle = K.IconButton("assistant", L.T("win.ai.toggle") + " (Ctrl+J)", () => ToggleAgent(), 16, 30);
+        var aiToggle = K.IconButton("assistant", L.T("menu.ai_panel") + " (Ctrl+J)", () => ToggleAgent(), 16, 30);
         var logo = new Border { Width = 16, Height = 16, Margin = new Thickness(12, 0, 6, 0), Child = new System.Windows.Controls.Image { Source = AppIcon.Image, Width = 16, Height = 16 } };
         var min = CaptionButton(CaptionKind.Minimize, () => WindowState = WindowState.Minimized);
         maxGlyph = new CaptionGlyph(CaptionKind.Maximize);
@@ -208,7 +208,7 @@ internal sealed class MainWindow : Window
             K.Fill(mi.Items, items);
             return mi;
         }
-        foreach (var k in new[] { "win.menu.file", "win.menu.edit", "win.menu.view", "win.menu.server", "win.menu.help" }) m.Items.Add(Top(k, MenuItems(k)));
+        foreach (var k in new[] { "menu.file", "menu.edit", "menu.view", "server.servers", "menu.help" }) m.Items.Add(Top(k, MenuItems(k)));
         return m;
     }
 
@@ -218,22 +218,23 @@ internal sealed class MainWindow : Window
         var console = active as ConsoleTab;
         switch (key)
         {
-            case "win.menu.file":
+            case "menu.file":
                 return new MenuSpec?[]
                 {
                     new(L.T("explorer.newConnection") + "…", NewConnection, "plus"),
-                    new(L.T("win.servers.add") + "…", () => ServerDialogs.Add(), "server"),
+                    new(L.T("server.add") + "…", () => ServerDialogs.Add(), "server"),
                     MenuSpec.Sep,
                     new(L.T("explorer.newConsole"), NewConsole, "terminal", "Ctrl+T"),
-                    new(L.T("win.menu.openSql") + "…", OpenSqlFile, "file", "Ctrl+O"),
-                    new(L.T("win.menu.saveSql") + "…", () => console?.SaveFile(), "save", "Ctrl+Shift+S", console != null),
+                    new(L.T("menu.open_file"), OpenSqlFile, "file", "Ctrl+O"),
+                    new(L.T("menu.save_file"), () => console?.SaveFile(), "save", "Ctrl+S", console != null),
+                    new(L.T("menu.save_as"), () => console?.SaveFile(true), null, "Ctrl+Shift+S", console != null),
                     new(L.T("shell.closeTab"), () => { if (active != null) Workbench.Close(active); }, "close", "Ctrl+W", active != null),
                     MenuSpec.Sep,
                     new(L.T("common.settings") + "…", () => SettingsWindow.Open(), "settings", "Ctrl+,"),
                     MenuSpec.Sep,
-                    new(L.T("win.menu.quit"), Quit, "logout"),
+                    new(L.T("menu.quit"), Quit, "logout"),
                 };
-            case "win.menu.edit":
+            case "menu.edit":
                 return new MenuSpec?[]
                 {
                     new(L.T("win.menu.undo"), () => ApplicationCommands.Undo.Execute(null, Keyboard.FocusedElement), "undo", "Ctrl+Z"),
@@ -248,11 +249,11 @@ internal sealed class MainWindow : Window
                     new(L.T("console.format").Split('（')[0].Split('(')[0].Trim(), () => Ui.Run(() => console?.Editor.Format() ?? Task.CompletedTask), "format", "Ctrl+Shift+F", console != null),
                     new(L.T("win.menu.comment"), () => console?.Editor.ToggleComment(), "code", "Ctrl+/", console != null),
                 };
-            case "win.menu.view":
+            case "menu.view":
                 return new MenuSpec?[]
                 {
                     new(L.T("win.menu.sidebar"), ToggleSide, "sidebar", "Ctrl+B", Checked: sideVisible),
-                    new(L.T("win.ai.toggle"), () => ToggleAgent(), "assistant", "Ctrl+J", Checked: agentVisible),
+                    new(L.T("menu.ai_panel"), () => ToggleAgent(), "assistant", "Ctrl+J", Checked: agentVisible),
                     MenuSpec.Sep,
                     new(L.T("settings.zoomIn"), () => StepZoom(1), "zoom-in", "Ctrl+="),
                     new(L.T("settings.zoomOut"), () => StepZoom(-1), "zoom-out", "Ctrl+-"),
@@ -270,32 +271,32 @@ internal sealed class MainWindow : Window
                         new("English", () => AppHost.SetLanguage("en"), Checked: !L.IsZh),
                     }),
                 };
-            case "win.menu.server":
+            case "server.servers":
             {
                 var list = new List<MenuSpec?>
                 {
-                    new(L.T("win.servers.add") + "…", () => ServerDialogs.Add(), "plus"),
-                    new(L.T("win.service.title") + "…", () => SettingsWindow.Open("service"), "globe"),
+                    new(L.T("server.add") + "…", () => ServerDialogs.Add(), "plus"),
+                    new(L.T("service.title") + "…", () => SettingsWindow.Open("service"), "globe"),
                     MenuSpec.Sep,
                 };
                 foreach (var s in AppState.Servers)
                 {
                     var sub = new List<MenuSpec>();
                     if (s.State == "auth_required") sub.Add(new MenuSpec(L.T("auth.login") + "…", () => ServerDialogs.Login(s), "key"));
-                    if (!s.IsLocal) sub.Add(new MenuSpec(L.T("win.servers.reconnect"), () => Ui.Run(() => ServerDialogs.Reconnect(s)), "refresh"));
+                    if (!s.IsLocal) sub.Add(new MenuSpec(L.T("server.reconnect"), () => Ui.Run(() => ServerDialogs.Reconnect(s)), "refresh"));
                     sub.Add(new MenuSpec(L.T("common.settings") + "…", () => SettingsWindow.Open("account", s.Id), "settings", Enabled: s.Connected));
-                    if (!s.IsLocal) sub.Add(new MenuSpec(L.T("win.servers.edit") + "…", () => ServerDialogs.Edit(s), "edit"));
-                    list.Add(new MenuSpec(s.DisplayLabel + " · " + L.T("win.servers.state." + s.State), Icon: s.IsLocal ? "monitor" : "server", Sub: sub));
+                    if (!s.IsLocal) sub.Add(new MenuSpec(L.T("server.edit") + "…", () => ServerDialogs.Edit(s), "edit"));
+                    list.Add(new MenuSpec(s.DisplayLabel + " · " + L.T("server.state." + s.State), Icon: s.IsLocal ? "monitor" : "server", Sub: sub));
                 }
                 return list;
             }
             default:
                 return new MenuSpec?[]
                 {
-                    new(L.T("win.menu.diagnostics") + "…", Diagnostics.Show, "pulse"),
+                    new(L.T("client.about.diagnostics") + "…", Diagnostics.Show, "pulse"),
                     new(L.T("win.menu.website"), () => OpenUrl("https://github.com/LemonITCN/lemi"), "external-link"),
                     MenuSpec.Sep,
-                    new(L.T("win.menu.about"), () => SettingsWindow.Open("about"), "info"),
+                    new(L.T("menu.about"), () => SettingsWindow.Open("about"), "info"),
                 };
         }
     }
@@ -310,7 +311,7 @@ internal sealed class MainWindow : Window
 
     private FrameworkElement BuildRail()
     {
-        var explorer = K.IconButton("database", L.T("win.explorer.title"), () => ShowSide(Explorer), 18, 34, true);
+        var explorer = K.IconButton("database", L.T("explorer.title"), () => ShowSide(Explorer), 18, 34, true);
         var saved = K.IconButton("star", L.T("win.saved.title"), () => ShowSide(new SavedQueriesPanel(this)), 18, 34);
         var settings = K.IconButton("settings", L.T("common.settings") + " (Ctrl+,)", () => SettingsWindow.Open(), 18, 34);
         var top = K.Col(4, explorer, saved);
@@ -382,13 +383,13 @@ internal sealed class MainWindow : Window
             var c = s.State switch { "connected" => Theme.Success, "error" => Theme.Danger, _ => Theme.Warning };
             var b = new Btn { Padding = new Thickness(6, 0, 6, 0), Height = 22, CornerRadius = new CornerRadius(3), Child = K.Row(5, K.Dot(c, 6), K.Text(s.DisplayLabel, 11.5, TK.Text2)) };
             b.Click += () => { if (s.State == "auth_required") ServerDialogs.Login(s); };
-            K.Tip(b, s.DisplayLabel + " · " + L.T("win.servers.state." + s.State) + (s.Error.Length > 0 ? "\n" + s.Error : ""));
+            K.Tip(b, s.DisplayLabel + " · " + L.T("server.state." + s.State) + (s.Error.Length > 0 ? "\n" + s.Error : ""));
             items.Add(b);
         }
         if (AppState.Service.Bool("enabled"))
         {
             var urls = AppState.Service.Strs("urls");
-            var b = new Btn { Padding = new Thickness(6, 0, 6, 0), Height = 22, CornerRadius = new CornerRadius(3), Child = K.Row(5, K.Icon("globe", 12, TK.Accent), K.Text(L.T("win.service.on") + (urls.Count > 0 ? " · " + urls[0] : ""), 11.5, TK.Text2)) };
+            var b = new Btn { Padding = new Thickness(6, 0, 6, 0), Height = 22, CornerRadius = new CornerRadius(3), Child = K.Row(5, K.Icon("globe", 12, TK.Accent), K.Text(L.T("service.enabled") + (urls.Count > 0 ? " · " + urls[0] : ""), 11.5, TK.Text2)) };
             b.Click += () => SettingsWindow.Open("service");
             items.Add(b);
         }
@@ -435,7 +436,7 @@ internal sealed class MainWindow : Window
         var col = K.Col(14,
             K.Center(K.Icon("database", 44, TK.Text3)),
             K.Center(K.Text(L.T("shell.noTabs"), 13, TK.Text2)),
-            K.Center(K.Row(8, K.Button(L.T("explorer.newConnection"), NewConnection, "plus"), K.Button(L.T("win.servers.add"), () => ServerDialogs.Add(), "server"),
+            K.Center(K.Row(8, K.Button(L.T("explorer.newConnection"), NewConnection, "plus"), K.Button(L.T("server.add"), () => ServerDialogs.Add(), "server"),
                 K.Button(L.T("explorer.newConsole"), NewConsole, "terminal"))),
             K.Center(K.Faint(L.T("win.shell.shortcuts"), 11.5)));
         col.HorizontalAlignment = HorizontalAlignment.Center;
@@ -471,9 +472,10 @@ internal sealed class MainWindow : Window
         if (Core.State is Core.Phase.Exited or Core.Phase.Failed)
         {
             var details = Core.Problem ?? "";
-            var row = K.Row(10, K.Icon("error", 16, TK.Danger), K.Grow(K.Text(L.T("win.boot.exited"), 12.5, TK.Danger, FontWeights.SemiBold)),
-                K.Button(L.T("win.boot.details"), () => Dialogs.Error(L.T("win.boot.exited"), details + "\n\n" + Core.ProcessOutput)),
-                K.Primary(L.T("win.boot.restart"), () => Ui.Run(AppHost.RestartCore), "refresh"));
+            var row = K.Row(10, K.Icon("error", 16, TK.Danger), K.Text(L.T("client.core.exited"), 12.5, TK.Danger, FontWeights.SemiBold),
+                K.Grow(K.Text(L.T("client.core.exited_desc"), 12, TK.Text2)),
+                K.Button(L.T("win.boot.details"), () => Dialogs.Error(L.T("client.core.exited"), details + "\n\n" + Core.ProcessOutput)),
+                K.Primary(L.T("client.core.restart"), () => Ui.Run(AppHost.RestartCore), "refresh"));
             banner.Child = row;
             banner.Padding = new Thickness(12, 6, 12, 6);
             banner.SetResourceReference(Border.BackgroundProperty, TK.DangerSoft);

@@ -78,12 +78,13 @@ internal static class L
         var zh = IsZh;
         return key switch
         {
-            "win.boot.failed" => zh ? "Lemi 核心无法启动" : "Lemi core failed to start",
-            "win.boot.exited" => zh ? "Lemi 核心已退出" : "Lemi core has exited",
-            "win.boot.restart" => zh ? "重新启动" : "Restart",
+            "client.core.start_failed" => zh ? "本机内核启动失败" : "Lemi core failed to start",
+            "client.core.exited" => zh ? "核心已退出" : "Lemi core has exited",
+            "client.core.restart" => zh ? "重新启动" : "Restart",
+            "client.core.starting" => zh ? "正在启动…" : "Starting…",
             "win.boot.quit" => zh ? "退出" : "Quit",
-            "win.boot.starting" => zh ? "正在启动…" : "Starting…",
             "win.boot.notFound" => zh ? "没有找到 lemi-core.exe：{path}" : "lemi-core.exe not found: {path}",
+            "win.boot.locked" => zh ? "数据目录正被另一个 Lemi 使用" : "The data directory is in use by another Lemi",
             "win.boot.details" => zh ? "详细信息" : "Details",
             "win.boot.copy" => zh ? "复制" : "Copy",
             _ => null,

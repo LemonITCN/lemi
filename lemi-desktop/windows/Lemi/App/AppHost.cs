@@ -335,16 +335,16 @@ internal sealed class BootWindow : Window
         var box = K.Box(K.Scroll(text), TK.CodeBg, 6, null, new Thickness(10));
         box.MaxHeight = 220;
         body.Child = K.Col(14,
-            K.Row(10, K.Icon("error", 20, TK.Danger), K.Title(L.T("win.boot.failed"), 15)),
+            K.Row(10, K.Icon("error", 20, TK.Danger), K.Title(L.T("client.core.start_failed"), 15)),
             box,
             K.Row(8, K.Button(L.T("win.boot.copy"), () => Clipboard2.SetText(details)), K.Spacer(),
                 K.Button(L.T("win.boot.quit"), () => AppHost.App.Shutdown()),
-                K.Primary(L.T("win.boot.restart"), AppHost.Retry)));
+                K.Primary(L.T("client.core.restart"), AppHost.Retry)));
         Activate();
     }
 
     public void ShowStarting()
     {
-        body.Child = K.Col(14, K.Row(12, new Image { Source = AppIcon.Image, Width = 40, Height = 40 }, K.Col(2, K.Title("Lemi", 17), K.Muted(L.T("win.boot.starting")))));
+        body.Child = K.Col(14, K.Row(12, new Image { Source = AppIcon.Image, Width = 40, Height = 40 }, K.Col(2, K.Title("Lemi", 17), K.Muted(L.T("client.core.starting")))));
     }
 }

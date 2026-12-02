@@ -78,8 +78,7 @@ internal sealed class ExportDialog : Dialog
             K.FormRow(L.T("dataio.nullText"), nullText),
             sqlRow,
             K.FormRow(L.T("dataio.maxRows"), K.Width(maxRows, 140)),
-            K.FormRow(L.T("dataio.filename"), filename),
-            K.Row(6, K.Info(L.T("dataio.exportHint")), K.Faint(L.T("win.export.where"), 11.5)),
+            K.FormRow(L.T("dataio.filename"), filename, L.T("dataio.exportHint")),
             bar));
         AddButton(L.T("common.cancel"), Cancel);
         Btn? go = null;
@@ -109,7 +108,7 @@ internal sealed class ExportDialog : Dialog
                 var r = await Core.Post(c.Server.Id, $"/connections/{c.Id}/export", body);
                 var path = await FileOps.SaveDownload(c.Server.Id, r.Str("url"), r.Str("filename", "export." + fmt.Value), bar);
                 if (path == null) return;
-                Toast.Success(L.T("win.export.saved", "path", path));
+                Toast.Success(L.T("client.file.download_done", "path", path));
                 Accept();
             }
             catch (Exception e) { ShowError(e); }
@@ -188,7 +187,7 @@ internal sealed class DumpExportDialog : Dialog
                 var r = await Core.Post(c.Server.Id, $"/connections/{c.Id}/dump/export", body);
                 var path = await FileOps.SaveDownload(c.Server.Id, r.Str("url"), r.Str("filename", db + ".sql"), bar);
                 if (path == null) return;
-                Toast.Success(L.T("win.export.saved", "path", path));
+                Toast.Success(L.T("client.file.download_done", "path", path));
                 Accept();
             }
             catch (Exception e) { ShowError(e); }

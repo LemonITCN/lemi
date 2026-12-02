@@ -17,7 +17,7 @@ internal static class ServerDialogs
 
     private static void AddOrEdit(ServerInfo? existing)
     {
-        var d = new Dialog(existing == null ? L.T("win.servers.add") : L.T("win.servers.edit"), 500);
+        var d = new Dialog(existing == null ? L.T("server.add") : L.T("server.edit"), 500);
         var name = new Field(existing?.Name ?? "", L.T("win.servers.namePh"));
         var url = new Field(existing?.Url ?? "", "https://lemi.example.com");
         var colors = new[] { "", "#d44c47", "#d9730d", "#cb912f", "#448361", "#337ea9", "#9065b0", "#c14c8a" };
@@ -41,7 +41,7 @@ internal static class ServerDialogs
         var trustBox = new Border();
         d.SetBody(K.Col(0,
             K.FormRow(L.T("common.name"), name, null, 90),
-            K.FormRow(L.T("win.servers.url"), url, L.T("win.servers.urlHelp"), 90),
+            K.FormRow(L.T("server.url"), url, L.T("win.servers.urlHelp"), 90),
             existing != null ? K.FormRow(L.T("conn.color"), swatches, null, 90) : null,
             trustBox));
         d.AddButton(L.T("common.cancel"), d.Cancel);
@@ -352,7 +352,7 @@ internal static class ServerDialogs
 
     public static async Task Remove(ServerInfo s)
     {
-        if (!Dialogs.Confirm(L.T("win.servers.remove"), L.T("win.servers.removeHint", "name", s.DisplayLabel), L.T("common.remove"), true)) return;
+        if (!Dialogs.Confirm(L.T("server.remove"), L.T("server.remove_confirm", "name", s.DisplayLabel), L.T("common.remove"), true)) return;
         try
         {
             await Core.Call("servers.remove", Json.O("id", s.Id));

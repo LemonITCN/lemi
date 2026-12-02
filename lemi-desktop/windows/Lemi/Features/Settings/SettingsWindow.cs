@@ -20,10 +20,10 @@ internal sealed class SettingsWindow : Dialog
 
     public static readonly List<Page> Pages = new()
     {
-        new("general", "win.settings.general", "settings", "client", false, w => w.GeneralPage()),
-        new("editor", "win.settings.editor", "code", "client", false, w => w.EditorPage()),
-        new("grid", "win.settings.grid", "table", "client", false, w => w.GridPage()),
-        new("service", "win.service.title", "globe", "client", false, w => new ServicePage()),
+        new("general", "client.settings.general", "settings", "client", false, w => w.GeneralPage()),
+        new("editor", "client.settings.editor", "code", "client", false, w => w.EditorPage()),
+        new("grid", "client.settings.grid", "table", "client", false, w => w.GridPage()),
+        new("service", "service.title", "globe", "client", false, w => new ServicePage()),
         new("account", "settings.account", "user", "server", true, w => w.AccountPage()),
         new("security", "settings.security", "shield", "server", true, w => w.SecurityPage()),
         new("workspace", "settings.workspace", "folder", "server", true, w => w.WorkspacePage()),
@@ -112,7 +112,7 @@ internal sealed class SettingsWindow : Dialog
         }
         Group(L.T("win.settings.client"));
         foreach (var p in Pages.Where(p => p.Group == "client" && p.Available)) col.Children.Add(Item(p));
-        Group(L.T("win.settings.server"));
+        Group(L.T("client.settings.servers"));
         var servers = AppState.Servers.Where(s => s.Connected).ToList();
         if (servers.Count > 1)
         {
@@ -156,7 +156,7 @@ internal sealed class SettingsWindow : Dialog
         var zoomLevels = new[] { 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2 };
         var zoom = K.Combo(zoomLevels.Select(z => (z.ToString(System.Globalization.CultureInfo.InvariantCulture), Math.Round(z * 100) + "%")),
             Settings.Zoom.ToString(System.Globalization.CultureInfo.InvariantCulture), v => MainWindow.Instance?.SetZoom(double.Parse(v, System.Globalization.CultureInfo.InvariantCulture)), 100);
-        var close = K.Combo(new[] { ("", L.T("settings.close.auto")), ("quit", L.T("settings.close.quit")), ("tray", L.T("settings.close.tray")) }, Settings.CloseAction,
+        var close = K.Combo(new[] { ("", L.T("win.close.auto")), ("quit", L.T("settings.close.quit")), ("tray", L.T("settings.close.tray")) }, Settings.CloseAction,
             v => Ui.Run(() => Settings.Set(Json.O("close_action", v))), 220);
         return K.Col(0,
             K.Section(L.T("settings.appearance"),
@@ -164,10 +164,10 @@ internal sealed class SettingsWindow : Dialog
                 K.FormRow(L.T("shell.theme"), K.Left(theme)),
                 K.FormRow(L.T("settings.zoom"), K.Left(zoom), L.T("win.settings.zoomHint"))),
             K.Section(L.T("win.settings.behavior"),
-                K.FormRow(L.T("settings.close.title"), K.Left(close), L.T("settings.close.help")),
-                K.FormRow("", K.Check(L.T("win.settings.confirmQuit"), Settings.ConfirmQuit, v => Ui.Run(() => Settings.Set(Json.O("confirm_quit", v))))),
-                K.FormRow("", K.Check(L.T("win.settings.restoreTabs"), Settings.RestoreTabs, v => Ui.Run(() => Settings.Set(Json.O("restore_tabs", v))))),
-                K.FormRow("", K.Check(L.T("win.settings.checkUpdate"), Settings.Data.Bool("check_update", true), v => Ui.Run(() => Settings.Set(Json.O("check_update", v)))))));
+                K.FormRow(L.T("settings.close.title"), K.Left(close), L.T("win.close.help")),
+                K.FormRow("", K.Check(L.T("client.settings.confirm_quit"), Settings.ConfirmQuit, v => Ui.Run(() => Settings.Set(Json.O("confirm_quit", v))))),
+                K.FormRow("", K.Check(L.T("client.settings.restore_tabs"), Settings.RestoreTabs, v => Ui.Run(() => Settings.Set(Json.O("restore_tabs", v))))),
+                K.FormRow("", K.Check(L.T("client.settings.check_update"), Settings.Data.Bool("check_update", true), v => Ui.Run(() => Settings.Set(Json.O("check_update", v)))))));
     }
 
     private FrameworkElement EditorPage()
@@ -176,12 +176,12 @@ internal sealed class SettingsWindow : Dialog
         var font = new Field(e.Str("font"), "Cascadia Mono");
         font.Changed += v => Ui.Coalesce(font, () => Ui.Run(() => Settings.Set(Json.O("editor", Json.O("font", v.Trim())))));
         ComboBox Num(string key, IEnumerable<double> opts, double cur) => K.Combo(opts.Select(x => (x.ToString(), x.ToString())), cur.ToString(), v => Ui.Run(() => Settings.Set(Json.O("editor", Json.O(key, double.Parse(v))))), 80);
-        return K.Col(0, K.Section(L.T("win.settings.editor"),
-            K.FormRow(L.T("win.settings.font"), K.Width(font, 240)),
-            K.FormRow(L.T("win.settings.fontSize"), K.Left(Num("font_size", new double[] { 11, 12, 13, 14, 15, 16, 18, 20 }, Settings.EditorFontSize))),
-            K.FormRow(L.T("win.settings.tabSize"), K.Left(Num("tab_size", new double[] { 2, 4, 8 }, Settings.TabSize))),
-            K.FormRow("", K.Check(L.T("win.settings.wordWrap"), Settings.WordWrap, v => Ui.Run(() => Settings.Set(Json.O("editor", Json.O("word_wrap", v)))))),
-            K.FormRow("", K.Check(L.T("win.settings.lineNumbers"), Settings.LineNumbers, v => Ui.Run(() => Settings.Set(Json.O("editor", Json.O("line_numbers", v))))))));
+        return K.Col(0, K.Section(L.T("client.settings.editor"),
+            K.FormRow(L.T("client.settings.editor.font"), K.Width(font, 240)),
+            K.FormRow(L.T("client.settings.editor.font_size"), K.Left(Num("font_size", new double[] { 11, 12, 13, 14, 15, 16, 18, 20 }, Settings.EditorFontSize))),
+            K.FormRow(L.T("client.settings.editor.tab_size"), K.Left(Num("tab_size", new double[] { 2, 4, 8 }, Settings.TabSize))),
+            K.FormRow("", K.Check(L.T("client.settings.editor.word_wrap"), Settings.WordWrap, v => Ui.Run(() => Settings.Set(Json.O("editor", Json.O("word_wrap", v)))))),
+            K.FormRow("", K.Check(L.T("client.settings.editor.line_numbers"), Settings.LineNumbers, v => Ui.Run(() => Settings.Set(Json.O("editor", Json.O("line_numbers", v))))))));
     }
 
     private FrameworkElement GridPage()
@@ -192,12 +192,12 @@ internal sealed class SettingsWindow : Dialog
         nullText.Changed += v => Ui.Coalesce(nullText, () => Ui.Run(() => Settings.Set(Json.O("grid", Json.O("null_text", v)))));
         var dateFmt = new Field(g.Str("date_format"), "yyyy-MM-dd HH:mm:ss");
         dateFmt.Changed += v => Ui.Coalesce(dateFmt, () => Ui.Run(() => Settings.Set(Json.O("grid", Json.O("date_format", v)))));
-        return K.Col(0, K.Section(L.T("win.settings.grid"),
-            K.FormRow(L.T("win.settings.fontSize"), K.Left(Num("font_size", new double[] { 11, 12, 13, 14 }, Settings.GridFontSize))),
-            K.FormRow(L.T("win.settings.rowHeight"), K.Left(Num("row_height", new double[] { 20, 22, 23, 24, 26, 28 }, Settings.RowHeight))),
-            K.FormRow(L.T("win.settings.pageSize"), K.Left(Num("page_size", new double[] { 100, 500, 1000, 5000 }, Settings.PageSize))),
-            K.FormRow(L.T("win.settings.nullText"), K.Width(nullText, 160)),
-            K.FormRow(L.T("win.settings.dateFormat"), K.Width(dateFmt, 220))));
+        return K.Col(0, K.Section(L.T("client.settings.grid"),
+            K.FormRow(L.T("client.settings.grid.font_size"), K.Left(Num("font_size", new double[] { 11, 12, 13, 14 }, Settings.GridFontSize))),
+            K.FormRow(L.T("client.settings.grid.row_height"), K.Left(Num("row_height", new double[] { 20, 22, 23, 24, 26, 28 }, Settings.RowHeight))),
+            K.FormRow(L.T("client.settings.grid.page_size"), K.Left(Num("page_size", new double[] { 100, 500, 1000, 5000 }, Settings.PageSize))),
+            K.FormRow(L.T("client.settings.grid.null_text"), K.Width(nullText, 160)),
+            K.FormRow(L.T("client.settings.grid.date_format"), K.Width(dateFmt, 220))));
     }
 
     private FrameworkElement AboutPage()
@@ -206,11 +206,14 @@ internal sealed class SettingsWindow : Dialog
         return K.Col(0,
             K.Row(12, new System.Windows.Controls.Image { Source = AppIcon.Image, Width = 48, Height = 48 }, K.Col(2, K.Title("Lemi", 18), K.Muted(L.T("win.about.tagline")))),
             K.Gap(16),
-            Line(L.T("win.about.uiVersion"), AppInfo.Version),
+            Line(L.T("client.about.version"), AppInfo.Version),
             Line(L.T("win.about.coreVersion"), Core.Version),
+            Line(L.T("client.about.protocol"), Core.Hello.Num("protocol", 0) > 0 ? Json.FormatNumber(Core.Hello.Num("protocol", 0)) : "-"),
             Line(L.T("settings.platform"), AppInfo.OsVersion),
-            Line(L.T("settings.dataDir"), Core.DataDir),
-            K.Row(8, K.Button(L.T("win.menu.diagnostics"), Diagnostics.Show, "pulse"), K.Button(L.T("win.menu.website"), () => MainWindow.OpenUrl("https://github.com/LemonITCN/lemi"), "external-link")));
+            K.FormRow(L.T("client.about.data_dir"), K.Row(6, K.Selectable(Core.DataDir, 12, TK.Text, mono: true),
+                K.IconButton("folder", L.T("client.about.open_data_dir"), () => MainWindow.OpenUrl(Core.DataDir), 13, 22))),
+            K.Gap(8),
+            K.Row(8, K.Button(L.T("client.about.diagnostics"), Diagnostics.Show, "pulse"), K.Button(L.T("win.menu.website"), () => MainWindow.OpenUrl("https://github.com/LemonITCN/lemi"), "external-link")));
     }
 
     // ================= 服务器页（与网页版设置相同的接口） =================
@@ -531,34 +534,56 @@ internal sealed class ServicePage : Border
         var listen = new Field(state.Str("listen", "0.0.0.0:7700"), "0.0.0.0:7700");
         var publicUrl = new Field(state.Str("public_url"), "https://lemi.example.com");
         var tls = state.Str("tls_mode", "off");
-        var tlsBox = K.Combo(new[] { ("off", L.T("win.service.tlsOff")), ("manual", L.T("win.service.tlsManual")), ("acme", L.T("win.service.tlsAcme")) }, tls, v => { tls = v; }, 220);
         var cert = new Field(state.Str("tls_cert"), L.T("win.service.certPath"));
         var key = new Field(state.Str("tls_key"), L.T("win.service.keyPath"));
         var domains = new Field(string.Join(",", state.Strs("acme_domains")), "lemi.example.com");
         var email = new Field(state.Str("acme_email"), "admin@example.com");
+        var certRow = K.FormRow(L.T("service.tls_cert"), K.Width(cert, 360));
+        var keyRow = K.FormRow(L.T("service.tls_key"), K.Width(key, 360));
+        var domainsRow = K.FormRow(L.T("service.acme_domains"), K.Width(domains, 320));
+        var emailRow = K.FormRow(L.T("service.acme_email"), K.Width(email, 260));
+        void SyncTls()
+        {
+            certRow.Visibility = keyRow.Visibility = tls == "manual" ? Visibility.Visible : Visibility.Collapsed;
+            domainsRow.Visibility = emailRow.Visibility = tls == "acme" ? Visibility.Visible : Visibility.Collapsed;
+        }
+        var tlsBox = K.Combo(new[] { ("off", L.T("service.tls.off")), ("manual", L.T("service.tls.manual")), ("acme", L.T("service.tls.acme")) }, tls, v => { tls = v; SyncTls(); }, 240);
+        SyncTls();
         var toggle = new ToggleSwitch(enabled);
-        toggle.Changed += on => Ui.Run(() => Apply(on, listen.Text.Trim(), publicUrl.Text.Trim(), tls, cert.Text.Trim(), key.Text.Trim(), domains.Text.Trim(), email.Text.Trim(), toggle));
+        toggle.Changed += on =>
+        {
+            // 关闭会踢掉网络上已登录的浏览器与客户端，先确认
+            if (!on && enabled && !Dialogs.Confirm(L.T("service.title"), L.T("service.stop_confirm"), L.T("common.confirm"), true))
+            {
+                toggle.IsOn = true;
+                return;
+            }
+            Ui.Run(() => Apply(on, listen.Text.Trim(), publicUrl.Text.Trim(), tls, cert.Text.Trim(), key.Text.Trim(), domains.Text.Trim(), email.Text.Trim(), toggle));
+        };
         var urls = K.Col(4);
         foreach (var u in state.Strs("urls"))
             urls.Children.Add(K.Row(8, K.Selectable(u, 12.5, TK.Accent, mono: true), K.IconButton("copy", L.T("common.copy"), () => { if (Clipboard2.SetText(u)) Toast.Success(L.T("common.copied")); }, 13, 22),
                 K.IconButton("external-link", L.T("common.open"), () => MainWindow.OpenUrl(u), 13, 22)));
         var save = K.Button(L.T("common.apply"), () => Ui.Run(() => Apply(enabled, listen.Text.Trim(), publicUrl.Text.Trim(), tls, cert.Text.Trim(), key.Text.Trim(), domains.Text.Trim(), email.Text.Trim(), toggle)), "check");
+        var warning = state.Str("warning");
+        var notes = K.Col(4,
+            state.Str("error").Length > 0 ? K.Error(L.T("service.error", "error", state.Str("error"))) : null,
+            warning == "insecure_http" ? K.Text(L.T("service.insecure_warning"), 12, TK.Warning, wrap: true) : null,
+            warning.StartsWith("acme_redirect_failed", StringComparison.Ordinal) ? K.Text(L.T("service.acme_redirect_failed"), 12, TK.Warning, wrap: true) : null,
+            state.Bool("restart_required") ? K.Text(L.T("service.restart_required"), 12, TK.Text2, wrap: true) : null);
         return K.Col(0,
-            K.Row(10, toggle, K.Text(enabled ? L.T("win.service.on") : L.T("win.service.off"), 13, TK.Text, FontWeights.SemiBold), K.Info(L.T("win.service.help"))),
+            K.Row(10, toggle, K.Text(enabled ? L.T("service.enabled") : L.T("service.disabled"), 13, TK.Text, FontWeights.SemiBold), K.Info(L.T("service.desc"))),
             K.Gap(8),
-            state.Str("error").Length > 0 ? K.Error(state.Str("error")) : null,
-            enabled && state.Strs("urls").Count > 0 ? K.Section(L.T("win.service.urls"), urls) : null,
+            notes,
+            enabled && state.Strs("urls").Count > 0 ? K.Section(L.T("service.urls"), urls) : null,
             K.Section(L.T("win.service.config"),
-                K.FormRow(L.T("win.service.listen"), K.Width(listen, 220), L.T("win.service.listenHelp")),
-                K.FormRow(L.T("win.service.publicUrl"), K.Width(publicUrl, 320), L.T("win.service.publicUrlHelp")),
-                K.FormRow("TLS", K.Left(tlsBox)),
-                K.FormRow(L.T("win.service.cert"), K.Width(cert, 360)),
-                K.FormRow(L.T("win.service.key"), K.Width(key, 360)),
-                K.FormRow(L.T("win.service.acmeDomains"), K.Width(domains, 320)),
-                K.FormRow(L.T("win.service.acmeEmail"), K.Width(email, 260)),
+                K.FormRow(L.T("service.listen"), K.Width(listen, 220), L.T("service.listen_hint")),
+                K.FormRow(L.T("service.public_url"), K.Width(publicUrl, 320), L.T("win.service.publicUrlHelp")),
+                K.FormRow(L.T("service.tls_mode"), K.Left(tlsBox)),
+                certRow, keyRow, domainsRow, emailRow,
                 K.Left(save)),
             K.Section(L.T("win.service.admin"), K.Text(state.Bool("admin_exists") ? L.T("win.service.adminExists") : L.T("win.service.adminMissing"), 12, TK.Text2, wrap: true),
-                state.Bool("admin_exists") ? null : K.Left(K.Button(L.T("win.service.createAdmin"), () => Ui.Run(async () => { await CreateAdmin(); await Load(); }), "user"))));
+                state.Bool("admin_exists") ? null : K.Left(K.Button(L.T("service.admin_title"), () => Ui.Run(async () => { await CreateAdmin(); await Load(); }), "user"))));
     }
 
     private async Task Apply(bool on, string listen, string publicUrl, string tls, string cert, string key, string domains, string email, ToggleSwitch toggle)
@@ -595,13 +620,13 @@ internal sealed class ServicePage : Border
     /// <summary>建一个可经网络登录的实例管理员（本机所有者不能经网络登录，§5.1）</summary>
     public static async Task<bool> CreateAdmin()
     {
-        var d = new Dialog(L.T("win.service.createAdmin"), 440);
+        var d = new Dialog(L.T("service.admin_title"), 440);
         var user = new Field("", L.T("auth.username"));
         var pw = new PasswordField(L.T("auth.password"));
         var pw2 = new PasswordField(L.T("auth.passwordConfirm"));
         var email = new Field("", L.T("auth.email") + " (" + L.T("common.optional") + ")");
         var ok = false;
-        d.SetBody(K.Col(10, K.Text(L.T("win.service.createAdminHint"), 12, TK.Text2, wrap: true), user, pw, pw2, K.Faint(L.T("auth.passwordHint"), 11.5, true), email));
+        d.SetBody(K.Col(10, K.Text(L.T("service.admin_desc"), 12, TK.Text2, wrap: true), user, pw, pw2, K.Faint(L.T("auth.passwordHint"), 11.5, true), email));
         d.AddButton(L.T("common.cancel"), d.Cancel);
         d.AddButton(L.T("common.create"), () => Ui.Run(async () =>
         {

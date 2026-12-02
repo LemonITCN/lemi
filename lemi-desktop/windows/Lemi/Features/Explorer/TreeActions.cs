@@ -39,21 +39,21 @@ internal static class TreeActions
         var items = new List<MenuSpec?>();
         if (s.State == "auth_required") items.Add(new MenuSpec(L.T("auth.login") + "…", () => ServerDialogs.Login(s), "key"));
         if (!s.IsLocal && s.State is "offline" or "error" or "connecting")
-            items.Add(new MenuSpec(L.T("win.servers.reconnect"), () => Ui.Run(() => ServerDialogs.Reconnect(s)), "refresh"));
+            items.Add(new MenuSpec(L.T("server.reconnect"), () => Ui.Run(() => ServerDialogs.Reconnect(s)), "refresh"));
         if (s.Connected)
         {
             items.Add(new MenuSpec(L.T("common.refresh"), () => ex.ReloadNode(n), "refresh"));
             items.Add(new MenuSpec(L.T("settings.wsNew") + "…", () => Ui.Run(() => SettingsWindow.CreateWorkspace(s)), "plus"));
         }
         items.Add(MenuSpec.Sep);
-        if (s.IsLocal) items.Add(new MenuSpec(L.T("win.service.title") + "…", () => SettingsWindow.Open("service"), "globe"));
+        if (s.IsLocal) items.Add(new MenuSpec(L.T("service.title") + "…", () => SettingsWindow.Open("service"), "globe"));
         items.Add(new MenuSpec(L.T("common.settings") + "…", () => SettingsWindow.Open("account", s.Id), "settings", "Ctrl+,", s.Connected));
         if (!s.IsLocal)
         {
-            items.Add(new MenuSpec(L.T("win.servers.edit") + "…", () => ServerDialogs.Edit(s), "edit"));
+            items.Add(new MenuSpec(L.T("server.edit") + "…", () => ServerDialogs.Edit(s), "edit"));
             items.Add(MenuSpec.Sep);
             if (s.Connected || s.State == "auth_required") items.Add(new MenuSpec(L.T("auth.logout"), () => Ui.Run(() => ServerDialogs.Logout(s)), "logout"));
-            items.Add(new MenuSpec(L.T("win.servers.remove"), () => Ui.Run(() => ServerDialogs.Remove(s)), "trash", Danger: true));
+            items.Add(new MenuSpec(L.T("server.remove"), () => Ui.Run(() => ServerDialogs.Remove(s)), "trash", Danger: true));
         }
         return items;
     }
@@ -66,7 +66,7 @@ internal static class TreeActions
             new(L.T("explorer.newConnection") + "…", () => ConnectionDialog.Open(ws.Server, ws.Id, null), "plus", Enabled: ws.AtLeast("admin")),
             new(L.T("common.refresh"), () => ex.ReloadNode(n), "refresh"),
             MenuSpec.Sep,
-            new(L.T("settings.workspaceSettings") + "…", () => SettingsWindow.Open("workspace", ws.Server.Id, ws.Id), "settings"),
+            new(L.T("shell.workspaceSettings") + "…", () => SettingsWindow.Open("workspace", ws.Server.Id, ws.Id), "settings"),
         };
     }
 
@@ -230,7 +230,7 @@ internal static class TreeActions
             var r = await Core.Post(c.Server.Id, $"/sessions/{sid}/execute", Json.O("sql", sql, "text", sql));
             var bad = r.ArrOrEmpty("results").Objs().FirstOrDefault(x => x.Str("kind") == "error");
             if (bad != null) throw new CoreError("sql_error", bad.Str("error"));
-            Toast.Success(okText ?? L.T("win.tree.done"));
+            Toast.Success(okText ?? L.T("common.done"));
             ex.ReloadConnection(c.Server.Id, c.Id, db.Length > 0 ? db : null);
             if (db.Length == 0) ex.ReloadConnection(c.Server.Id, c.Id);
         }

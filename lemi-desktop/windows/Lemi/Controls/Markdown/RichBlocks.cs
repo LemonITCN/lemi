@@ -37,8 +37,8 @@ internal sealed class ChartBlock : Border
         SetResourceReference(BackgroundProperty, TK.Bg);
         Padding = new Thickness(10, 8, 10, 8);
         var refresh = K.IconButton("refresh", L.T("agent.block.refresh"), () => Ui.Run(Refresh), 14, 24);
-        var png = K.IconButton("image", L.T("win.chart.exportPng"), ExportPng, 14, 24);
-        var svg = K.IconButton("download", L.T("win.chart.exportSvg"), () => Ui.Run(ExportSvg), 14, 24);
+        var png = K.IconButton("image", L.T("erd.exportPng"), ExportPng, 14, 24);
+        var svg = K.IconButton("download", L.T("erd.exportSvg"), () => Ui.Run(ExportSvg), 14, 24);
         var head = K.Row(4, K.Icon("chart", 14, TK.Text2), K.Grow(title), refresh, png, svg);
         refresh.Visibility = Visibility.Collapsed;
         view.ActInvoked += a =>
@@ -185,7 +185,7 @@ internal sealed class DiagramBlock : Border
         SetResourceReference(BorderBrushProperty, TK.Border);
         SetResourceReference(BackgroundProperty, TK.Bg);
         var copy = K.IconButton("copy", L.T("erd.copySource"), () => Clipboard2.SetText(this.code), 13, 22);
-        var png = K.IconButton("image", L.T("win.chart.exportPng"), ExportPng, 13, 22);
+        var png = K.IconButton("image", L.T("erd.exportPng"), ExportPng, 13, 22);
         var head = K.Row(4, K.Icon("flowchart", 14, TK.Text2), K.Grow(K.Faint("Mermaid", 11)), copy, png);
         Child = K.Col(6, head, K.Center(K.Spin(16)));
         Loaded += (_, _) => Ui.Run(Load);

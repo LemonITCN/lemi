@@ -89,7 +89,7 @@ internal sealed class ExplainView : Border
         if (n.Access.Length > 0) items.Add(K.Badge(n.Access, n.Access == "ALL" ? TK.Danger : TK.Text2, n.Access == "ALL" ? TK.DangerSoft : TK.Hover));
         foreach (var w in n.Warn) items.Add(K.Badge(L.T("explain.warn." + w), TK.Warning, TK.WarningSoft));
         foreach (var (k, v) in n.Stats)
-            items.Add(K.Row(3, K.Faint(L.TOr("explain.stat." + k, "explain.stat." + k), 11), v.Length > 0 ? K.Text(v, 11.5, TK.Text2, mono: true) : null));
+            items.Add(K.Row(3, K.Faint((L.Has("explain.stat." + k) ? L.T("explain.stat." + k) : k), 11), v.Length > 0 ? K.Text(v, 11.5, TK.Text2, mono: true) : null));
         var col = K.Col(2, K.Row(6, items), n.Condition.Length > 0 ? K.Margin(K.Text(n.Condition, 11.5, TK.Text3, mono: true, wrap: true), 19, 0, 0, 0) : null);
         col.Margin = new Thickness(depth * 20, 3, 0, 3);
         return col;

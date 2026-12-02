@@ -63,8 +63,8 @@ internal sealed class Explorer : Border
         search.Changed += _ => Ui.Coalesce(flat, Refresh);
         search.Escaped += () => search.Text = "";
         var head = K.Row(2,
-            K.Margin(K.Semi(L.T("win.explorer.title"), 12, TK.Text2), 4, 0, 0, 0), K.Spacer(),
-            K.IconButton("server", L.T("win.servers.add"), () => ServerDialogs.Add(), 15),
+            K.Margin(K.Semi(L.T("explorer.title"), 12, TK.Text2), 4, 0, 0, 0), K.Spacer(),
+            K.IconButton("server", L.T("server.add"), () => ServerDialogs.Add(), 15),
             K.IconButton("plus", L.T("explorer.newConnection"), NewConnectionHere, 15),
             K.IconButton("refresh", L.T("common.refresh"), RefreshAll, 15),
             K.IconButton("collapse", L.T("win.explorer.collapseAll"), CollapseAll, 15));
@@ -81,7 +81,7 @@ internal sealed class Explorer : Border
         list.SelectionChanged += (_, _) => SelectionChanged.Notify();
         list.PreviewKeyDown += OnKey;
         list.AllowDrop = true;
-        AutomationProperties2.SetName(list, L.T("win.explorer.title"));
+        AutomationProperties2.SetName(list, L.T("explorer.title"));
         var g = new Grid();
         g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -669,9 +669,9 @@ internal sealed class Explorer : Border
                     var color = s.State switch { "connected" => Theme.Success, "connecting" or "offline" or "auth_required" => Theme.Warning, "error" => Theme.Danger, _ => Theme.Text3 };
                     items.Add(K.Icon(n.Icon, 15, TK.Text2));
                     items.Add(K.Grow(K.Text(n.Name, 12, TK.Text, FontWeights.SemiBold)));
-                    if (s.IsLocal && AppState.Service.Bool("enabled")) items.Add(K.Tip(K.Icon("globe", 12, TK.Accent), L.T("win.service.on")));
-                    if (s.State == "auth_required") items.Add(K.Badge(L.T("win.servers.needLogin"), TK.Warning, TK.WarningSoft));
-                    items.Add(K.Tip(K.Dot(color, 7), L.T("win.servers.state." + s.State)));
+                    if (s.IsLocal && AppState.Service.Bool("enabled")) items.Add(K.Tip(K.Icon("globe", 12, TK.Accent), L.T("service.enabled")));
+                    if (s.State == "auth_required") items.Add(K.Badge(L.T("server.state.auth_required"), TK.Warning, TK.WarningSoft));
+                    items.Add(K.Tip(K.Dot(color, 7), L.T("server.state." + s.State)));
                     break;
                 }
                 case "ws":
@@ -697,7 +697,7 @@ internal sealed class Explorer : Border
                         items.Add(K.Badge(L.T("explorer.env." + c.Env), c.Env == "prod" ? TK.Danger : c.Env == "test" ? TK.Warning : TK.Success,
                             c.Env == "prod" ? TK.DangerSoft : c.Env == "test" ? TK.WarningSoft : TK.Hover));
                     if (c.ReadOnly || c.Access == "read") items.Add(K.Tip(K.Icon("lock", 12, TK.Text3), L.T("table.readOnly")));
-                    if (AppState.Health.TryGetValue(c.Id, out var h)) items.Add(K.Tip(K.Dot(Theme.Health(h), 7), L.T("win.health." + h)));
+                    if (AppState.Health.TryGetValue(c.Id, out var h)) items.Add(K.Tip(K.Dot(Theme.Health(h), 7), L.TOr("health.status." + h, "health.status.unknown")));
                     break;
                 }
                 case "nav":

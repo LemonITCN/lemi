@@ -408,9 +408,9 @@ internal sealed class ConsoleTab : TabPage
         if (readOnly) items.Add(K.Tip(K.Badge(L.T("table.readOnly")), L.T("console.readOnlyHint")));
         if (conn?.IsProd == true) items.Add(K.Badge(L.T("explorer.env.prod"), TK.Danger, TK.DangerSoft));
         items.Add(K.IconButton("history", L.T("win.console.history"), () => ToggleDrawer("history"), 16, 26, drawerMode == "history"));
-        items.Add(K.IconButton("star", L.T("win.console.saved"), () => ToggleDrawer("saved"), 16, 26, drawerMode == "saved"));
-        items.Add(K.IconButton("file", L.T("win.menu.openSql") + " (Ctrl+O)", OpenFile));
-        items.Add(K.IconButton("save", L.T("win.menu.saveSql"), SaveFile));
+        items.Add(K.IconButton("star", L.T("win.saved.title"), () => ToggleDrawer("saved"), 16, 26, drawerMode == "saved"));
+        items.Add(K.IconButton("file", L.T("menu.open_file") + " (Ctrl+O)", OpenFile));
+        items.Add(K.IconButton("save", L.T("menu.save_file") + " (Ctrl+S)", () => SaveFile()));
         var row = K.Row(4, items);
         row.Margin = new Thickness(8, 4, 8, 4);
         var b = K.Box(row, TK.Bg, 0, TK.Border, null, new Thickness(0, 0, 0, 1));
@@ -689,7 +689,7 @@ internal sealed class ConsoleTab : TabPage
         public SavedPanel(ConsoleTab tab)
         {
             this.tab = tab;
-            var head = K.Row(6, K.Semi(L.T("win.console.saved")), K.Spacer(),
+            var head = K.Row(6, K.Semi(L.T("win.saved.title")), K.Spacer(),
                 K.IconButton("plus", L.T("win.console.saveFavorite"), () => Ui.Run(async () => { await Save(tab, tab.Editor.Text); await Load(); }), 14, 22),
                 K.IconButton("close", L.T("common.close"), () => tab.ToggleDrawer("saved"), 13, 22));
             head.Margin = new Thickness(10, 6, 6, 6);
@@ -776,12 +776,12 @@ internal sealed class ConsoleTab : TabPage
         });
     }
 
-    public void SaveFile()
+    public void SaveFile(bool saveAs = false)
     {
         var path = FilePath;
-        if (path.Length == 0)
+        if (path.Length == 0 || saveAs)
         {
-            var dlg = new Microsoft.Win32.SaveFileDialog { Filter = "SQL|*.sql|*.*|*.*", FileName = ChartBlock.SafeName(Title) + ".sql" };
+            var dlg = new Microsoft.Win32.SaveFileDialog { Filter = "SQL|*.sql|*.*|*.*", FileName = path.Length > 0 ? IOPath.GetFileName(path) : ChartBlock.SafeName(Title) + ".sql" };
             if (dlg.ShowDialog() != true) return;
             path = dlg.FileName;
         }
@@ -841,7 +841,7 @@ internal sealed class ConsoleTab : TabPage
         if (Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift) && e.Key == System.Windows.Input.Key.S)
         {
             e.Handled = true;
-            SaveFile();
+            SaveFile(true);
         }
         else if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == System.Windows.Input.Key.S && gridChanges > 0)
         {
