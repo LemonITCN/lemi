@@ -187,7 +187,7 @@ POST _sql
 - 列：`_id`、`_index`、（有路由时）`_routing`，然后是 `_source` 顶层字段（编码同 §5.6；表格不显示 `_score`）。
 - 分页（`DataRequest.Cursor`，格式由驱动定义，Base64 的 JSON）：
   - 没有 cursor：`from = offset`、`size = limit`，`from + size` 不能超过 1 万（`index.max_result_window` 的默认值）。命中总数不超过 1 万时，下一页给偏移游标 `{"o": 下一页偏移}`。
-  - 命中总数超过 1 万且从第一页开始：改用 PIT + `search_after`（排序后追加 `_shard_doc` 平局字段），这一页就从 PIT 读，游标为 `{"p": PIT, "a": search_after, "n": 已读条数}`，PIT 保活 5 分钟、每页续期，最后一页读完立即关闭。导出整个索引（主干每页 5000 篇）因此是一致快照、不重不漏。
+  - 命中总数超过 1 万且从第一页开始：改用 PIT + `search_after`（排序后追加 `_shard_doc` 平局字段），这一页就从 PIT 读，游标为 `{"p": PIT, "a": search_after, "n": 已读条数}`，PIT 保活 5 分钟、每页续期；读到最后一页也不立即关闭（用户还可能往回翻），由服务器到期回收。导出整个索引（主干每页 5000 篇）因此是一致快照、不重不漏。
   - PIT 过期（超过 5 分钟没翻页）报「翻页标记已过期，请从第一页重新查询」。没有 PIT 的服务器（§3.2）超过 1 万篇时报错并提示用导出。
 - `CountData`：`POST <表>/_count`。
 - 编辑（`ApplyData`，`atomic=false`，逐条执行、如实报告 `applied` / `failed_at`；全部写操作带 `refresh=wait_for`，提交后马上能查到）：
@@ -394,5 +394,5 @@ registerDriverUI(driverId: string, ui: DriverUI); driverUI(driverId); driverStru
 - Kibana 控制台变量 `${…}`、`GET _search?pretty` 之外的输出格式化选项不支持。
 - 备份跨索引不是同一时刻的快照；数据流还原后后备索引的划分与原来不同；搜索慢日志只能看设置，日志本身在节点的日志文件里。
 - OpenSearch 没有 API Key；OpenSearch 的安全插件需要管理员证书或 `security_rest_api_access` 角色才能管理账号。
-- 表格浏览的 PIT 游标保活 5 分钟：超过 5 分钟不翻页要从第一页重新查询；用户中途离开时 PIT 由服务器到期回收（最后一页读完会立即关闭）。
+- 表格浏览的 PIT 游标保活 5 分钟：超过 5 分钟不翻页要从第一页重新查询；用户离开后 PIT 由服务器到期回收（最多多占 5 分钟）。
 - 模板节点的「复制名称」复制的是带前缀的引用（`_index_template/<名>`）。

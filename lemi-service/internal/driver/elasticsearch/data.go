@@ -305,7 +305,7 @@ func (c *Conn) browsePIT(ctx context.Context, q driver.DataRequest, target strin
 		return nil, err
 	}
 	if len(hits) < limit || len(last) == 0 {
-		_ = esapi.ClosePIT(ctx, c, pit)
+		// 最后一页：不立即关闭 PIT（用户还可能往回翻，前几页的游标用的是同一个 PIT），由服务器在保活到期后回收
 		return &driver.DataPage{Result: res}, nil
 	}
 	res.HasMore = true

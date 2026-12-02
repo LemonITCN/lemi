@@ -335,6 +335,16 @@ func testDeepPaging(t *testing.T, c *Conn, idx string) {
 	seen := map[string]bool{}
 	q := driver.DataRequest{Table: idx, Limit: 5000, OrderBy: "g:asc"}
 	pages := 0
+	var cursors []string
+	defer func() {
+		// 读到最后一页之后往回翻：前面的游标仍然可用（PIT 没有被提前关闭）
+		if len(cursors) > 0 {
+			page, err := c.BrowseData(ctx, driver.DataRequest{Table: idx, Limit: 5000, OrderBy: "g:asc", Cursor: cursors[0]})
+			if err != nil || len(page.Result.Rows) != 5000 {
+				t.Fatalf("往回翻页不对：%v", err)
+			}
+		}
+	}()
 	for {
 		page, err := c.BrowseData(ctx, q)
 		if err != nil {
@@ -355,6 +365,7 @@ func testDeepPaging(t *testing.T, c *Conn, idx string) {
 		if r.Cursor == "" {
 			t.Fatal("超过 1 万篇时应给游标")
 		}
+		cursors = append(cursors, r.Cursor)
 		q.Cursor = r.Cursor
 	}
 	if len(seen) != total || pages != 3 {

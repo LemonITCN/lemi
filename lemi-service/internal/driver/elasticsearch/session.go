@@ -649,10 +649,11 @@ func newSearchCont(req *Request, got int, total int64, gte bool) *searchCont {
 	if size <= 0 {
 		return nil
 	}
-	return &searchCont{path: req.Path, query: req.Query, body: body, from: from, fetched: got, total: total, gte: gte, size: size}
+	// 第一页就不满：没有更多
+	return &searchCont{path: req.Path, query: req.Query, body: body, from: from, fetched: got, total: total, gte: gte, size: size, done: got < size}
 }
 
-// more 服务器上还有没取的命中。
+// more 服务器上还有没取的命中（某一批不满即结束；总数是下限时只要没结束就认为还有）。
 func (sc *searchCont) more() bool {
 	if sc == nil || sc.done {
 		return false
@@ -661,8 +662,8 @@ func (sc *searchCont) more() bool {
 	if next >= maxWindow {
 		return false
 	}
-	if sc.gte {
-		return sc.fetched > 0 && sc.fetched%sc.size == 0
+	if sc.gte || sc.total < 0 {
+		return true
 	}
 	return int64(next) < sc.total
 }
