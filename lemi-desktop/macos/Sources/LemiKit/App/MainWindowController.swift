@@ -22,7 +22,9 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         w.tabbingMode = .disallowed
         super.init(window: w)
         w.delegate = self
-        sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
+        // 侧栏：顶部活动栏 + 面板；「连接」（对象树）是第一项，第二轮的报告、定时任务、备份、健康等模块同样注册进来
+        ActivityRegistry.register(ActivityItem(id: "explorer", icon: "database", label: "explorer.title", order: 10, panel: { [sidebar] in sidebar }))
+        sidebarItem = NSSplitViewItem(sidebarWithViewController: SidebarHost(explorer: sidebar))
         sidebarItem.minimumThickness = 200
         sidebarItem.maximumThickness = 560
         sidebarItem.canCollapse = true
