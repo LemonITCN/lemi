@@ -106,5 +106,7 @@ describe('复制为', () => {
   const cols = [{ name: 'id', type: 'INT', kind: 'int' }, { name: 's', type: 'VARCHAR', kind: 'string' }]
   it('INSERT', () => expect(copyAs('insert', cols as any, [['1', "it's"], ['2', null]], { dialect: 'mysql', table: 't' }))
     .toBe("INSERT INTO `t` (`id`, `s`) VALUES (1, 'it''s');\nINSERT INTO `t` (`id`, `s`) VALUES (2, NULL);"))
+  it('UPDATE 的数值键不加引号', () => expect(copyAs('update', cols as any, [['1', 'a']], { dialect: 'mysql', table: 't', keyCols: ['id'], keyRows: [['7']], keyKinds: ['int'] }))
+    .toBe("UPDATE `t` SET `id` = 1, `s` = 'a' WHERE `id` = 7;"))
   it('WHERE', () => expect(copyAs('where', cols as any, [['1', null]], { dialect: 'sqlite' })).toBe('("id" = 1 AND "s" IS NULL)'))
 })

@@ -533,7 +533,7 @@ Act：`{"kind": "toggle_series", "index": 2}`、`{"kind": "toggle_node", "id": "
 
 | 方法 | 参数 | 返回 |
 |---|---|---|
-| `grid.copy` | `{format, columns, rows, table?, db?, language?, dialect?, key?, key_rows?}` | `{text}`。`format`：tsv / csv / json / insert / update / markdown / where（spec §9.1） |
+| `grid.copy` | `{format, columns, rows, table?, db?, language?, dialect?, key?, key_rows?, key_columns?}` | `{text}`。`format`：tsv / csv / json / insert / update / markdown / where（spec §9.1） |
 | `grid.parse_paste` | `{text}` | `{rows: [[...]]}`：识别 Excel/表格软件复制出的 TSV（含引号包裹的多行单元格）、CSV |
 | `grid.cell_text` | `{value, kind}` | `{text, display, style}`：把编码后的单元格（spec §8.5 与 docs/drivers.md 的扩展类型）转成编辑文本与显示文本 |
 | `grid.parse_value` | `{text, kind, nullable, orig?}` | `{value}` 或 `e`：编辑完成时把文本转成提交用的值（十六进制 → 二进制、空串与 NULL 区分、JSON 校验） |
@@ -542,7 +542,7 @@ Act：`{"kind": "toggle_series", "index": 2}`、`{"kind": "toggle_node", "id": "
 补充约定（规则与网页版 lemi-console/src/modules/grid/model.ts、ValueEditor.vue、src/lib/sql.ts 逐字一致）：
 
 - 单元格值一律是服务端的编码（spec §8.5、docs/drivers.md §4）：数字字符串、null、`$bin`、`$trunc`、`$json`、`$ext`、`$none`，另有编辑中的 `{"$default": true}`（写默认值）与 `{"$hex": "…"}`。参数里的 JSON 数值保留原文，不丢精度。
-- `grid.copy`：`columns` 是结果列对象（name、type、kind、origin、table…，列名用 origin 优先）；`rows` 每行只含这些列的值。`language` 为连接的查询语言，给了就以它为准决定 insert / update / where 的标识符引号与字面量（`sql:mysql` 反引号、字符串转义反斜杠；`sql:sqlite` / `sql:postgres` 双引号、只双写单引号；二进制 MySQL `0x…`、SQLite `X'…'`、PostgreSQL `'\x…'::bytea`）；非 SQL 语言（mongo / redis / es）不能复制为这三种格式（`bad_request`）。没给 `language` 时看 `dialect`（mysql 缺省 / sqlite / postgres，也接受 `sql:*`）。数值类列且是数字文本时不加引号。`db` 不参与生成（与网页版一致，只写表名；没给 `table` 时写 `table_name`）。UPDATE / WHERE 的条件：`key` 为键列名，`key_rows` 为每行的原始键值（与 rows 一一对应）；没给 `key_rows` 时若键列在 columns 里就从 rows 取；都没有时写 `/* 条件 */`。
+- `grid.copy`：`columns` 是结果列对象（name、type、kind、origin、table…，列名用 origin 优先）；`rows` 每行只含这些列的值。`language` 为连接的查询语言，给了就以它为准决定 insert / update / where 的标识符引号与字面量（`sql:mysql` 反引号、字符串转义反斜杠；`sql:sqlite` / `sql:postgres` 双引号、只双写单引号；二进制 MySQL `0x…`、SQLite `X'…'`、PostgreSQL `'\x…'::bytea`）；非 SQL 语言（mongo / redis / es）不能复制为这三种格式（`bad_request`）。没给 `language` 时看 `dialect`（mysql 缺省 / sqlite / postgres，也接受 `sql:*`）。数值类列且是数字文本时不加引号。`db` 不参与生成（与网页版一致，只写表名；没给 `table` 时写 `table_name`）。UPDATE / WHERE 的条件：`key` 为键列名，`key_rows` 为每行的原始键值（与 rows 一一对应）；没给 `key_rows` 时若键列在 columns 里就从 rows 取；都没有时写 `/* 条件 */`。UPDATE 条件里的键值按键列的种类写字面量（数值键不加引号）：`key_columns`（与 `key` 一一对应的列描述，至少带 kind）优先，其次 columns 里的同名列，都没有按字符串；网页版同一规则。
 - `grid.parse_paste`：按网页版 parseTSV（引号包住的多行单元格、`""` 转义、去掉末尾多余空行）；引号外没有制表符、有逗号且多数行的逗号数一致时按 CSV（RFC 4180）解析。
 - `grid.cell_text`：`text` 是编辑用文本（NULL 为空串、二进制为 0x 大写十六进制、`$trunc` 取已有部分、`$json` 为两空格缩进的 JSON、`$ext` 为 `v`）；`display` 是单行显示文本（换行变 ↵、二进制显示前 16 字节与长度、截断加 …、超过 300 字截断；`$ext` 按类型：`ObjectId('…')`、`UUID('…')`、`Timestamp(…)`、`Binary(…)`、`Code(…)`、MinKey/MaxKey，日期与数值直接显示 `v`）；`style`：`null`（NULL，灰色斜体）、`special`（二进制、DEFAULT、`$ext`、`$json` 等非普通文本，紫色）、`none`（`$none`，文档里没有这个字段，显示为空）、空串（普通）。
 - `grid.parse_value`：binary 类列（或 `orig` 是 `$bin` / `$hex`）把十六进制（可带 0x 与空白）转成 `{"$bin", "len"}`，非法报错；json 类列校验并压缩（保留数值原文），空文本为空串；数值类列（int / decimal / float / bit / year / bool）空文本在 `nullable` 时为 null、否则报错，非数字文本报错，bool 另接受 true/false；`orig` 是 `$ext` 时按类型校验并包回 `{"$ext": 类型, "v": 规范化文本}`（ObjectId 24 位十六进制，Date 转 UTC 的 `…Z`，Int32/Int64 整数及范围，Double/Decimal128 数字，UUID 格式）；`orig` 是 `$json` 或 kind 为 document / object 时按 JSON 解析成 `{"$json": 值}`；其余原样返回文本（空文本就是空串，与 NULL 区分；置 NULL 由界面的「置为 NULL」直接给 null）。
