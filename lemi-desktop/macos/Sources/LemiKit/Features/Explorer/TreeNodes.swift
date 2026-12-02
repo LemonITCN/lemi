@@ -1,0 +1,193 @@
+import AppKit
+
+/// 对象树的节点：服务器 → 工作空间 → （文件夹）→ 连接 → /nav 通用对象树（docs/drivers.md §3）。
+class TreeNode: NSObject {
+    weak var parent: TreeNode?
+    /// nil 表示还没加载
+    var children: [TreeNode]?
+    var loading = false
+    var error: String?
+    var key: String { "" }
+    var server: String { "" }
+    var title: String { "" }
+    var expandable: Bool { false }
+}
+
+final class ServerNode: TreeNode {
+    let id: String
+    init(_ id: String) { self.id = id }
+    override var key: String { "s:" + id }
+    override var server: String { id }
+    var info: ServerInfo? { Store.shared.server(id) }
+    override var title: String { info?.name ?? id }
+    override var expandable: Bool { true }
+}
+
+final class WorkspaceNode: TreeNode {
+    let sid: String, ws: String
+    init(_ s: String, _ w: String) { sid = s; ws = w }
+    override var key: String { "w:\(sid):\(ws)" }
+    override var server: String { sid }
+    override var title: String { Store.shared.server(sid)?.workspace(ws)?.name ?? ws }
+    override var expandable: Bool { true }
+}
+
+final class FolderNode: TreeNode {
+    let sid: String, ws: String, name: String
+    init(_ s: String, _ w: String, _ n: String) { sid = s; ws = w; name = n }
+    override var key: String { "f:\(sid):\(ws):\(name)" }
+    override var server: String { sid }
+    override var title: String { name }
+    override var expandable: Bool { true }
+}
+
+final class ConnNode: TreeNode {
+    let sid: String, ws: String, connId: String
+    init(_ s: String, _ w: String, _ c: String) { sid = s; ws = w; connId = c }
+    override var key: String { "c:\(sid):\(connId)" }
+    override var server: String { sid }
+    var conn: Conn? { Store.shared.server(sid)?.conn(connId) }
+    override var title: String { conn?.name ?? connId }
+    override var expandable: Bool { true }
+}
+
+final class NavNode: TreeNode {
+    let sid: String, ws: String, connId: String
+    let node: JSON
+    init(_ s: String, _ w: String, _ c: String, _ n: JSON) { sid = s; ws = w; connId = c; node = n }
+    override var key: String { "n:\(sid):\(connId):" + node["key"].str }
+    override var server: String { sid }
+    override var title: String { node["name"].str }
+    override var expandable: Bool { node["expandable"].boolValue }
+    var kind: String { node["kind"].str }
+    var actions: [String] { node["actions"].stringArray }
+    var ref: JSON { node["ref"] }
+    var path: JSON { node["path"] }
+    var db: String { ref["db"].string ?? path[0].str }
+    var catalog: String { ref["catalog"].str }
+    var objectName: String { ref["table"].string ?? node["name"].str }
+    var objectType: String { ref["type"].string ?? kind }
+    /// 下一页游标（Redis 键、超大库）
+    var nextCursor = ""
+}
+
+/// 「加载更多」
+final class MoreNode: TreeNode {
+    override var title: String { tr("mac.tree.loadMore") }
+}
+
+/// 提示行（需要登录、加载失败等）。
+final class InfoNode: TreeNode {
+    let text: String
+    let isError: Bool
+    let action: (() -> Void)?
+    init(_ t: String, error: Bool = false, action: (() -> Void)? = nil) { text = t; isError = error; self.action = action }
+    override var title: String { text }
+}
+
+/// 对象树的一行。
+final class TreeCell: NSTableCellView {
+    private let strip = ColorView()
+    private let icon = NSImageView()
+    private let name = NSTextField.label("", font: Theme.font)
+    private let detail = NSTextField.label("", font: Theme.smallFont, color: .tertiaryLabelColor)
+    private let badges = NSStackView()
+    private let dot = Dot(color: .clear, size: 7)
+    private let spin = spinner()
+
+    init() {
+        super.init(frame: .zero)
+        strip.translatesAutoresizingMaskIntoConstraints = false
+        strip.widthAnchor.constraint(equalToConstant: 3).isActive = true
+        strip.heightAnchor.constraint(equalToConstant: Theme.s(14)).isActive = true
+        strip.cornerRadius = 1.5
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.widthAnchor.constraint(equalToConstant: Theme.s(16)).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: Theme.s(16)).isActive = true
+        name.lineBreakMode = .byTruncatingTail
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        detail.setContentCompressionResistancePriority(.init(200), for: .horizontal)
+        detail.lineBreakMode = .byTruncatingTail
+        badges.orientation = .horizontal
+        badges.spacing = 4
+        let row = hstack([strip, icon, name, detail, spacer(), badges, dot, spin], spacing: 5)
+        textField = name
+        imageView = icon
+        pin(row, insets: NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 6))
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func configure(_ n: TreeNode) {
+        strip.isHidden = true
+        badges.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        dot.isHidden = true
+        detail.stringValue = ""
+        name.font = Theme.font
+        name.textColor = .labelColor
+        icon.contentTintColor = .secondaryLabelColor
+        toolTip = nil
+        if n.loading { spin.startAnimation(nil) } else { spin.stopAnimation(nil) }
+        switch n {
+        case let s as ServerNode:
+            let info = s.info
+            icon.image = Icons.image(info?.isLocal == true ? "monitor" : "server", size: Theme.s(15))
+            name.stringValue = s.title
+            name.font = Theme.boldFont
+            dot.isHidden = false
+            dot.color = Sidebar.stateColor(info?.state ?? "")
+            dot.toolTip = Sidebar.stateText(info)
+            if let u = info?.user["display_name"].string ?? info?.user["username"].string, info?.isLocal == false { detail.stringValue = u }
+            if info?.isLocal == true, Store.shared.service["enabled"].boolValue { badges.addArrangedSubview(Badge(tr("mac.service.on"), color: Palette.color("success"))) }
+        case let w as WorkspaceNode:
+            icon.image = Icons.image("board", size: Theme.s(15))
+            name.stringValue = w.title
+            if let role = Store.shared.server(w.sid)?.workspace(w.ws)?.myRole, !role.isEmpty { detail.stringValue = tr("mac.role." + role) }
+        case let f as FolderNode:
+            icon.image = Icons.image("folder", size: Theme.s(15))
+            name.stringValue = f.name
+        case let c as ConnNode:
+            let conn = c.conn
+            let fileBased = Store.shared.server(c.sid)?.driver(conn?.driver ?? "")?.fileBased ?? false
+            icon.image = Icons.image(Icons.driverIcon(conn?.driver ?? "", fileBased: fileBased), size: Theme.s(15))
+            name.stringValue = c.title
+            if let color = conn?.color, !color.isEmpty, let nc = NSColor(hex: color) { strip.isHidden = false; strip.color = nc }
+            if conn?.isProd == true { strip.isHidden = false; strip.color = Palette.color("prod_border") }
+            if let env = conn?.env, !env.isEmpty {
+                let col = env == "prod" ? Palette.color("danger") : (env == "test" ? Palette.color("env_test") : Palette.color("env_dev"))
+                badges.addArrangedSubview(Badge(tr("explorer.env." + env), color: col))
+            }
+            if conn?.readOnly == true || conn?.access == "read" {
+                let l = NSImageView(image: Icons.image("lock", size: Theme.s(11)))
+                l.contentTintColor = .tertiaryLabelColor
+                badges.addArrangedSubview(l)
+            }
+            if let h = Store.shared.server(c.sid)?.health[c.ws]?[c.connId] {
+                dot.isHidden = false
+                dot.color = Palette.color("health." + (h["status"].str == "up" ? "up" : (h["status"].str == "down" ? "down" : (h["status"].str == "partial" ? "partial" : "none"))))
+                dot.toolTip = h["error"].string ?? (h["latency_ms"].int.map { "\($0) ms" })
+            }
+            toolTip = conn?.raw["notes"].string
+        case let v as NavNode:
+            let ic = v.node["icon"].string ?? v.kind
+            icon.image = Icons.image(Icons.has(ic) ? ic : (v.kind == "folder" ? "folder" : "table"), size: Theme.s(14))
+            name.stringValue = v.title
+            detail.stringValue = v.node["detail"].str
+            if !v.node["badge"].str.isEmpty { badges.addArrangedSubview(Badge(v.node["badge"].str)) }
+            toolTip = v.node["comment"].string.flatMap { $0.isEmpty ? nil : $0 }
+            if !(v.node["comment"].str.isEmpty) && detail.stringValue.isEmpty { detail.stringValue = v.node["comment"].str }
+        case is MoreNode:
+            icon.image = Icons.image("more", size: Theme.s(14))
+            name.stringValue = n.title
+            name.textColor = Palette.color("accent")
+        case let i as InfoNode:
+            icon.image = Icons.image(i.isError ? "warning" : "info", size: Theme.s(13), color: i.isError ? Palette.color("danger") : nil)
+            name.stringValue = i.text
+            name.font = Theme.smallFont
+            name.textColor = i.isError ? Palette.color("danger") : (i.action != nil ? Palette.color("accent") : .secondaryLabelColor)
+            toolTip = i.text
+        default:
+            name.stringValue = n.title
+        }
+        if let e = n.error, !(n is InfoNode) { toolTip = e }
+    }
+}

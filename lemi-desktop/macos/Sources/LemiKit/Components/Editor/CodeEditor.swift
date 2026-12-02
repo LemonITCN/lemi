@@ -16,6 +16,10 @@ public final class CodeEditor: NSView, NSTextViewDelegate {
     public var completionContext: (() -> JSON?)?
     public var onChange: (() -> Void)?
     public var onSelectionChange: (() -> Void)?
+    /// 单行输入（表格的 WHERE / ORDER BY 框）：回车时调用它而不是换行
+    public var onSubmitLine: (() -> Void)?
+    /// 补全时拼在文本前面的语句（例如 "SELECT * FROM t WHERE "），让核心按完整语句补全列名
+    public var completionPrefix = ""
     /// 只读查看（DDL、工具卡片里的 SQL）
     public var isEditable: Bool { get { textView.isEditable } set { textView.isEditable = newValue } }
 
@@ -396,6 +400,7 @@ public final class CodeTextView: NSTextView {
 
     public override func insertNewline(_ sender: Any?) {
         if let c = editor?.completion, c.isVisible { c.accept(); return }
+        if let f = editor?.onSubmitLine { f(); return }
         editor?.insertNewlineWithIndent()
     }
 

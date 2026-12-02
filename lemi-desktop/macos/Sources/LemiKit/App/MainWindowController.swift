@@ -1,0 +1,321 @@
+import AppKit
+
+/// 主窗口（docs/desktop.md §9.2）：左侧对象树、中间多标签工作区、右侧智能体面板（可收起、拖宽，挤压主区）、底部状态栏。
+/// 窗口标题显示当前服务器 / 连接 / 库；生产连接红框在工作区里画。
+public final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSSplitViewDelegate {
+    let split = NSSplitViewController()
+    let sidebar = Sidebar()
+    let workspaceVC = WorkspaceViewController()
+    let agent = AgentPanel()
+    let statusBar = StatusBarView()
+    private var sidebarItem: NSSplitViewItem!
+    private var aiItem: NSSplitViewItem!
+    private let coreBanner = CoreBannerView()
+    var onCloseRequest: (() -> Void)?
+
+    public init(offscreen: Bool = false) {
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1360, height: 860),
+                         styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: offscreen)
+        w.title = "Lemi"
+        w.minSize = NSSize(width: 900, height: 560)
+        w.isReleasedWhenClosed = false
+        w.tabbingMode = .disallowed
+        super.init(window: w)
+        w.delegate = self
+        sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
+        sidebarItem.minimumThickness = 200
+        sidebarItem.maximumThickness = 560
+        sidebarItem.canCollapse = true
+        let mainItem = NSSplitViewItem(viewController: workspaceVC)
+        mainItem.minimumThickness = 360
+        aiItem = NSSplitViewItem(viewController: agent)
+        aiItem.minimumThickness = 300
+        aiItem.maximumThickness = 900
+        aiItem.canCollapse = true
+        aiItem.holdingPriority = .init(260)
+        split.splitViewItems = [sidebarItem, mainItem, aiItem]
+        split.splitView.dividerStyle = .thin
+        split.splitView.autosaveName = offscreen ? nil : "LemiMainSplit"
+        let st = ClientSettings.shared
+        aiItem.isCollapsed = !(st.raw["ai_open"].bool ?? false)
+
+        let container = NSViewController()
+        let root = NSView()
+        let v = vstack([coreBanner, split.view, statusBar], spacing: 0)
+        for x in v.arrangedSubviews { x.translatesAutoresizingMaskIntoConstraints = false; x.widthAnchor.constraint(equalTo: v.widthAnchor).isActive = true }
+        split.view.setContentHuggingPriority(.init(1), for: .vertical)
+        root.pin(v)
+        container.view = root
+        container.addChild(split)
+        w.contentViewController = container
+        w.setContentSize(NSSize(width: 1360, height: 860))
+        if !offscreen {
+            w.setFrameAutosaveName("LemiMainWindow")
+            if !w.setFrameUsingName("LemiMainWindow") { w.center() }
+        }
+        if #available(macOS 11.0, *) { w.toolbarStyle = .unified }
+        let tb = NSToolbar(identifier: "LemiMain")
+        tb.delegate = self
+        tb.displayMode = .iconOnly
+        tb.allowsUserCustomization = false
+        w.toolbar = tb
+        coreBanner.isHidden = true
+        coreBanner.onRestart = { [weak self] in self?.restartCore() }
+        Core.shared.stateChanged.on(self) { [weak self] s in self?.coreStateChanged(s) }
+        TabManager.shared.activeChanged.on(self) { [weak self] in self?.updateTitle() }
+        updateTitle()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    // MARK: 标题
+
+    func updateTitle() {
+        guard let w = window else { return }
+        var parts: [String] = []
+        if let t = TabManager.shared.active {
+            parts.append(Store.shared.server(t.server)?.name ?? "")
+            if let c = t.conn { parts.append(c.name) }
+            if let db = t.params["database"].string, !db.isEmpty { parts.append(db) }
+        } else if let n = sidebar.isViewLoaded ? sidebar.selectedNode : nil {
+            parts.append(Store.shared.server(n.server)?.name ?? "")
+        }
+        w.title = "Lemi"
+        if #available(macOS 11.0, *) { w.subtitle = parts.filter { !$0.isEmpty }.joined(separator: " / ") }
+    }
+
+    // MARK: 工具栏
+
+    private static let newConsoleID = NSToolbarItem.Identifier("lemi.newConsole")
+    private static let aiID = NSToolbarItem.Identifier("lemi.ai")
+    private static let newConnID = NSToolbarItem.Identifier("lemi.newConnection")
+
+    public func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        var ids: [NSToolbarItem.Identifier] = [.toggleSidebar]
+        if #available(macOS 11.0, *) { ids.append(.sidebarTrackingSeparator) }
+        ids += [MainWindowController.newConnID, .flexibleSpace, MainWindowController.newConsoleID, MainWindowController.aiID]
+        return ids
+    }
+    public func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarDefaultItemIdentifiers(toolbar) }
+
+    public func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        let item = NSToolbarItem(itemIdentifier: id)
+        switch id {
+        case MainWindowController.newConsoleID:
+            item.label = tr("explorer.newConsole")
+            item.toolTip = tr("explorer.newConsole") + " (⌘T)"
+            item.image = Icons.image("terminal", size: 17)
+            item.action = #selector(newConsole(_:))
+        case MainWindowController.aiID:
+            item.label = tr("agent.title")
+            item.toolTip = tr("agent.title") + " (⌘J)"
+            item.image = Icons.image("assistant", size: 17)
+            item.action = #selector(toggleAIPanel(_:))
+        case MainWindowController.newConnID:
+            item.label = tr("explorer.newConnection")
+            item.toolTip = tr("explorer.newConnection")
+            item.image = Icons.image("plus", size: 16)
+            item.action = #selector(newConnection(_:))
+        default: return nil
+        }
+        item.target = self
+        if #available(macOS 11.0, *) { item.isBordered = true }
+        return item
+    }
+
+    // MARK: 命令
+
+    @objc func toggleAIPanel(_ sender: Any?) {
+        aiItem.animator().isCollapsed.toggle()
+        ClientSettings.shared.update(["ai_open": JSON(!aiItem.isCollapsed)])
+        if !aiItem.isCollapsed { agent.composer.focus() }
+    }
+
+    var aiOpen: Bool { !aiItem.isCollapsed }
+
+    func setAIOpen(_ open: Bool) { aiItem.isCollapsed = !open }
+
+    @objc func toggleSidebarPanel(_ sender: Any?) { split.toggleSidebar(sender) }
+
+    /// 新建控制台：当前选中的连接或当前标签的连接。
+    @objc func newConsole(_ sender: Any?) {
+        if let v = sidebar.selectedNode as? NavNode, let c = v.conn { Open.console(v.sid, v.ws, c, db: v.db, catalog: v.catalog); return }
+        if let c = sidebar.selectedNode as? ConnNode, let conn = c.conn { Open.console(c.sid, c.ws, conn); return }
+        if let t = TabManager.shared.active, let c = t.conn { Open.console(t.server, t.workspace, c, db: t.params["database"].str, catalog: t.params["catalog"].str); return }
+        Toast.show(tr("mac.console.pickConnection"), in: window)
+    }
+
+    @objc func newConnection(_ sender: Any?) { sidebar.newConnectionAction(sender) }
+    @objc func addServer(_ sender: Any?) { ServerSheets.addServer(window: window) }
+    @objc func refreshTree(_ sender: Any?) { sidebar.refreshAll() }
+
+    @objc func closeTab(_ sender: Any?) {
+        if let id = TabManager.shared.activeID { Task { await TabManager.shared.close(id) } } else { window?.performClose(sender) }
+    }
+    @objc func nextTab(_ sender: Any?) { TabManager.shared.next(1) }
+    @objc func previousTab(_ sender: Any?) { TabManager.shared.next(-1) }
+
+    @objc func openSQLFile(_ sender: Any?) {
+        guard let w = window else { return }
+        let p = NSOpenPanel()
+        p.allowedFileTypes = ["sql", "txt"]
+        p.beginSheetModal(for: w) { [weak self] r in
+            guard r == .OK, let url = p.url else { return }
+            MainActor.assumeIsolated { self?.openFileInConsole(url.path) }
+        }
+    }
+
+    /// 在控制台打开 .sql 文件：用当前上下文的连接。
+    func openFileInConsole(_ path: String) {
+        var target: (String, String, Conn)?
+        if let t = TabManager.shared.active, let c = t.conn { target = (t.server, t.workspace, c) }
+        if target == nil, let c = sidebar.selectedNode as? ConnNode, let conn = c.conn { target = (c.sid, c.ws, conn) }
+        if target == nil, let l = Store.shared.local {
+            for (ws, list) in l.conns { if let c = list.first { target = (l.id, ws, c); break } }
+        }
+        guard let (s, ws, c) = target else { Toast.show(tr("mac.console.pickConnection"), in: window); return }
+        let tab = Open.console(s, ws, c, title: (path as NSString).lastPathComponent)
+        (tab.controller as? ConsoleTab)?.loadFile(path)
+        ClientSettings.shared.addRecentFile(path)
+    }
+
+    @objc func zoomInApp(_ sender: Any?) { stepZoom(1) }
+    @objc func zoomOutApp(_ sender: Any?) { stepZoom(-1) }
+    @objc func zoomResetApp(_ sender: Any?) { ClientSettings.shared.update(["zoom": 1]); Theme.setZoom(1) }
+
+    private func stepZoom(_ d: Int) {
+        let steps = Theme.zoomSteps.map { Double($0) / 100 }
+        let cur = steps.enumerated().min { abs($0.element - Double(Theme.zoom)) < abs($1.element - Double(Theme.zoom)) }?.offset ?? 4
+        let z = steps[max(0, min(steps.count - 1, cur + d))]
+        ClientSettings.shared.update(["zoom": JSON(z)])
+        Theme.setZoom(CGFloat(z))
+    }
+
+    @objc func setAppearanceSystem(_ sender: Any?) { setAppearance("system") }
+    @objc func setAppearanceLight(_ sender: Any?) { setAppearance("light") }
+    @objc func setAppearanceDark(_ sender: Any?) { setAppearance("dark") }
+    private func setAppearance(_ m: String) {
+        ClientSettings.shared.update(["theme": JSON(m)])
+        Theme.applyAppearance(m)
+    }
+
+    @objc func showPreferences(_ sender: Any?) { PreferencesWindowController.show(page: "general", server: Store.shared.context?.server ?? "local") }
+
+    public func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(toggleAIPanel(_:)): item.state = aiItem.isCollapsed ? .off : .on; return true
+        case #selector(setAppearanceSystem(_:)): item.state = ClientSettings.shared.theme == "system" ? .on : .off
+        case #selector(setAppearanceLight(_:)): item.state = ClientSettings.shared.theme == "light" ? .on : .off
+        case #selector(setAppearanceDark(_:)): item.state = ClientSettings.shared.theme == "dark" ? .on : .off
+        case #selector(nextTab(_:)), #selector(previousTab(_:)): return TabManager.shared.tabs.count > 1
+        default: break
+        }
+        return true
+    }
+
+    // MARK: 关闭窗口与核心状态
+
+    public func windowShouldClose(_ sender: NSWindow) -> Bool {
+        onCloseRequest?()
+        return false
+    }
+
+    public func windowDidResize(_ notification: Notification) { statusBar.needsLayout = true }
+
+    private func coreStateChanged(_ s: Core.State) {
+        switch s {
+        case .exited(let msg):
+            coreBanner.show(msg + (Core.shared.stderrTail.isEmpty ? "" : "\n" + Core.shared.stderrTail.components(separatedBy: "\n").suffix(3).joined(separator: "\n")))
+        case .ready, .starting: coreBanner.isHidden = true
+        default: break
+        }
+        statusBar.refresh()
+    }
+
+    private func restartCore() {
+        coreBanner.isHidden = true
+        Task { await LemiApp.delegate?.restartCore() }
+    }
+}
+
+/// 核心意外退出时窗口顶部的提示条（「核心已退出」+「重新启动」）。
+final class CoreBannerView: ColorView {
+    var onRestart: (() -> Void)?
+    private let label = NSTextField.wrapping("", font: Theme.font, color: .white, width: 800)
+    init() {
+        super.init(frame: .zero)
+        color = Palette.color("danger")
+        let btn = Button(title: tr("mac.core.restart")) { [weak self] in self?.onRestart?() }
+        btn.controlSize = .small
+        pin(hstack([NSImageView(image: Icons.image("warning", size: 15, color: .white)), label, spacer(), btn], spacing: 8),
+            insets: NSEdgeInsets(top: 6, left: 12, bottom: 6, right: 12))
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    func show(_ text: String) { label.stringValue = text; isHidden = false }
+}
+
+/// 状态栏：各服务器状态、对外服务状态、正在运行的任务（docs/desktop.md §9.2）。
+final class StatusBarView: ColorView {
+    private let servers = NSStackView()
+    private let service = NSTextField.label("", font: Theme.smallFont, color: .secondaryLabelColor)
+    private let tasks = NSTextField.label("", font: Theme.smallFont, color: .secondaryLabelColor)
+    private let taskSpin = spinner()
+    private let zoom = NSTextField.label("", font: Theme.smallFont, color: .tertiaryLabelColor)
+
+    init() {
+        super.init(frame: .zero)
+        color = .windowBackgroundColor
+        borderColor = .separatorColor
+        borderEdges = .minY
+        servers.orientation = .horizontal
+        servers.spacing = 12
+        let row = hstack([servers, spacer(), taskSpin, tasks, service, zoom], spacing: 12)
+        pin(row, insets: NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 10))
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(equalToConstant: Theme.s(22)).isActive = true
+        Store.shared.serversChanged.on(self) { [weak self] in self?.refresh() }
+        Store.shared.serviceChanged.on(self) { [weak self] _ in self?.refresh() }
+        Activity.shared.changed.on(self) { [weak self] in self?.refresh() }
+        Theme.changed.on(self) { [weak self] in self?.refresh() }
+        refresh()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func refresh() {
+        servers.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if case .exited = Core.shared.state {
+            servers.addArrangedSubview(hstack([Dot(color: Palette.color("danger")), NSTextField.label(tr("mac.core.exited"), font: Theme.smallFont, color: Palette.color("danger"))], spacing: 4))
+        }
+        for s in Store.shared.servers {
+            let d = Dot(color: Sidebar.stateColor(s.state))
+            let l = NSTextField.label(s.name, font: Theme.smallFont, color: .secondaryLabelColor)
+            let h = hstack([d, l], spacing: 4)
+            h.toolTip = Sidebar.stateText(s)
+            servers.addArrangedSubview(h)
+        }
+        let svc = Store.shared.service
+        if svc["enabled"].boolValue {
+            let urls = svc["urls"].stringArray
+            service.stringValue = tr("mac.service.statusOn", ["addr": urls.first ?? svc["listen"].str])
+            service.textColor = Palette.color("success")
+        } else if !svc["error"].str.isEmpty {
+            service.stringValue = tr("mac.service.statusError")
+            service.toolTip = svc["error"].str
+            service.textColor = Palette.color("danger")
+        } else {
+            service.stringValue = ""
+        }
+        let acts = Activity.shared.items
+        let ai = AgentHub.shared.runningCount
+        var parts: [String] = []
+        if !acts.isEmpty {
+            let a = acts[0]
+            let pct = a.total > 0 ? " \(Int(a.done / a.total * 100))%" : ""
+            parts.append(acts.count == 1 ? a.title + pct : tr("mac.status.tasks", n: acts.count))
+        }
+        if ai > 0 { parts.append(tr("mac.status.aiRunning", n: ai)) }
+        tasks.stringValue = parts.joined(separator: " · ")
+        if parts.isEmpty { taskSpin.stopAnimation(nil) } else { taskSpin.startAnimation(nil) }
+        zoom.stringValue = abs(Theme.zoom - 1) > 0.01 ? "\(Int((Theme.zoom * 100).rounded()))%" : ""
+    }
+}

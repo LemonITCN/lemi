@@ -29,9 +29,11 @@ final class CompletionController: NSObject, NSTableViewDataSource, NSTableViewDe
         seq += 1
         let my = seq
         var p = ctx
+        let prefix = ed.completionPrefix
+        let shift = (prefix as NSString).length
         p["language"] = JSON(ed.language)
-        p["text"] = JSON(ed.string)
-        p["pos"] = JSON(ed.cursor)
+        p["text"] = JSON(prefix + ed.string)
+        p["pos"] = JSON(shift + ed.cursor)
         p["explicit"] = JSON(explicit)
         Task { @MainActor [weak self] in
             guard let r = try? await Core.shared.call("lang.complete", p), let self, self.seq == my else { return }
@@ -40,8 +42,8 @@ final class CompletionController: NSObject, NSTableViewDataSource, NSTableViewDe
                 list.sort { ($0["sort"].double ?? 0) < ($1["sort"].double ?? 0) }
             }
             self.items = list
-            self.from = r["from"].int ?? ed.cursor
-            self.to = r["to"].int ?? ed.cursor
+            self.from = max(0, (r["from"].int ?? (shift + ed.cursor)) - shift)
+            self.to = max(0, (r["to"].int ?? (shift + ed.cursor)) - shift)
             if list.isEmpty { self.hide() } else { self.show() }
         }
     }
