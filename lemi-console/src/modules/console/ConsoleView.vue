@@ -20,7 +20,7 @@ import { fetchCompletion } from '@/lib/meta'
 import { editorBasics } from '@/lib/cm'
 import { dialectOf, isRelational, languageOf, modelOf } from '@/lib/dialect'
 import { cellsToDoc, compactJSON, rowsToDocs } from '@/lib/cells'
-import { languageFor } from '@/drivers'
+import { driverUI, languageFor } from '@/drivers'
 import { api, ApiError } from '@/api/client'
 import { useConns } from '@/stores/conns'
 import { useTabs } from '@/stores/tabs'
@@ -28,7 +28,7 @@ import { useToast } from '@/stores/toast'
 import { useUI } from '@/stores/ui'
 import { confirmDialog } from '@/lib/confirm'
 import { registerTabState, unregisterTabState } from '@/stores/tabstate'
-import { errorText, i18n } from '@/i18n'
+import { errorText, i18n, isZh } from '@/i18n'
 import { plainText } from '@/modules/grid/model'
 import ExplainTree from '@/components/code/ExplainTree.vue'
 import { openExport } from '@/modules/dataio/open'
@@ -82,7 +82,10 @@ async function openSession() {
   readOnly.value = r.read_only
   inTx.value = false
   if (r.language) sessionLang.value = r.language
-  if (r.database && !database.value) database.value = r.database
+  if (r.database && !database.value) {
+    database.value = r.database
+    loadCompletion() // 补全按会话所在的库取（ES 的库固定为 _）
+  }
 }
 
 async function withSession<T>(fn: () => Promise<T>): Promise<T> {
@@ -118,6 +121,12 @@ async function run(all = false, sqlOverride?: string) {
     const stmts = lang.value.split(sql)
     const dangerous = stmts.some((s) => /^\s*(drop|truncate)\b/i.test(s.text) || /^\s*(update|delete)\b(?![\s\S]*\bwhere\b)/i.test(s.text))
     if (dangerous && !(await confirmDialog({ title: t('console.prodDanger'), message: t('console.prodDangerHint', { name: conn.value.name }), danger: true, okText: t('console.runAnyway') }))) return
+  }
+  // 语言登记了需要确认的语句（例如 ES 删除索引）：任何环境都先确认
+  const danger = lang.value.danger
+  if (danger) {
+    const reasons = [...new Set(lang.value.split(sql).map((s) => danger(s.text)).filter(Boolean))]
+    if (reasons.length && !(await confirmDialog({ title: t('console.dangerTitle'), message: t('console.dangerHint', { name: conn.value?.name || '', reasons: reasons.join(isZh() ? '；' : '; ') }), danger: true, okText: t('console.runAnyway') }))) return
   }
   running.value = true
   explain.value = null
@@ -236,8 +245,17 @@ const lastRowsResult = computed(() => {
   return -1
 })
 function docMenu(row: number): MenuItem[] {
-  if (!isDocRows.value || activeResult.value !== lastRowsResult.value) return []
-  return [{ label: t('console.viewDocument'), icon: 'code', run: () => showDocument(row) }]
+  const items: MenuItem[] = []
+  if (isDocRows.value && activeResult.value === lastRowsResult.value) items.push({ label: t('console.viewDocument'), icon: 'code', run: () => showDocument(row) })
+  // 驱动的行菜单（例如 ES 的整篇文档编辑）
+  const r = cur.value
+  const hook = conn.value ? driverUI(conn.value.driver)?.rowMenu : undefined
+  if (hook && r?.kind === 'rows' && r.rows && row < r.rows.length) {
+    const cells = Object.fromEntries((r.columns || []).map((c, i) => [c.name, r.rows![row][i]]))
+    items.push(...hook({ conn: conn.value!, db: r.editable?.db || database.value, table: r.editable?.table || '', catalog: catalog.value || undefined, row: cells,
+      keyCols: r.editable?.key || [], editable: !!r.editable?.ok && !readOnly.value, reload: () => { run(false, r.statement) } }))
+  }
+  return items
 }
 async function showDocument(row: number) {
   try {

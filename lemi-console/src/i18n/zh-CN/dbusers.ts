@@ -18,4 +18,5 @@ export default {
   err: { user: '请填写用户名', password: '口令至少 {n} 位', privs: '请至少选择一项权限', field: '请填写「{field}」' },
   // 通用账号页（MySQL 以外的驱动）
   detail: '授权与规则', noDetail: '没有授权或规则', copyDetail: '复制授权与规则', opDone: '已完成：{op}', stepFailed: '第 {n} 步失败（前 {applied} 步已执行）：{err}',
+  resultTitle: '执行结果', resultHint: '下面的内容只显示这一次，关闭后无法再查看，请立即复制保存。',
 }

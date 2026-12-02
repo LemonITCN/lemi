@@ -21,7 +21,7 @@ describe('语言登记与分派', () => {
     const mysql = languageFor('sql:mysql')
     expect(mysql.sql).toBe(true)
     expect(await mysql.format!('select a from t where b = 1')).toMatch(/^SELECT\s+a\s+FROM\s+t\s+WHERE\s+b = 1$/)
-    for (const l of ['sql:postgres', 'mongo', 'redis', 'es']) expect(languageFor(l).format, l).toBeUndefined()
+    for (const l of ['sql:postgres', 'mongo', 'redis']) expect(languageFor(l).format, l).toBeUndefined()
     expect(languageFor('mongo').sql).toBeFalsy()
     expect(languageFor('sql:postgres').sql).toBe(true)
   })
