@@ -38,6 +38,8 @@ type Family struct {
 	Programs []string
 	// Pick 按服务器产品与版本从候选版本（已按版本号升序、都有本平台的包）里选一个；为 nil 时用最新的。
 	Pick func(cands []*Version, product, serverVersion string) (*Version, []string, error)
+	// Verify 可选：解压后、标记安装完成前在本机检查一次（例如运行 --version），出错时不算装好。dir 是解压目录。
+	Verify func(ctx context.Context, dir string, v *Version, platform string) error
 }
 
 var (
@@ -241,6 +243,11 @@ func (m *Manager) InstallFamily(ctx context.Context, family string, v *Version, 
 			return nil, fmt.Errorf("%s 工具包里缺少 bin/%s", f.Name, exeName(name, platform))
 		}
 		_ = os.Chmod(p, 0o755)
+	}
+	if f.Verify != nil {
+		if err := f.Verify(ctx, stage, v, platform); err != nil {
+			return nil, err
+		}
 	}
 	if err := os.WriteFile(filepath.Join(stage, ".lemi-ok"), []byte(file.SHA256+"\n"), 0o600); err != nil {
 		return nil, err

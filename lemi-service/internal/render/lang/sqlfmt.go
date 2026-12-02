@@ -199,7 +199,14 @@ func formatSQL(src string, d dialect, o FormatOptions) string {
 			ti++
 		}
 		var text string
-		if i0 < ti && toks[i0].s == st.s && toks[ti-1].e == st.e {
+		meta := d == dPostgres && strings.HasPrefix(src[st.s:st.e], "\\")
+		if meta {
+			// psql 反斜杠元命令（\connect、\set …）到行尾为止，原样保留、不加分号
+			text = src[st.s:st.e]
+			for ti < len(toks) && toks[ti].s < st.e {
+				ti++
+			}
+		} else if i0 < ti && toks[i0].s == st.s && toks[ti-1].e == st.e {
 			text = f.statement(toks[i0:ti])
 		} else {
 			// 记号边界与切分结果对不上（不应发生）：原样保留这条语句
@@ -208,7 +215,7 @@ func formatSQL(src string, d dialect, o FormatOptions) string {
 				ti++
 			}
 		}
-		if st.term {
+		if st.term && !meta {
 			text += f.terminator(toks, ti, text)
 		}
 		if len(pendingCmt) > 0 {

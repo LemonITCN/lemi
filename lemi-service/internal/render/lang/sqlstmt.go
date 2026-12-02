@@ -12,15 +12,19 @@ type sqlStmt struct {
 	term bool
 }
 
-// sqlStatements 切分语句：MySQL / SQLite 复用 internal/sqlsplit（与执行时同一套规则），PostgreSQL 按记号切分
-// （美元引号、E'…' 转义字符串、嵌套块注释已由词法处理；BEGIN ATOMIC … END 里的分号不切断）。
+// sqlStatements 切分语句：MySQL / SQLite / PostgreSQL 都复用 internal/sqlsplit（与服务端执行时同一套规则；
+// PostgreSQL 与 psql 一致：美元引号、E'…'、嵌套块注释、BEGIN ATOMIC、括号里的分号、反斜杠元命令自成一条）。
+// 其他方言（目前没有）按记号切分。
 func sqlStatements(src string, d dialect, toks []stok) []sqlStmt {
 	var out []sqlStmt
 	switch d {
-	case dMySQL, dSQLite:
+	case dMySQL, dSQLite, dPostgres:
 		dl := sqlsplit.MySQL
-		if d == dSQLite {
+		switch d {
+		case dSQLite:
 			dl = sqlsplit.SQLite
+		case dPostgres:
+			dl = sqlsplit.Postgres
 		}
 		for _, st := range sqlsplit.Split(src, dl) {
 			out = append(out, sqlStmt{int(st.StartOffset), int(st.EndOffset), st.Terminated})

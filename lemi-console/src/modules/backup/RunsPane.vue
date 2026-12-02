@@ -59,7 +59,7 @@ onBeforeUnmount(() => { off(); if (timer) clearTimeout(timer) })
     <div class="filters">
       <select :value="connFilter" class="lm-select" @change="emit('filter', { connection: ($event.target as HTMLSelectElement).value, plan: '' })">
         <option value="">{{ $t('backup.allConns') }}</option>
-        <option v-for="c in conns.list.filter((x) => x.driver === 'mysql' || x.driver === 'sqlite')" :key="c.id" :value="c.id">{{ c.name }}</option>
+        <option v-for="c in conns.list.filter((x) => (conns.driver(x.driver)?.methods?.length || 0) > 0)" :key="c.id" :value="c.id">{{ c.name }}</option>
       </select>
       <select :value="planFilter" class="lm-select" @change="emit('filter', { connection: connFilter, plan: ($event.target as HTMLSelectElement).value })">
         <option value="">{{ $t('common.all') }} · {{ $t('backup.sections.plans') }}</option>

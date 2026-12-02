@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -419,8 +420,12 @@ func (s *Service) Collection(ctx context.Context, c *Connection, catalog, db, na
 	return ci, nil
 }
 
-// Completion 结构快照：表 → 列（编辑器补全、智能体用）。
+// Completion 结构快照：表 → 列（编辑器补全、智能体用）。驱动实现了 driver.Completer（PostgreSQL）时交给驱动，
+// 连接池已经按 catalog 选好，这里不再传 catalog。
 func (s *Service) Completion(ctx context.Context, sc driver.SQLConn, db string) (map[string][]string, error) {
+	if cp, ok := sc.(driver.Completer); ok {
+		return cp.Completion(ctx, "", db)
+	}
 	if sc.Dialect() == "mysql" {
 		return mysql.Completion(ctx, sc.DB(), db)
 	}
@@ -1067,7 +1072,12 @@ func (s *Service) hUserSQL(srv *web.Server, w http.ResponseWriter, r *http.Reque
 	return web.OK(w, map[string]any{"statements": masked, "ok": true})
 }
 
+// rePasswordClause PostgreSQL 的 PASSWORD '…'（CREATE / ALTER ROLE）。
+var rePasswordClause = regexp.MustCompile(`(?i)\bPASSWORD\s+'(?:[^']|'')*'`)
+
+// maskPassword 把语句里的口令换成星号：MySQL 的 IDENTIFIED BY '…'，PostgreSQL 的 PASSWORD '…'。
 func maskPassword(st string) string {
+	st = rePasswordClause.ReplaceAllString(st, "PASSWORD '******'")
 	i := strings.Index(strings.ToUpper(st), "IDENTIFIED BY ")
 	if i < 0 {
 		return st

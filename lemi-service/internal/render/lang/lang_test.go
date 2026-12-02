@@ -202,8 +202,11 @@ func TestSplitSharedCases(t *testing.T) {
 			continue
 		}
 		l := LangMySQL
-		if c.Dialect == "sqlite" {
+		switch c.Dialect {
+		case "sqlite":
 			l = LangSQLite
+		case "postgres":
+			l = LangPostgres
 		}
 		// 前面加中文与表情，验证 UTF-16 换算（BOM 用例除外：BOM 只在文件开头才当空白）
 		src := "-- 中文😀\n" + c.Input
