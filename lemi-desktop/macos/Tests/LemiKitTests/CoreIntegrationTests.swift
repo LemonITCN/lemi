@@ -177,6 +177,29 @@ final class CoreIntegrationTests: XCTestCase {
             return g["layouts"]["\(id)/c1/db"].isNull
         }
 
+        // 核心崩溃：进行中的调用立即失败、状态变成「已退出」；重新启动后重新握手，本机重新连上，
+        // 远程服务器用 secrets.db 里的设备令牌自动登录（docs/desktop.md §2.1）
+        let pid = try XCTUnwrap(core.pid)
+        let inflight = Task { @MainActor in try await core.call("api", ["server": "local", "method": "GET", "path": "/api/v1/bootstrap"]) }
+        kill(pid, SIGKILL)
+        try await waitUntil("核心退出") { if case .exited = core.state { return true } else { return false } }
+        do {
+            _ = try await inflight.value
+        } catch let e as CoreError {
+            XCTAssertEqual(e.code, "core_not_ready")
+        } catch {}
+        do {
+            _ = try await core.call("servers.list")
+            XCTFail("核心退出后调用应立即失败")
+        } catch let e as CoreError {
+            XCTAssertEqual(e.code, "core_not_ready")
+        }
+        try await core.restart()
+        XCTAssertEqual(core.state, .ready)
+        store.load(servers: core.hello["servers"])
+        try await waitUntil("重启后本机连上") { store.local?.isConnected == true }
+        try await waitUntil("重启后远程服务器自动登录", timeout: 30) { store.server(id)?.isConnected == true }
+
         // 主动退出登录：状态变成 auth_required，但不算会话失效，不弹登录框
         var expired: [String] = []
         store.sessionExpired.on(collector) { expired.append($0) }

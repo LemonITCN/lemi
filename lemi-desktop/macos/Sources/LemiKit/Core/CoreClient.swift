@@ -131,6 +131,8 @@ public final class Core {
     public private(set) var stderrTail = ""
 
     private var process: Process?
+    /// 核心进程号（诊断信息与联调测试用）
+    public var pid: Int32? { process?.processIdentifier }
     private let writer = PipeWriter()
     private let tail = TailBuffer()
     private var nextID = 1
