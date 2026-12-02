@@ -338,5 +338,7 @@ extension TabRegistry {
         register("designer", icon: "columns") { DesignerTab(tab: $0) }
         register("ddl", icon: "code") { DDLTab(tab: $0) }
         register("erd", icon: "erd") { ERDTab(tab: $0) }
+        // 第二轮模块：各自登记标签类型与活动栏
+        Reports.register()
     }
 }

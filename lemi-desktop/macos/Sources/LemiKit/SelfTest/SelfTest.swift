@@ -172,6 +172,18 @@ enum SelfTest {
         await settle(2500)
         _ = snapshot(content, "07-agent")
 
+        // 报告：阅读视图（引用块用保存时的快照），侧栏切到报告列表
+        if let rid = seed["report_id"].string, !rid.isEmpty {
+            let rt = Reports.open(local.id, ws, id: rid, title: "")
+            _ = rt.controller?.view
+            if let item = ActivityRegistry.items.first(where: { $0.id == "reports" }) { w.sidebarHost.select(item) }
+            await settle(3000)
+            _ = snapshot(content, "09-report")
+            if let item = ActivityRegistry.items.first(where: { $0.id == "explorer" }) { w.sidebarHost.select(item) }
+        } else {
+            record("09-report", ok: false, error: "selftest.seed 没有返回 report_id")
+        }
+
         // 深色模式：先切外观再让运行循环转几圈（控件在外观变化后的下一轮才重画），再取图
         content.appearance = NSAppearance(named: .darkAqua)
         await settle(600)

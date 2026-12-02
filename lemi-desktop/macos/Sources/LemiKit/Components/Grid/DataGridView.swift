@@ -122,6 +122,9 @@ public final class DataGridView: NSView {
 
     // MARK: 数据
 
+    /// 没获得焦点时不画选区与焦点框（只读的嵌入表格用）
+    public var hidesSelectionWhenInactive = false
+
     public func setData(columns: [ResultColumn], rows: [[JSON]]) {
         cancelEdit()
         model.setData(columns: columns, rows: rows)
@@ -329,6 +332,8 @@ public final class DataGridView: NSView {
         let small = NSFont.systemFont(ofSize: max(9, font.pointSize - 2))
         let gridLine = NSColor.separatorColor.withAlphaComponent(0.55)
         let selColor = Palette.color("selection")
+        // 只读的嵌入表格（报告、对话里的结果表）没获得焦点时不画选区与焦点框
+        let showSel = !hidesSelectionWhenInactive || canvas.window?.firstResponder === canvas
         let accent = Palette.color("accent")
         let rows = visibleRowRange()
         let cols = visibleColRange()
@@ -352,7 +357,7 @@ public final class DataGridView: NSView {
                     default: if model.isEdited(r, c) { fill = Palette.color("grid_modified") }
                     }
                     if let f = fill { f.setFill(); ctx.fill(rect) }
-                    if ranges.contains(where: { $0.contains(dr, dc) }) { selColor.setFill(); ctx.fill(rect) }
+                    if showSel, ranges.contains(where: { $0.contains(dr, dc) }) { selColor.setFill(); ctx.fill(rect) }
                     let v = model.value(r, c)
                     let col = model.columns[c]
                     var (text, style) = CellText.display(v, nullText: nullText)
@@ -374,7 +379,7 @@ public final class DataGridView: NSView {
                 }
             }
             // 焦点单元格
-            if focusCell.r < displayRows, focusCell.c < displayCols, dcs.contains(focusCell.c), rows.contains(focusCell.r), editing == nil {
+            if showSel, focusCell.r < displayRows, focusCell.c < displayCols, dcs.contains(focusCell.c), rows.contains(focusCell.r), editing == nil {
                 let fr = cellRect(focusCell.r, focusCell.c).insetBy(dx: 0.75, dy: 0.75)
                 ctx.setStrokeColor(accent.cgColor)
                 ctx.setLineWidth(1.5)
@@ -1182,6 +1187,9 @@ final class GridCanvas: NSView {
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
     override var acceptsFirstResponder: Bool { true }
+    // 焦点变化时重画（嵌入的只读表格只在有焦点时画选区）
+    override func becomeFirstResponder() -> Bool { needsDisplay = true; return super.becomeFirstResponder() }
+    override func resignFirstResponder() -> Bool { needsDisplay = true; return super.resignFirstResponder() }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let g = grid, let ctx = NSGraphicsContext.current?.cgContext else { return }

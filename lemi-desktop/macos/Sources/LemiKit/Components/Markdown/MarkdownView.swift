@@ -5,7 +5,9 @@ import AppKit
 public struct MarkdownContext {
     public var server: String
     public var workspace: String
-    public init(server: String, workspace: String) { self.server = server; self.workspace = workspace }
+    /// 报告的数据快照 {charts, tables, diagrams}（按引用 ID）：有它时引用块只从快照取，不再现取（同网页版 LemiBlock）
+    public var snapshot: JSON?
+    public init(server: String, workspace: String, snapshot: JSON? = nil) { self.server = server; self.workspace = workspace; self.snapshot = snapshot }
 }
 
 /// 可按宽度量高的块视图。
@@ -495,8 +497,19 @@ final class MDScene: FlippedView, MDBlock {
                         self.onChange()
                         return
                     }
-                    let r = try await API.get(ctx.server, "/charts/\(self.id)")
-                    self.chart = r["chart"]
+                    if let snap = ctx.snapshot {
+                        // 报告：只用保存时的快照
+                        let c = snap[self.kind == "diagram" ? "diagrams" : "charts"][self.id]
+                        guard c.isObject else {
+                            self.status.stringValue = tr("agent.block.missing")
+                            self.onChange()
+                            return
+                        }
+                        self.chart = c
+                    } else {
+                        let r = try await API.get(ctx.server, "/charts/\(self.id)")
+                        self.chart = r["chart"]
+                    }
                     if self.chart["kind"].str == "mermaid" || self.kind == "diagram" {
                         try await self.renderMermaid(self.chart["code"].string ?? self.chart["diagram"]["code"].str, width: width)
                     } else {
@@ -598,6 +611,7 @@ final class MDResultTable: FlippedView, MDBlock {
         self.caption = NSTextField.label(caption, font: Theme.smallFont, color: .secondaryLabelColor)
         super.init(frame: .zero)
         addSubview(grid); addSubview(self.caption); addSubview(status)
+        grid.hidesSelectionWhenInactive = true
         status.stringValue = tr("common.loading")
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -606,6 +620,23 @@ final class MDResultTable: FlippedView, MDBlock {
         loaded = true
         guard let ctx = context else {
             status.stringValue = tr("agent.block.missing")
+            onChange()
+            return
+        }
+        if let snap = ctx.snapshot {
+            // 报告：表格数据来自保存时的快照 {title, columns, rows, total, truncated}
+            let t = snap["tables"][resultID]
+            if t.isObject {
+                let cols = t["columns"].arrayValue.map { c -> ResultColumn in c.isString ? ResultColumn(name: c.str) : ResultColumn(c) }
+                let rows = t["rows"].arrayValue.map { $0.arrayValue }
+                self.rows = rows.count
+                grid.setData(columns: cols, rows: rows)
+                let total = t["total"].int ?? rows.count
+                status.stringValue = total > rows.count ? tr("reports.firstRows", n: rows.count) : ""
+                if caption.stringValue.isEmpty { caption.stringValue = t["title"].str }
+            } else {
+                status.stringValue = tr("reports.missingTable")
+            }
             onChange()
             return
         }
