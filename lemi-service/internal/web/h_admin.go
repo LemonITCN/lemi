@@ -28,6 +28,9 @@ func (s *Server) routesAdmin(r chi.Router) {
 	r.Get("/admin/settings", s.H(s.handleAdminSettings))
 	r.Put("/admin/settings", s.H(s.handleAdminSettingsPut))
 	r.Get("/admin/audit", s.H(s.handleAdminAudit))
+	r.Get("/admin/audit/export.csv", s.H(func(w http.ResponseWriter, r *http.Request) error {
+		return s.handleAuditExport(w, r, r.URL.Query().Get("workspace_id"))
+	}))
 	r.Get("/admin/system", s.H(s.handleAdminSystem))
 }
 
@@ -271,10 +274,13 @@ func (s *Server) handleAdminSettingsPut(w http.ResponseWriter, r *http.Request) 
 	return OK(w, s.Settings.System(r.Context()))
 }
 
+// auditQuery 审计检索条件。网络会话（包括对外服务里的实例管理员）一律看不到涉及本机文件连接的记录
+// （docs/desktop.md §5.3），只有经进程内通道的本机所有者能看全部。
 func auditQuery(r *http.Request) audit.Query {
 	q := r.URL.Query()
 	return audit.Query{UserID: q.Get("user_id"), ConnectionID: q.Get("connection_id"), Source: q.Get("source"), Action: q.Get("action"),
-		Text: q.Get("q"), Before: QueryInt64(r, "before"), Since: QueryInt64(r, "since"), Until: QueryInt64(r, "until"), Limit: QueryInt(r, "limit", 100)}
+		Text: q.Get("q"), Before: QueryInt64(r, "before"), Since: QueryInt64(r, "since"), Until: QueryInt64(r, "until"), Limit: QueryInt(r, "limit", 100),
+		ExcludeLocalOnly: !IsLocal(r)}
 }
 
 func (s *Server) handleAdminAudit(w http.ResponseWriter, r *http.Request) error {

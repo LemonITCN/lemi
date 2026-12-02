@@ -164,6 +164,33 @@ func TestLocalSQLiteFiles(t *testing.T) {
 		}
 	}
 
+	// 审计：网络会话（实例管理员）检索与导出都看不到它的记录，本机界面看得到
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		all, _ := json.Marshal(api(t, c, "local", "GET", "/api/v1/admin/audit?limit=500", nil))
+		if strings.Contains(string(all), cid) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("本机界面的审计应有本机文件连接的记录")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	_, aud := nc2.do("GET", "/api/v1/admin/audit?limit=500", nil, nil)
+	ab, _ := json.Marshal(aud)
+	if strings.Contains(string(ab), cid) || !strings.Contains(string(ab), "sql") {
+		t.Fatalf("网络会话的审计不应有本机文件连接的记录：%s", ab)
+	}
+	if resp, err := nc2.c.Get(base + "/api/v1/admin/audit/export.csv"); err != nil {
+		t.Fatal(err)
+	} else {
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || strings.Contains(string(b), cid) {
+			t.Fatalf("网络会话导出的审计不应有本机文件连接的记录：%d", resp.StatusCode)
+		}
+	}
+
 	// MCP：可授权的连接里没有它；授权里硬塞进去也看不见
 	choices := api(t, c, "local", "GET", "/api/v1/me/mcp/choices?workspace="+ws, nil)
 	cb, _ := json.Marshal(choices)

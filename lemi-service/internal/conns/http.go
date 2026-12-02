@@ -195,7 +195,8 @@ func (s *Service) hDelete(srv *web.Server, w http.ResponseWriter, r *http.Reques
 	if err := s.Delete(r.Context(), c); err != nil {
 		return err
 	}
-	srv.AuditR(r, audit.Entry{Action: "connection.delete", WorkspaceID: c.WorkspaceID, ConnectionID: c.ID, Target: c.Name}, nil)
+	// 连接已经删了，审计按连接 ID 判断不出是不是本机文件连接：直接标上
+	srv.AuditR(r, audit.Entry{Action: "connection.delete", WorkspaceID: c.WorkspaceID, ConnectionID: c.ID, Target: c.Name, LocalOnly: c.LocalOnly}, nil)
 	return web.OK(w, map[string]any{"ok": true})
 }
 

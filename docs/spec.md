@@ -168,6 +168,10 @@ lemi version
 
 所有登录、权限变更、连接与备份配置变更、每一条执行的 SQL（来源：界面 / 表格编辑 / 智能体 / MCP / 定时任务，含连接、库、耗时、影响行数、错误）、导出、下载、还原都记审计。保留期默认 365 天，可在界面按人、空间、连接、来源检索并导出 CSV。
 
+- 检索：`GET /admin/audit`（实例管理员，可带 `workspace_id`）、`GET /workspaces/{ws}/audit`（空间管理员）；条件 `user_id`、`connection_id`、`source`、`action`（前缀）、`q`（在目标与详情里找）、`since`、`until`、`before`（游标）、`limit`（≤ 500）。
+- 导出：`GET /admin/audit/export.csv`、`GET /workspaces/{ws}/audit/export.csv`，条件同检索，按时间倒序最多 10 万行，UTF-8 带 BOM，以 `=` `+` `-` `@` 开头的单元格前面加 `'` 防公式注入；导出本身记审计 `audit.export`。
+- 原生客户端本机文件连接（docs/desktop.md §5.3）的记录对网络会话不可见（检索与导出都去掉），只有本机所有者经进程内通道能看到。
+
 ## 6. 驱动插件架构
 
 ### 6.1 服务端

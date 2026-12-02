@@ -293,7 +293,8 @@ Go 的参考客户端：`lemi-service/internal/desktop/rpctest`（发请求、�
   - 视图：所有连接视图都带 `local_only`（true 时显示「仅本机」标记 `conn.local_only`，说明气泡 `conn.local_only_help`）；本机文件连接的 `params` 是 `{file_mode: "local_path", path: <解析符号链接后的真实路径>, readonly?}`，界面显示文件路径即可。
 - 内核实现：
   - 连接表加 `local_only` 列（迁移 `120_conn_local_only.sql`），建连接或修改时按参数是不是 `local_path` 设置。只有请求来自进程内通道（`web.IsLocalContext`）才接受 `local_path` 参数，其他一律 403。
-  - 可见性：`conns.Access` 对本机所有者以外的任何用户返回 none（按 ID 访问回 404 `not_found`，列表里不出现，连接列表返回的文件夹名也只取看得见的连接）；工具层对 MCP 与定时任务的调用另外过滤（即使授权里硬写了它也看不见）；MCP 可授权的连接（`/me/mcp/choices`、OAuth 确认页）与定时任务的连接设置里都没有它。审计日志不过滤（网络上的实例管理员在审计里仍能看到对它执行过的 SQL）。
+  - 可见性：`conns.Access` 对本机所有者以外的任何用户返回 none（按 ID 访问回 404 `not_found`，列表里不出现，连接列表返回的文件夹名也只取看得见的连接）；工具层对 MCP 与定时任务的调用另外过滤（即使授权里硬写了它也看不见）；MCP 可授权的连接（`/me/mcp/choices`、OAuth 确认页）与定时任务的连接设置里都没有它。
+  - 审计：涉及本机文件连接的记录带 `local_only` 标记（审计表一列，迁移 `121_audit_local_only.sql`；记录时按连接 ID 判断，连接先删后记的由调用方直接标上，所以连接删除以后的历史记录也能判断）。网络会话（包括对外服务里的实例管理员）的审计检索（`/admin/audit`、`/workspaces/{ws}/audit`）与 CSV 导出（`/admin/audit/export.csv`、`/workspaces/{ws}/audit/export.csv`）一律不返回这些记录；经进程内通道的本机所有者照常看全部。
   - 驱动：`internal/driver/sqlite/local.go` 的 `ResolveLocalPath` 做路径检查；只有本机内核（`SQLiteEnv.LocalPaths`）放行，服务器版遇到这种连接一律拒绝。保存的 `path` 是真实路径，每次打开都重新检查。
 
 ## 6. 远程服务器登录

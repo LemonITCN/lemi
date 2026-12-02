@@ -25,6 +25,13 @@ func (s *Server) routesWorkspaces(r chi.Router) {
 	r.Delete("/workspaces/{ws}/members/{user}", s.H(s.handleMemberRemove))
 	r.Get("/workspaces/{ws}/user-search", s.H(s.handleUserSearch))
 	r.Get("/workspaces/{ws}/audit", s.H(s.handleWSAudit))
+	r.Get("/workspaces/{ws}/audit/export.csv", s.H(func(w http.ResponseWriter, r *http.Request) error {
+		id := chi.URLParam(r, "ws")
+		if _, err := s.RequireWS(r, id, accounts.WSAdmin); err != nil {
+			return err
+		}
+		return s.handleAuditExport(w, r, id)
+	}))
 }
 
 func (s *Server) handleWSList(w http.ResponseWriter, r *http.Request) error {
