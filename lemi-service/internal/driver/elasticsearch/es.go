@@ -49,7 +49,8 @@ func (d *Driver) Info() driver.Info {
 		Levels: driver.Levels{DB: "集群", Table: "索引"}, LevelsEN: driver.Levels{DB: "Cluster", Table: "Index"},
 		Console:     driver.ConsoleInfo{Language: Language, Split: true, Explain: true, Example: example},
 		EditKeyHint: "_id（另带 _index、_routing）", Methods: []string{"lemi"},
-		Capabilities: []string{driver.CapNavigate, driver.CapIntrospect, driver.CapQuery, driver.CapEdit, driver.CapDDL, driver.CapDump,
+		// 不声明 dump：主干的整库导出 / 运行 SQL 文件只对关系库；ES 的整体导出导入走备份方式 lemi（.lemies）
+		Capabilities: []string{driver.CapNavigate, driver.CapIntrospect, driver.CapQuery, driver.CapEdit, driver.CapDDL,
 			driver.CapBackup, driver.CapMonitor, driver.CapUsers, driver.CapReadOnly},
 		Form: []driver.FormField{
 			{Key: "hosts", Label: "地址", LabelEN: "Addresses", Type: "textarea", Group: "basic", Required: true, Placeholder: "https://127.0.0.1:9200",
