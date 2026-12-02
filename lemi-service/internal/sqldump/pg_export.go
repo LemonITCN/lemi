@@ -115,6 +115,11 @@ func exportPostgres(ctx context.Context, conn *sql.Conn, w io.Writer, opts Expor
 	if err := pgSetSession(ctx, conn); err != nil {
 		return nil, isCanceled(ctx, err)
 	}
+	// 大对象（lo_*）不属于任何模式，自研导出不包含：有的话写进警告（在事务外查，兼容库没有这张表时出错也不影响导出）
+	var hasLO bool
+	if err := conn.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_largeobject_metadata)").Scan(&hasLO); err == nil && hasLO {
+		e.man.Warnings = append(e.man.Warnings, "数据库里有大对象（large object），自研导出不包含，需要时请用 pg_dump 备份")
+	}
 	for _, q := range []string{"SET statement_timeout = 0", "SET lock_timeout = 0", "SET idle_in_transaction_session_timeout = 0",
 		"BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"} {
 		if _, err := conn.ExecContext(ctx, q); err != nil {

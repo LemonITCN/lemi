@@ -249,6 +249,9 @@ func (m *PGManager) Install(ctx context.Context, v *Version, platform string, pr
 		}
 		_ = os.Chmod(p, 0o755)
 	}
+	if err := pgSelfTest(ctx, filepath.Join(stage, "bin", exeName("pg_dump", platform)), v.Version); err != nil {
+		return nil, err
+	}
 	if err := os.WriteFile(filepath.Join(stage, ".lemi-ok"), []byte(f.SHA256+"\n"), 0o600); err != nil {
 		return nil, err
 	}
@@ -265,6 +268,34 @@ func (m *PGManager) Install(ctx context.Context, v *Version, platform string, pr
 		return nil, errors.New("安装 PostgreSQL 客户端后找不到程序")
 	}
 	return t, nil
+}
+
+// pgSelfTest 在本机运行一次解压出来的 pg_dump --version 再标记安装完成：Linux 包要求 glibc 不低于提取时的发行版
+// （docs/drivers/postgres.md §14），系统太旧、数据目录挂载为 noexec 等情况在这里就报出来，而不是等到备份时。
+func pgSelfTest(ctx context.Context, exe, version string) error {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, "--version")
+	cmd.Env = cleanPGEnv()
+	out, err := cmd.CombinedOutput()
+	msg := strings.TrimSpace(string(out))
+	if r := []rune(msg); len(r) > 500 {
+		msg = string(r[:500]) + "…"
+	}
+	if err != nil {
+		if ctx.Err() != nil && msg == "" {
+			msg = "运行超时"
+		} else if msg == "" {
+			msg = err.Error()
+		}
+		return fmt.Errorf("下载的 PostgreSQL 客户端 %s 在本机无法运行：%s（Linux 版对 glibc 版本有最低要求，见工具包里的 README-lemi.txt；"+
+			"可改用 Lemi 自研导出器，或由实例管理员指定服务器上已安装的 pg_dump）", version, msg)
+	}
+	got, _, perr := parsePGVersion(msg)
+	if perr != nil || got != version {
+		return fmt.Errorf("PostgreSQL 客户端工具包里的 pg_dump 自报版本与清单（%s）不符：%s", version, msg)
+	}
+	return nil
 }
 
 // Remove 删除已安装的版本（所有平台）。

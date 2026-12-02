@@ -593,7 +593,10 @@ func TestPGImportBehaviour(t *testing.T) {
 				t.Fatalf("%v %+v", err, res)
 			}
 			// 截断的 Lemi 文件：报不完整
-			data, _ := pgExportTo(t, c, ExportOptions{Databases: []string{"public"}, PGCopy: true})
+			data, man := pgExportTo(t, c, ExportOptions{Databases: []string{"public"}, PGCopy: true})
+			if len(man.Warnings) != 0 {
+				t.Fatalf("没有大对象时不应有警告：%v", man.Warnings)
+			}
 			cut := data[:bytes.LastIndex(data, []byte("\\."))]
 			db2 := s.tempDB(t)
 			pgExec(t, s.admin(t, db2), `CREATE EXTENSION IF NOT EXISTS pg_trgm`)
@@ -608,6 +611,11 @@ func TestPGImportBehaviour(t *testing.T) {
 			// \connect 停止
 			if _, err := Import(ctx, c2, strings.NewReader("\\connect other\nSELECT 1;\n"), ImportOptions{Dialect: Postgres, ContinueOnError: true}); err == nil {
 				t.Fatal("\\connect 应报错")
+			}
+			// 大对象不导出，写进警告
+			pgExec(t, s.admin(t, db), "SELECT lo_create(0)")
+			if _, man := pgExportTo(t, c, ExportOptions{Databases: []string{"public"}, PGCopy: true}); len(man.Warnings) != 1 || !strings.Contains(man.Warnings[0], "大对象") {
+				t.Fatalf("应警告大对象：%v", man.Warnings)
 			}
 			// 取消
 			cctx, cancel := context.WithCancel(ctx)
