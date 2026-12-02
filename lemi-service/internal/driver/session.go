@@ -48,6 +48,12 @@ type Editable struct {
 // ErrReadOnly 只读会话里执行写语句。
 var ErrReadOnly = errors.New("当前是只读会话，不能执行会修改数据或结构的语句")
 
+// ErrPoolBusy 等不到空闲的数据库连接（这个连接上打开的会话太多）。
+var ErrPoolBusy = errors.New("等待数据库连接超时：这个连接上打开的控制台会话太多，请先关闭一些控制台标签再试")
+
+// sessionAcquireTimeout 打开会话时等待连接池空出连接的上限。
+var sessionAcquireTimeout = 30 * time.Second
+
 // ErrBusy 会话正在执行别的语句。
 var ErrBusy = errors.New("该控制台正在执行语句，请等待完成或先取消")
 
@@ -81,8 +87,14 @@ func OpenSession(ctx context.Context, conn SQLConn, id string, o SessionOptions)
 	if o.ReadOnly {
 		db = conn.ReadDB()
 	}
-	c, err := db.Conn(ctx)
+	// 连接池满时（控制台标签开得太多）不能无限等：本机进程内调用的请求上下文不会因为浏览器断开而取消
+	actx, acancel := context.WithTimeout(ctx, sessionAcquireTimeout)
+	c, err := db.Conn(actx)
+	acancel()
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return nil, ErrPoolBusy
+		}
 		return nil, err
 	}
 	h := conn.Hooks()
