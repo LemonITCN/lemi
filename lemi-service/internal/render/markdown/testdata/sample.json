@@ -1,0 +1,519 @@
+[
+  {
+    "t": "h",
+    "level": 1,
+    "inl": [
+      {
+        "t": "text",
+        "s": "订单分析报告"
+      }
+    ]
+  },
+  {
+    "t": "p",
+    "inl": [
+      {
+        "t": "text",
+        "s": "本报告覆盖 Markdown 的全部块与行内元素，三端 "
+      },
+      {
+        "t": "code",
+        "s": "--selftest"
+      },
+      {
+        "t": "text",
+        "s": " 用它出图核对。"
+      }
+    ]
+  },
+  {
+    "t": "h",
+    "level": 2,
+    "inl": [
+      {
+        "t": "text",
+        "s": "行内元素"
+      }
+    ]
+  },
+  {
+    "t": "p",
+    "inl": [
+      {
+        "t": "text",
+        "s": "普通文字、"
+      },
+      {
+        "t": "i",
+        "inl": [
+          {
+            "t": "text",
+            "s": "斜体"
+          }
+        ]
+      },
+      {
+        "t": "text",
+        "s": "、"
+      },
+      {
+        "t": "b",
+        "inl": [
+          {
+            "t": "text",
+            "s": "粗体"
+          }
+        ]
+      },
+      {
+        "t": "text",
+        "s": "、"
+      },
+      {
+        "t": "del",
+        "inl": [
+          {
+            "t": "text",
+            "s": "删除线"
+          }
+        ]
+      },
+      {
+        "t": "text",
+        "s": "、"
+      },
+      {
+        "t": "code",
+        "s": "行内代码"
+      },
+      {
+        "t": "text",
+        "s": "，以及"
+      },
+      {
+        "t": "a",
+        "href": "https://lemonit.cn",
+        "inl": [
+          {
+            "t": "text",
+            "s": "官网链接"
+          }
+        ]
+      },
+      {
+        "t": "text",
+        "s": "和自动链接 "
+      },
+      {
+        "t": "a",
+        "href": "https://example.com/docs",
+        "inl": [
+          {
+            "t": "text",
+            "s": "https://example.com/docs"
+          }
+        ]
+      },
+      {
+        "t": "text",
+        "s": " 。 软换行会变成空格 接在同一段；硬换行用两个空格结尾"
+      },
+      {
+        "t": "br"
+      },
+      {
+        "t": "text",
+        "s": "就到了下一行。"
+      }
+    ]
+  },
+  {
+    "t": "h",
+    "level": 3,
+    "inl": [
+      {
+        "t": "text",
+        "s": "列表"
+      }
+    ]
+  },
+  {
+    "t": "ul",
+    "items": [
+      {
+        "blocks": [
+          {
+            "t": "p",
+            "inl": [
+              {
+                "t": "text",
+                "s": "无序列表第一项"
+              }
+            ]
+          }
+        ],
+        "checked": null
+      },
+      {
+        "blocks": [
+          {
+            "t": "p",
+            "inl": [
+              {
+                "t": "text",
+                "s": "第二项带 "
+              },
+              {
+                "t": "b",
+                "inl": [
+                  {
+                    "t": "text",
+                    "s": "粗体"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "t": "ul",
+            "items": [
+              {
+                "blocks": [
+                  {
+                    "t": "p",
+                    "inl": [
+                      {
+                        "t": "text",
+                        "s": "嵌套项 A"
+                      }
+                    ]
+                  }
+                ],
+                "checked": null
+              },
+              {
+                "blocks": [
+                  {
+                    "t": "p",
+                    "inl": [
+                      {
+                        "t": "text",
+                        "s": "嵌套项 B"
+                      }
+                    ]
+                  }
+                ],
+                "checked": null
+              }
+            ]
+          }
+        ],
+        "checked": null
+      },
+      {
+        "blocks": [
+          {
+            "t": "p",
+            "inl": [
+              {
+                "t": "text",
+                "s": "第三项"
+              }
+            ]
+          }
+        ],
+        "checked": null
+      }
+    ]
+  },
+  {
+    "t": "ol",
+    "start": 1,
+    "items": [
+      {
+        "blocks": [
+          {
+            "t": "p",
+            "inl": [
+              {
+                "t": "text",
+                "s": "有序列表"
+              }
+            ]
+          }
+        ],
+        "checked": null
+      },
+      {
+        "blocks": [
+          {
+            "t": "p",
+            "inl": [
+              {
+                "t": "text",
+                "s": "第二步"
+              }
+            ]
+          },
+          {
+            "t": "ol",
+            "start": 1,
+            "items": [
+              {
+                "blocks": [
+                  {
+                    "t": "p",
+                    "inl": [
+                      {
+                        "t": "text",
+                        "s": "嵌套有序"
+                      }
+                    ]
+                  }
+                ],
+                "checked": null
+              }
+            ]
+          }
+        ],
+        "checked": null
+      }
+    ]
+  },
+  {
+    "t": "ul",
+    "items": [
+      {
+        "blocks": [
+          {
+            "t": "p",
+            "inl": [
+              {
+                "t": "text",
+                "s": "已完成的任务"
+              }
+            ]
+          }
+        ],
+        "checked": true
+      },
+      {
+        "blocks": [
+          {
+            "t": "p",
+            "inl": [
+              {
+                "t": "text",
+                "s": "未完成的任务"
+              }
+            ]
+          }
+        ],
+        "checked": false
+      }
+    ]
+  },
+  {
+    "t": "quote",
+    "blocks": [
+      {
+        "t": "p",
+        "inl": [
+          {
+            "t": "text",
+            "s": "引用块里的说明文字。"
+          }
+        ]
+      },
+      {
+        "t": "ul",
+        "items": [
+          {
+            "blocks": [
+              {
+                "t": "p",
+                "inl": [
+                  {
+                    "t": "text",
+                    "s": "引用里的列表"
+                  }
+                ]
+              }
+            ],
+            "checked": null
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "t": "h",
+    "level": 3,
+    "inl": [
+      {
+        "t": "text",
+        "s": "表格"
+      }
+    ]
+  },
+  {
+    "t": "table",
+    "align": [
+      "l",
+      "r",
+      "c"
+    ],
+    "head": [
+      [
+        {
+          "t": "text",
+          "s": "城市"
+        }
+      ],
+      [
+        {
+          "t": "text",
+          "s": "订单数"
+        }
+      ],
+      [
+        {
+          "t": "text",
+          "s": "占比"
+        }
+      ]
+    ],
+    "rows": [
+      [
+        [
+          {
+            "t": "text",
+            "s": "上海"
+          }
+        ],
+        [
+          {
+            "t": "text",
+            "s": "1,204"
+          }
+        ],
+        [
+          {
+            "t": "text",
+            "s": "32%"
+          }
+        ]
+      ],
+      [
+        [
+          {
+            "t": "text",
+            "s": "北京"
+          }
+        ],
+        [
+          {
+            "t": "text",
+            "s": "986"
+          }
+        ],
+        [
+          {
+            "t": "text",
+            "s": "26%"
+          }
+        ]
+      ],
+      [
+        [
+          {
+            "t": "text",
+            "s": "深圳"
+          }
+        ],
+        [
+          {
+            "t": "del",
+            "inl": [
+              {
+                "t": "text",
+                "s": "0"
+              }
+            ]
+          }
+        ],
+        [
+          {
+            "t": "code",
+            "s": "n/a"
+          }
+        ]
+      ]
+    ]
+  },
+  {
+    "t": "h",
+    "level": 3,
+    "inl": [
+      {
+        "t": "text",
+        "s": "代码"
+      }
+    ]
+  },
+  {
+    "t": "code",
+    "lang": "sql",
+    "text": "-- 按城市统计订单\nSELECT city, COUNT(*) AS orders\nFROM orders\nWHERE created_at \u003e= '2026-01-01'\nGROUP BY city\nORDER BY orders DESC;",
+    "tokens": [
+      [
+        0,
+        2,
+        "keyword"
+      ]
+    ]
+  },
+  {
+    "t": "code",
+    "lang": "mongo",
+    "text": "db.orders.find({status: \"paid\", amount: {$gt: 100}}).sort({amount: -1})"
+  },
+  {
+    "t": "h",
+    "level": 3,
+    "inl": [
+      {
+        "t": "text",
+        "s": "图"
+      }
+    ]
+  },
+  {
+    "t": "mermaid",
+    "code": "flowchart LR\n    A[下单] --\u003e B{已支付?}\n    B --\u003e|是| C[发货]\n    B --\u003e|否| D[取消]"
+  },
+  {
+    "t": "lemi",
+    "kind": "chart",
+    "id": "01m8c0j6w5x0r1pbq2n3k4h5g6",
+    "caption": ""
+  },
+  {
+    "t": "lemi",
+    "kind": "table",
+    "id": "01m8c0j6w5x0r1pbq2n3k4h5g7",
+    "caption": "各城市订单数"
+  },
+  {
+    "t": "hr"
+  },
+  {
+    "t": "p",
+    "inl": [
+      {
+        "t": "text",
+        "s": "HTML 不渲染，原样显示：\u003cb\u003e不是粗体\u003c/b\u003e。"
+      }
+    ]
+  }
+]

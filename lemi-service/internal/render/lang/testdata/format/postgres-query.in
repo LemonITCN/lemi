@@ -1,0 +1,3 @@
+with recursive tree(id, parent_id, depth) as (select id, parent_id, 0 from nodes where parent_id is null union all select n.id, n.parent_id, t.depth+1 from nodes n join tree t on t.id = n.parent_id) select id, depth, row_number() over (partition by depth order by id desc nulls last) as rn, created_at::date as day, payload->>'name' as name from tree where depth < 5 and payload @> '{"a": 1}'::jsonb order by depth;
+insert into counters (key, n) values ('a', 1) on conflict (key) do update set n = counters.n + excluded.n returning *;
+select e'it\'s', $$dollar 'quoted'$$, $tag$ body; with ; semicolons $tag$ from generate_series(1, 3);

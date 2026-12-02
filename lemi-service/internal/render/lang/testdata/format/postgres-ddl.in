@@ -1,0 +1,5 @@
+create table if not exists public.accounts (id bigserial primary key, email text not null unique, balance numeric(12,2) default 0 check (balance >= 0), created_at timestamptz not null default now(), tags text[]);
+create index concurrently if not exists idx_accounts_email on public.accounts using btree (lower(email));
+alter table accounts add column note text, alter column balance set default 10, drop constraint if exists accounts_old_check;
+create or replace function add(a integer, b integer) returns integer language sql immutable as $$ select a + b; $$;
+comment on table accounts is '账户';

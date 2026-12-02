@@ -1,0 +1,310 @@
+[
+  {
+    "t": "ul",
+    "items": [
+      {
+        "blocks": [
+          {
+            "t": "p",
+            "inl": [
+              {
+                "t": "text",
+                "s": "第一项"
+              }
+            ]
+          }
+        ],
+        "checked": null
+      },
+      {
+        "blocks": [
+          {
+            "t": "p",
+            "inl": [
+              {
+                "t": "text",
+                "s": "第二项"
+              }
+            ]
+          },
+          {
+            "t": "ul",
+            "items": [
+              {
+                "blocks": [
+                  {
+                    "t": "p",
+                    "inl": [
+                      {
+                        "t": "text",
+                        "s": "嵌套 A"
+                      }
+                    ]
+                  }
+                ],
+                "checked": null
+              },
+              {
+                "blocks": [
+                  {
+                    "t": "p",
+                    "inl": [
+                      {
+                        "t": "text",
+                        "s": "嵌套 "
+                      },
+                      {
+                        "t": "b",
+                        "inl": [
+                          {
+                            "t": "text",
+                            "s": "B"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                "checked": null
+              }
+            ]
+          }
+        ],
+        "checked": null
+      },
+      {
+        "blocks": [
+          {
+            "t": "p",
+            "inl": [
+              {
+                "t": "text",
+                "s": "第三项"
+              }
+            ]
+          }
+        ],
+        "checked": null
+      }
+    ]
+  },
+  {
+    "t": "ol",
+    "start": 3,
+    "items": [
+      {
+        "blocks": [
+          {
+            "t": "p",
+            "inl": [
+              {
+                "t": "text",
+                "s": "从三开始"
+              }
+            ]
+          }
+        ],
+        "checked": null
+      },
+      {
+        "blocks": [
+          {
+            "t": "p",
+            "inl": [
+              {
+                "t": "text",
+                "s": "第四"
+              }
+            ]
+          },
+          {
+            "t": "ol",
+            "start": 1,
+            "items": [
+              {
+                "blocks": [
+                  {
+                    "t": "p",
+                    "inl": [
+                      {
+                        "t": "text",
+                        "s": "嵌套有序"
+                      }
+                    ]
+                  }
+                ],
+                "checked": null
+              }
+            ]
+          }
+        ],
+        "checked": null
+      }
+    ]
+  },
+  {
+    "t": "ul",
+    "items": [
+      {
+        "blocks": [
+          {
+            "t": "p",
+            "inl": [
+              {
+                "t": "text",
+                "s": "未完成"
+              }
+            ]
+          }
+        ],
+        "checked": false
+      },
+      {
+        "blocks": [
+          {
+            "t": "p",
+            "inl": [
+              {
+                "t": "text",
+                "s": "已完成"
+              }
+            ]
+          }
+        ],
+        "checked": true
+      },
+      {
+        "blocks": [
+          {
+            "t": "p",
+            "inl": [
+              {
+                "t": "text",
+                "s": "大写也算完成"
+              }
+            ]
+          }
+        ],
+        "checked": true
+      },
+      {
+        "blocks": [
+          {
+            "t": "p",
+            "inl": [
+              {
+                "t": "text",
+                "s": "普通项"
+              }
+            ]
+          }
+        ],
+        "checked": null
+      }
+    ]
+  },
+  {
+    "t": "quote",
+    "blocks": [
+      {
+        "t": "p",
+        "inl": [
+          {
+            "t": "text",
+            "s": "引用里的段落"
+          }
+        ]
+      },
+      {
+        "t": "ul",
+        "items": [
+          {
+            "blocks": [
+              {
+                "t": "p",
+                "inl": [
+                  {
+                    "t": "text",
+                    "s": "引用里的列表"
+                  }
+                ]
+              }
+            ],
+            "checked": null
+          },
+          {
+            "blocks": [
+              {
+                "t": "p",
+                "inl": [
+                  {
+                    "t": "text",
+                    "s": "第二条"
+                  }
+                ]
+              }
+            ],
+            "checked": null
+          }
+        ]
+      },
+      {
+        "t": "quote",
+        "blocks": [
+          {
+            "t": "p",
+            "inl": [
+              {
+                "t": "text",
+                "s": "嵌套引用"
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "t": "ol",
+    "start": 1,
+    "items": [
+      {
+        "blocks": [
+          {
+            "t": "p",
+            "inl": [
+              {
+                "t": "text",
+                "s": "松散列表"
+              }
+            ]
+          },
+          {
+            "t": "p",
+            "inl": [
+              {
+                "t": "text",
+                "s": "第二段"
+              }
+            ]
+          }
+        ],
+        "checked": null
+      },
+      {
+        "blocks": [
+          {
+            "t": "p",
+            "inl": [
+              {
+                "t": "text",
+                "s": "第二项"
+              }
+            ]
+          }
+        ],
+        "checked": null
+      }
+    ]
+  }
+]

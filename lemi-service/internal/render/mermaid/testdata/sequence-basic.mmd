@@ -1,0 +1,11 @@
+sequenceDiagram
+    autonumber
+    participant A as Alice
+    actor B as Bob
+    A->>+B: Hello Bob, how are you?
+    B-->>-A: Great!
+    A-)B: async ping
+    B--xA: lost
+    Note right of B: Bob thinks
+    Note over A,B: 双方都在线
+    A->>A: 自言自语

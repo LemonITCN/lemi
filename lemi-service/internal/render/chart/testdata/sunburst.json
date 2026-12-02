@@ -1,0 +1,70 @@
+{
+ "id": "01testchart0000000000000000",
+ "kind": "echarts",
+ "title": "",
+ "option": {
+  "title": {
+   "text": "组织结构"
+  },
+  "series": [
+   {
+    "type": "sunburst",
+    "radius": [
+     0,
+     "90%"
+    ],
+    "label": {
+     "rotate": "radial"
+    },
+    "data": [
+     {
+      "name": "研发",
+      "children": [
+       {
+        "name": "后端",
+        "value": 15,
+        "children": [
+         {
+          "name": "Go",
+          "value": 10
+         },
+         {
+          "name": "Rust",
+          "value": 5
+         }
+        ]
+       },
+       {
+        "name": "前端",
+        "value": 10
+       },
+       {
+        "name": "客户端",
+        "value": 9
+       }
+      ]
+     },
+     {
+      "name": "市场",
+      "children": [
+       {
+        "name": "品牌",
+        "value": 6
+       },
+       {
+        "name": "渠道",
+        "value": 8
+       }
+      ]
+     },
+     {
+      "name": "运营",
+      "value": 12
+     }
+    ]
+   }
+  ]
+ },
+ "gl": false,
+ "rows": 0
+}

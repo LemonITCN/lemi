@@ -1,0 +1,15 @@
+classDiagram
+    direction LR
+    class Repository~T~ {
+        <<interface>>
+        +find(id) T
+        +save(T item) void
+    }
+    class UserRepo
+    Repository <|.. UserRepo : 实现
+    Customer "1" --> "*" Ticket : 购买
+    Order *-- LineItem
+    Department o-- Employee
+    Client ..> Service : 依赖
+    A -- B
+    C .. D

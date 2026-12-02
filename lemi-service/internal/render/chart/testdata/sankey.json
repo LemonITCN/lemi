@@ -1,0 +1,114 @@
+{
+ "id": "01testchart0000000000000000",
+ "kind": "echarts",
+ "title": "",
+ "option": {
+  "title": {
+   "text": "能源流向"
+  },
+  "tooltip": {
+   "trigger": "item"
+  },
+  "series": [
+   {
+    "type": "sankey",
+    "layoutIterations": 32,
+    "emphasis": {
+     "focus": "adjacency"
+    },
+    "data": [
+     {
+      "name": "煤炭"
+     },
+     {
+      "name": "石油"
+     },
+     {
+      "name": "天然气"
+     },
+     {
+      "name": "火电"
+     },
+     {
+      "name": "炼化"
+     },
+     {
+      "name": "工业"
+     },
+     {
+      "name": "交通"
+     },
+     {
+      "name": "居民"
+     },
+     {
+      "name": "损耗"
+     }
+    ],
+    "links": [
+     {
+      "source": "煤炭",
+      "target": "火电",
+      "value": 50
+     },
+     {
+      "source": "煤炭",
+      "target": "工业",
+      "value": 20
+     },
+     {
+      "source": "石油",
+      "target": "炼化",
+      "value": 40
+     },
+     {
+      "source": "天然气",
+      "target": "火电",
+      "value": 15
+     },
+     {
+      "source": "天然气",
+      "target": "居民",
+      "value": 12
+     },
+     {
+      "source": "火电",
+      "target": "工业",
+      "value": 30
+     },
+     {
+      "source": "火电",
+      "target": "居民",
+      "value": 20
+     },
+     {
+      "source": "火电",
+      "target": "损耗",
+      "value": 15
+     },
+     {
+      "source": "炼化",
+      "target": "交通",
+      "value": 30
+     },
+     {
+      "source": "炼化",
+      "target": "工业",
+      "value": 8
+     },
+     {
+      "source": "炼化",
+      "target": "损耗",
+      "value": 2
+     }
+    ],
+    "lineStyle": {
+     "color": "gradient",
+     "curveness": 0.5
+    }
+   }
+  ]
+ },
+ "gl": false,
+ "rows": 0
+}

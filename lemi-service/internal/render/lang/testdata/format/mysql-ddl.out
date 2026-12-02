@@ -1,0 +1,26 @@
+CREATE TABLE IF NOT EXISTS `users` (
+  `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键',
+  `name` VARCHAR(64) NOT NULL DEFAULT '',
+  `status` TINYINT NOT NULL DEFAULT 1,
+  `email` VARCHAR(255) DEFAULT NULL, -- 邮箱
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_email` (`email`),
+  KEY `idx_status_created` (`status`, `created_at`),
+  CONSTRAINT `fk_users_org` FOREIGN KEY (`org_id`) REFERENCES `orgs` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='用户表';
+
+CREATE VIEW active_users AS
+SELECT id, name
+FROM users
+WHERE status = 1;
+
+DELIMITER $$
+CREATE PROCEDURE add_user(IN p_name VARCHAR(64))
+BEGIN
+  INSERT INTO users(name) VALUES (p_name);
+  SELECT last_insert_id();
+END $$
+
+DELIMITER ;

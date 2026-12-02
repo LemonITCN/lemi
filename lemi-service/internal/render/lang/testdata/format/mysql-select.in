@@ -1,0 +1,6 @@
+-- 最近 30 天的订单统计
+select u.id, u.name, count(o.id) as order_count, sum(o.amount) total, max(o.created_at) last_order_at from users u left join orders o on o.user_id = u.id and o.status in (1,2,3) where u.created_at>=date_sub(now(), interval 30 day) and (u.email like '%@example.com' or u.phone is not null) and u.age between 18 and 60 group by u.id, u.name having count(o.id)>0 order by total desc, u.id limit 20 offset 40;
+SELECT * FROM t WHERE id = 1;
+select id, case when score >= 90 then 'A' when score >= 80 then 'B' else 'C' end as grade, (select count(*) from logs l where l.user_id = users.id) as log_count from users where id in (select user_id from vip) -- 只看会员
+;
+select a.*, b.title from `order items` a join (select id, title, status from products where status = 'on' and deleted_at is null and stock > 0 and price between 10 and 100) b on b.id = a.product_id where a.qty > -1;

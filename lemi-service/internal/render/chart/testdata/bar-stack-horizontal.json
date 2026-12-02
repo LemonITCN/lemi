@@ -1,0 +1,83 @@
+{
+ "id": "01testchart0000000000000000",
+ "kind": "echarts",
+ "title": "",
+ "option": {
+  "title": {
+   "text": "各区域渠道构成"
+  },
+  "legend": {
+   "top": "bottom"
+  },
+  "tooltip": {
+   "trigger": "axis"
+  },
+  "grid": {
+   "containLabel": true,
+   "left": 10,
+   "right": 30
+  },
+  "xAxis": {
+   "type": "value"
+  },
+  "yAxis": {
+   "type": "category",
+   "data": [
+    "华东",
+    "华南",
+    "华北",
+    "西南",
+    "东北"
+   ]
+  },
+  "series": [
+   {
+    "type": "bar",
+    "name": "直营",
+    "stack": "total",
+    "label": {
+     "show": true
+    },
+    "data": [
+     320,
+     302,
+     301,
+     334,
+     390
+    ]
+   },
+   {
+    "type": "bar",
+    "name": "代理",
+    "stack": "total",
+    "label": {
+     "show": true
+    },
+    "data": [
+     120,
+     132,
+     101,
+     134,
+     90
+    ]
+   },
+   {
+    "type": "bar",
+    "name": "线上",
+    "stack": "total",
+    "label": {
+     "show": true
+    },
+    "data": [
+     220,
+     182,
+     191,
+     234,
+     290
+    ]
+   }
+  ]
+ },
+ "gl": false,
+ "rows": 0
+}

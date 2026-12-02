@@ -1,0 +1,9 @@
+# 字符串
+set   user:1:name   "Alice Smith"   ex 60
+get user:1:name
+
+
+hset  user:1  name  "Bob"  age 30
+client   list
+zadd board 100 alice 90 bob \
+  80 carol
