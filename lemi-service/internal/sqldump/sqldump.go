@@ -86,7 +86,9 @@ type ExportOptions struct {
 	// MaxStatementBytes 合并插入单条上限，默认 1 MiB。
 	MaxStatementBytes int
 	// KeepDefiner 默认去掉视图、例程、触发器、事件的 DEFINER。
-	KeepDefiner               bool
+	KeepDefiner bool
+	// PGCopy PostgreSQL：数据写成 COPY … FROM stdin 段（快，psql 能导入；Navicat 不认），默认 INSERT。
+	PGCopy                    bool
 	ConnectionName, HostLabel string // 写进注释头
 	Progress                  func(Progress)
 	Now                       func() time.Time
@@ -185,6 +187,8 @@ func Export(ctx context.Context, conn *sql.Conn, w io.Writer, opts ExportOptions
 		return exportMySQL(ctx, conn, w, opts)
 	case SQLite:
 		return exportSQLite(ctx, conn, w, opts)
+	case Postgres:
+		return exportPostgres(ctx, conn, w, opts)
 	}
 	return nil, fmt.Errorf("不支持的方言 %q", opts.Dialect)
 }
@@ -197,6 +201,8 @@ func TableChecksum(ctx context.Context, conn *sql.Conn, d Dialect, db, table str
 		return mysqlChecksum(ctx, conn, db, table)
 	case SQLite:
 		return sqliteChecksum(ctx, conn, table)
+	case Postgres:
+		return pgChecksum(ctx, conn, db, table)
 	}
 	return 0, "", fmt.Errorf("不支持的方言 %q", d)
 }
