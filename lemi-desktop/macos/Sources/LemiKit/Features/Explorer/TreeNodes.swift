@@ -244,6 +244,11 @@ final class TreeCell: NSTableCellView {
                 let col = env == "prod" ? Palette.color("danger") : (env == "test" ? Palette.color("env_test") : Palette.color("env_dev"))
                 addBadge(Badge(tr("explorer.env." + env), color: col))
             }
+            if conn?.raw["local_only"].boolValue == true {
+                let b = Badge(tr("conn.local_only"))
+                b.toolTip = tr("conn.local_only_help")
+                addBadge(b)
+            }
             if conn?.readOnly == true || conn?.access == "read" {
                 let l = NSImageView(image: Icons.image("lock", size: Theme.s(11)))
                 l.contentTintColor = .tertiaryLabelColor
@@ -254,7 +259,9 @@ final class TreeCell: NSTableCellView {
                 dot.color = Palette.color("health." + (h["status"].str == "up" ? "up" : (h["status"].str == "down" ? "down" : (h["status"].str == "partial" ? "partial" : "none"))))
                 dot.toolTip = h["error"].string ?? (h["latency_ms"].int.map { "\($0) ms" })
             }
-            toolTip = conn?.raw["notes"].string
+            // 本机文件连接悬停显示文件路径
+            let path = conn.map { LocalSQLite.isLocalFile($0) ? $0.params["path"].str : "" } ?? ""
+            toolTip = [path, conn?.raw["notes"].str ?? ""].filter { !$0.isEmpty }.joined(separator: "\n").nilIfEmpty
         case let v as NavNode:
             icon.image = Icons.image(v.iconName, size: Theme.s(v.kind == "database" || v.kind == "catalog" ? 15 : 14))
             name.stringValue = v.label

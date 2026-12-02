@@ -201,13 +201,27 @@ final class CoreIntegrationTests: XCTestCase {
         XCTAssertEqual(core.state, .ready)
         store.load(servers: core.hello["servers"])
         try await waitUntil("重启后本机连上") { store.local?.isConnected == true }
-        try await waitUntil("重启后远程服务器自动登录", timeout: 30) { store.server(id)?.isConnected == true }
+        do {
+            try await waitUntil("重启后远程服务器自动登录", timeout: 30) { store.server(id)?.isConnected == true }
+        } catch {
+            let s = store.server(id)
+            print("远程服务器状态：\(s?.state ?? "无") stage=\(s?.stage ?? "") error=\(s?.error ?? "") code=\(s?.errorCode ?? "")")
+            print("事件：\(states.suffix(6).map { $0.encoded() })")
+            throw error
+        }
 
         // 主动退出登录：状态变成 auth_required，但不算会话失效，不弹登录框
         var expired: [String] = []
         store.sessionExpired.on(collector) { expired.append($0) }
         await store.logout(id)
-        try await waitUntil("退出登录") { store.server(id)?.state == "auth_required" }
+        do {
+            try await waitUntil("退出登录") { store.server(id)?.state == "auth_required" }
+        } catch {
+            let list = try? await core.call("servers.list")
+            print("退出登录后：界面状态 \(store.server(id)?.state ?? "无")，核心清单 \(list?["servers"].arrayValue.first { $0["id"].str == id }?["state"].str ?? "无")")
+            print("事件：\(states.suffix(8).map { $0.encoded() })")
+            throw error
+        }
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertTrue(expired.isEmpty, "主动退出登录不应触发会话失效")
         XCTAssertEqual(store.server(id)?.lastUsername, "admin", "登录框应能预填最近的用户名")

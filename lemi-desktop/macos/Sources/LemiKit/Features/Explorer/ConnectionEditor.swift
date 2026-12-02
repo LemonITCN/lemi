@@ -421,7 +421,7 @@ final class SQLiteFilePicker: NSStackView {
     init(server: String, workspace: String, form: FormView, field: FormField, onError: @escaping (String) -> Void) {
         self.server = server; self.workspace = workspace; self.form = form; self.field = field; self.onError = onError
         let local = Store.shared.server(server)?.isLocal == true
-        seg = SegmentBar(items: (local ? [tr("mac.sqlite.localFile")] : []) + [tr("conn.sqliteUploaded"), tr("conn.sqliteServer")])
+        seg = SegmentBar(items: (local ? [tr("client.local_file")] : []) + [tr("conn.sqliteUploaded"), tr("conn.sqliteServer")])
         super.init(frame: .zero)
         orientation = .vertical
         alignment = .leading
@@ -498,13 +498,16 @@ final class SQLiteFilePicker: NSStackView {
             label.lineBreakMode = .byTruncatingMiddle
             label.toolTip = path
             label.isSelectable = !path.isEmpty
+            label.setAccessibilityLabel(tr("client.local_file_path"))
             let choose = Button(title: tr("mac.form.chooseFile")) { [weak self] in
                 FileOps.chooseFile(types: LocalSQLite.extensions, window: self?.window) { url in self?.useLocal(LocalSQLite.canonical(url.path)) }
             }
-            let create = Button(title: tr("mac.sqlite.newDatabase")) { [weak self] in self?.newDatabase() }
+            let create = Button(title: tr("client.new_sqlite")) { [weak self] in
+                LocalSQLite.choosePlace(window: self?.window) { path in self?.useLocal(path) }
+            }
             for b in [choose, create] { b.controlSize = .small }
-            list.addArrangedSubview(label)
-            list.addArrangedSubview(hstack([choose, create, InfoButton(tr("mac.sqlite.localHint"))], spacing: 6))
+            list.addArrangedSubview(hstack([NSTextField.label(tr("client.local_file_path") + "：", font: Theme.smallFont, color: .secondaryLabelColor), label], spacing: 4))
+            list.addArrangedSubview(hstack([choose, create, InfoButton(tr("client.local_file_desc") + "\n\n" + tr("conn.local_only_help"))], spacing: 6))
         case "upload":
             for f in files { list.addArrangedSubview(radio(f["name"].str, "upload:" + f["id"].str, Format.bytes(f["size"].double))) }
             if files.isEmpty { list.addArrangedSubview(NSTextField.secondary(tr("conn.sqliteNoUploads"))) }
@@ -522,18 +525,6 @@ final class SQLiteFilePicker: NSStackView {
                 }
             }
         }
-    }
-
-    /// 新建空数据库：只选位置，文件由内核第一次打开时创建（已存在的文件不会被清空，直接打开它）。
-    private func newDatabase() {
-        let p = NSSavePanel()
-        p.nameFieldStringValue = "untitled.sqlite"
-        p.allow(extensions: LocalSQLite.extensions)
-        let done: (NSApplication.ModalResponse) -> Void = { [weak self] r in
-            guard r == .OK, let url = p.url else { return }
-            MainActor.assumeIsolated { self?.useLocal(LocalSQLite.canonical(url.path)) }
-        }
-        if let w = window { p.beginSheetModal(for: w, completionHandler: done) } else { done(p.runModal()) }
     }
 
     private func upload() {

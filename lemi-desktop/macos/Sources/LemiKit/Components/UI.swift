@@ -551,3 +551,8 @@ extension NSSavePanel {
         allowedContentTypes = extensions.compactMap { UTType(filenameExtension: $0) }
     }
 }
+
+extension String {
+    /// 空串变成 nil（toolTip 之类「没有就不显示」的属性用）。
+    var nilIfEmpty: String? { isEmpty ? nil : self }
+}

@@ -59,7 +59,8 @@ enum MainMenu {
         m.addItem(.separator())
         // 「打开…」按文件类型分流：.sql 在控制台打开，SQLite 数据库建本机连接（docs/desktop.md §5.3）
         m.addItem(item(tr("menu.open_file"), #selector(MainWindowController.openDocument(_:)), "o"))
-        m.addItem(item(tr("mac.menu.openSQLite"), #selector(MainWindowController.openSQLiteFile(_:)), "o", [.command, .option]))
+        m.addItem(item(tr("client.open_sqlite"), #selector(MainWindowController.openSQLiteFile(_:)), "o", [.command, .option]))
+        m.addItem(item(tr("client.new_sqlite"), #selector(MainWindowController.newSQLiteFile(_:))))
         let recent = NSMenu()
         recent.delegate = RecentMenuDelegate.shared
         m.addItem(sub(tr("mac.menu.recent"), recent))

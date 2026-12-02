@@ -179,6 +179,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     }
 
     @objc func openSQLiteFile(_ sender: Any?) { LocalSQLite.choose(window: window) }
+    @objc func newSQLiteFile(_ sender: Any?) { LocalSQLite.createNew(window: window) }
 
     /// 在控制台打开 .sql 文件：用当前上下文的连接。
     func openFileInConsole(_ path: String) {
@@ -359,9 +360,11 @@ final class FileDropView: NSView {
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        let ok = !paths(sender).isEmpty
-        overlay.isHidden = !ok
-        return ok ? .copy : []
+        let p = paths(sender)
+        overlay.text = !p.isEmpty && p.allSatisfy({ LocalSQLite.looksLikeSQLite($0) }) ? tr("client.drop_release") : ""
+        overlay.isHidden = p.isEmpty
+        overlay.needsDisplay = true
+        return p.isEmpty ? [] : .copy
     }
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { overlay.isHidden ? [] : .copy }
     override func draggingExited(_ sender: NSDraggingInfo?) { overlay.isHidden = true }
@@ -376,13 +379,22 @@ final class FileDropView: NSView {
     }
 }
 
-/// 拖放时的强调色边框：不接收鼠标。
+/// 拖放时的强调色边框（拖的是 SQLite 文件时中间再提示「松开鼠标打开」）：不接收鼠标。
 private final class DropHighlight: NSView {
+    var text = ""
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func draw(_ dirtyRect: NSRect) {
+        let accent = Palette.color("accent")
         let p = NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: 6, yRadius: 6)
         p.lineWidth = 3
-        Palette.color("accent").setStroke()
+        accent.setStroke()
         p.stroke()
+        guard !text.isEmpty else { return }
+        let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: Theme.s(14), weight: .semibold), .foregroundColor: NSColor.white]
+        let s = (text as NSString).size(withAttributes: attrs)
+        let box = NSRect(x: bounds.midX - s.width / 2 - 16, y: bounds.midY - s.height / 2 - 9, width: s.width + 32, height: s.height + 18)
+        accent.setFill()
+        NSBezierPath(roundedRect: box, xRadius: 8, yRadius: 8).fill()
+        (text as NSString).draw(at: NSPoint(x: box.minX + 16, y: box.minY + 9), withAttributes: attrs)
     }
 }

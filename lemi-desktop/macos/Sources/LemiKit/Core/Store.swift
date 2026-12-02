@@ -115,6 +115,11 @@ public final class Store {
     public var local: ServerInfo? { servers.first { $0.isLocal } }
 
     private var attached = false
+    /// 每台服务器最近一次 server.state 事件（带到达序号）。事件可能早于 core.hello / servers.list 的响应到达（§4.3），
+    /// 用清单（快照）重建服务器时，发请求之后才到的事件可能比快照新，以事件为准（例如核心重启后远程服务器已经连上，
+    /// 随后到达的 hello 里还是「连接中」）；发请求之前到的事件已经反映在快照里，不再套用。核心每次启动时清空。
+    private var eventSeq = 0
+    private var lastState: [String: (seq: Int, patch: JSON)] = [:]
     /// 服务器从已连接变成需要登录（会话失效）：界面弹登录框（docs/desktop.md §6）
     public let sessionExpired = Signal<String>()
 
@@ -123,6 +128,7 @@ public final class Store {
         guard !attached else { return }
         attached = true
         let core = Core.shared
+        core.stateChanged.on(self) { [weak self] st in if st == .starting { self?.lastState.removeAll() } }
         core.on("server.state", owner: self) { [weak self] p in self?.onServerState(p) }
         core.on("server.event", owner: self) { [weak self] p in self?.onServerEvent(p) }
         core.on("service.state", owner: self) { [weak self] p in
@@ -135,17 +141,21 @@ public final class Store {
         core.on("file.progress", owner: self) { [weak self] p in self?.fileProgress.emit(p) }
     }
 
-    public func load(servers list: JSON) {
+    /// 用清单重建服务器。since：发请求时的事件序号（hello 的清单传 0：核心这次启动以来的事件都可能比它新）。
+    public func load(servers list: JSON, since: Int = 0) {
         let old = Dictionary(uniqueKeysWithValues: servers.map { ($0.id, $0) })
         servers = list.arrayValue.map { j in
-            if let s = old[j["id"].str] { s.apply(j); return s }
-            return ServerInfo(j)
+            let s = old[j["id"].str] ?? ServerInfo(j)
+            if old[j["id"].str] != nil { s.apply(j) }
+            if let e = lastState[s.id], e.seq > since { s.apply(e.patch) }
+            return s
         }
         serversChanged.emit()
     }
 
     public func reloadServers() async {
-        if let r = try? await Core.shared.call("servers.list") { load(servers: r["servers"]) }
+        let since = eventSeq
+        if let r = try? await Core.shared.call("servers.list") { load(servers: r["servers"], since: since) }
     }
 
     /// 用户主动退出登录：这次变成 auth_required 不算会话失效，不自动弹登录框。
@@ -164,12 +174,14 @@ public final class Store {
     }
 
     private func onServerState(_ p: JSON) {
+        var patch: JSON = ["state": p["state"], "stage": p["stage"], "error": p["error"], "error_code": p["error_code"], "error_extra": p["error_extra"]]
+        if !p["user"].isNull { patch["user"] = p["user"] }
+        eventSeq += 1
+        lastState[p["server"].str] = (eventSeq, patch)
         guard let s = server(p["server"].str) else {
             Task { await reloadServers() }
             return
         }
-        var patch: JSON = ["state": p["state"], "stage": p["stage"], "error": p["error"], "error_code": p["error_code"], "error_extra": p["error_extra"]]
-        if !p["user"].isNull { patch["user"] = p["user"] }
         let wasConnected = s.isConnected
         s.apply(patch)
         serversChanged.emit()
