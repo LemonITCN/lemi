@@ -102,7 +102,7 @@ final class AddServerSheet: SheetController {
                 if let fp = pendingFingerprint {
                     _ = try await Core.shared.call("servers.trust", ["url": JSON(u), "fingerprint": JSON(fp)])
                 }
-                let r = try await Core.shared.call("servers.add", ["name": JSON(n.isEmpty ? u : n), "url": JSON(u)])
+                let r = try await Core.shared.call("servers.add", ["name": JSON(n), "url": JSON(u)])
                 await Store.shared.reloadServers()
                 let id = r["server"]["id"].str
                 let w = parentWindow

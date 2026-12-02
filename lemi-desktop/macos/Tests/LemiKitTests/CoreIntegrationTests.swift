@@ -140,6 +140,9 @@ final class CoreIntegrationTests: XCTestCase {
         await store.refreshBootstrap(id)
         XCTAssertTrue(store.server(id)?.workspaces.contains { $0.name == "远程空间" } == true)
 
+        // 自签名证书的服务器：tls_untrusted 带证书信息 → servers.trust 固定指纹 → 能添加
+        try await checkTLSServer(tmp: tmp)
+
         // 文件：BOM 原样往返；不是 UTF-8 的要标出来
         let sqlPath = tmp.appendingPathComponent("a.sql").path
         _ = try await core.call("file.write_text", ["path": JSON(sqlPath), "text": "SELECT '中文';\n", "bom": true])
@@ -208,6 +211,68 @@ final class CoreIntegrationTests: XCTestCase {
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertTrue(expired.isEmpty, "主动退出登录不应触发会话失效")
         XCTAssertEqual(store.server(id)?.lastUsername, "admin", "登录框应能预填最近的用户名")
+    }
+
+    /// 自签名证书（openssl 现签，只对 127.0.0.1 有效）的 lemi-core serve：添加时报 tls_untrusted 并附证书信息（与添加服务器
+    /// 表单显示的字段一致）；servers.trust 固定指纹后添加成功；名称留空时核心用主机名。
+    @MainActor private func checkTLSServer(tmp: URL) async throws {
+        let bin = try XCTUnwrap(ProcessInfo.processInfo.environment["LEMI_CORE"])
+        let dir = tmp.appendingPathComponent("tls")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let cert = dir.appendingPathComponent("cert.pem").path, key = dir.appendingPathComponent("key.pem").path
+        let gen = Process()
+        gen.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
+        gen.arguments = ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1",
+                         "-subj", "/CN=lemi-it", "-addext", "subjectAltName=IP:127.0.0.1"]
+        gen.standardOutput = FileHandle.nullDevice
+        gen.standardError = FileHandle.nullDevice
+        try gen.run()
+        gen.waitUntilExit()
+        guard gen.terminationStatus == 0 else { throw XCTSkip("openssl 生成自签名证书失败，跳过 TLS 这一段") }
+
+        let port = freePort()
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: bin)
+        p.arguments = ["serve", "--data", dir.appendingPathComponent("data").path, "--listen", "127.0.0.1:\(port)"]
+        var env = ProcessInfo.processInfo.environment
+        env["LEMI_TLS_MODE"] = "manual"
+        env["LEMI_TLS_CERT"] = cert
+        env["LEMI_TLS_KEY"] = key
+        env["LEMI_ADMIN_USERNAME"] = "admin"
+        env["LEMI_ADMIN_PASSWORD"] = Self.adminPassword
+        p.environment = env
+        p.standardOutput = FileHandle.nullDevice
+        p.standardError = FileHandle.nullDevice
+        try p.run()
+        defer {
+            p.terminate()
+            p.waitUntilExit()
+        }
+
+        let url = "https://127.0.0.1:\(port)"
+        var extra: JSON = .null
+        let deadline = Date().addingTimeInterval(30)
+        while extra.isNull {
+            do {
+                _ = try await Core.shared.call("servers.add", ["url": JSON(url)])
+                XCTFail("自签名证书应报 tls_untrusted")
+                return
+            } catch let e as CoreError where e.code == "tls_untrusted" {
+                extra = e.extra
+            } catch let e as CoreError where e.code == "server_offline" && Date() < deadline {
+                try await Task.sleep(nanoseconds: 300_000_000)
+            }
+        }
+        XCTAssertTrue(extra["fingerprint"].str.hasPrefix("SHA256:"), extra.encoded())
+        XCTAssertTrue(extra["subject"].str.contains("lemi-it"), extra.encoded())
+        XCTAssertEqual(extra["changed"].bool, false)
+        XCTAssertGreaterThan(extra["not_after"].double ?? 0, Date().timeIntervalSince1970 * 1000, "not_after 是 Unix 毫秒")
+        _ = try await Core.shared.call("servers.trust", ["url": JSON(url), "fingerprint": extra["fingerprint"]])
+        let added = try await Core.shared.call("servers.add", ["name": "", "url": JSON(url)])
+        XCTAssertEqual(added["server"]["state"].str, "auth_required")
+        let name = added["server"]["name"].str
+        XCTAssertTrue(!name.isEmpty && !name.hasPrefix("http"), "名称留空时核心用主机名：\(name)")
+        _ = try await Core.shared.call("servers.remove", ["id": added["server"]["id"]])
     }
 
     /// 本机 SQLite 文件：路径里带空格和符号链接，第二次打开（经符号链接）应复用同一个连接，能列出库和表。
