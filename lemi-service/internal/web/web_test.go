@@ -26,6 +26,8 @@ import (
 
 type env struct {
 	srv   *httptest.Server
+	web   *web.Server
+	hub   *realtime.Hub
 	token string
 	acc   *accounts.Service
 	st    *store.Store
@@ -49,6 +51,7 @@ func newEnv(t *testing.T) *env {
 	s := web.NewServer(web.Deps{Log: log, Cfg: &config.Config{DataDir: dir}, Store: st, Auth: auth.New(st, acc, set, box), Accounts: acc, Settings: set,
 		Audit: audit.New(st, log), Hub: realtime.New(log), Box: box, Started: time.Now(),
 		SetupToken: func() string { return e.token }, OnSetupDone: func() { e.token = "" }})
+	e.web, e.hub = s, s.Hub
 	e.srv = httptest.NewServer(s.Handler())
 	t.Cleanup(e.srv.Close)
 	return e

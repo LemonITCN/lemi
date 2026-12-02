@@ -59,6 +59,17 @@ func Register(m Module) {
 	modules = append(modules, m)
 }
 
+// Options 是装配选项（lemi serve 用零值）。
+type Options struct {
+	// Desktop 原生客户端的本机内核（docs/desktop.md §5）：不出初始化令牌，自动创建本机所有者与工作空间「本机」，
+	// 不做在线升级（客户端自己升级），对外监听由客户端的「对外服务」开关控制。
+	Desktop bool
+	// Log 使用调用方的日志器（为空时按配置写数据目录 logs/ 与标准错误）
+	Log *slog.Logger
+	// LocalName 本机所有者的显示名与工作空间名（Desktop 时用；为空用「本机」）
+	LocalName string
+}
+
 // App 是整个服务。
 type App struct {
 	Cfg        *config.Config
@@ -79,7 +90,15 @@ type App struct {
 	svcMu      sync.RWMutex
 	services   map[string]any
 	mods       []Module
+	desktop    bool
+	localOwner string // 本机所有者的用户 ID（Desktop）
 }
+
+// Desktop 是否是原生客户端的本机内核。
+func (a *App) Desktop() bool { return a.desktop }
+
+// LocalOwnerID 本机所有者的用户 ID（不是原生客户端为空）。
+func (a *App) LocalOwnerID() string { return a.localOwner }
 
 // Set 登记一个服务实例。
 func (a *App) Set(name string, v any) {
@@ -95,13 +114,25 @@ func (a *App) Get(name string) any {
 	return a.services[name]
 }
 
-// New 打开数据目录并装配全部服务。
-func New(ctx context.Context, cfg *config.Config) (*App, error) {
+// New 打开数据目录并装配全部服务（lemi serve）。
+func New(ctx context.Context, cfg *config.Config) (*App, error) { return Open(ctx, cfg, Options{}) }
+
+// Open 按选项打开数据目录并装配全部服务。
+func Open(ctx context.Context, cfg *config.Config, opts Options) (*App, error) {
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("创建数据目录失败：%w", err)
 	}
-	a := &App{Cfg: cfg, services: map[string]any{}}
-	a.Log, a.logCloser = logx.Setup(cfg.Log.Level, cfg.Path("logs"), true)
+	a := &App{Cfg: cfg, services: map[string]any{}, desktop: opts.Desktop}
+	if opts.Desktop {
+		// 原生客户端由客户端自己检查与安装新版本（docs/desktop.md §11.3），内核不检查、不自升级
+		off := false
+		cfg.Update.Check = &off
+	}
+	if opts.Log != nil {
+		a.Log, a.logCloser = opts.Log, io.NopCloser(nil)
+	} else {
+		a.Log, a.logCloser = logx.Setup(cfg.Log.Level, cfg.Path("logs"), true)
+	}
 	a.lock = flock.New(cfg.Path("lemi.lock"))
 	ok, err := a.lock.TryLock()
 	if err != nil {
@@ -150,7 +181,13 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		return nil, err
 	}
 	a.FirstStart = n == 0
-	if a.FirstStart {
+	switch {
+	case opts.Desktop:
+		if err := a.ensureLocalOwner(ctx, opts.LocalName); err != nil {
+			a.Close()
+			return nil, err
+		}
+	case a.FirstStart:
 		if err := a.firstStart(ctx); err != nil {
 			a.Close()
 			return nil, err
@@ -214,13 +251,45 @@ func (a *App) firstStart(ctx context.Context) error {
 	return nil
 }
 
+// ensureLocalOwner 原生客户端的本机内核：确保有本机所有者（docs/desktop.md §5.1）。
+// 第一次创建时同时建工作空间（默认名「本机」），所有者为它。口令是随机的、不保存在任何地方，登录接口对它一律失败。
+func (a *App) ensureLocalOwner(ctx context.Context, name string) error {
+	if u, err := a.Accounts.LocalOwner(ctx); err == nil {
+		a.localOwner = u.ID
+		return nil
+	}
+	if name == "" {
+		name = "本机"
+	}
+	hash, err := auth.HashPassword(ids.RandomToken(48))
+	if err != nil {
+		return err
+	}
+	username := "local"
+	for i := 2; i < 100; i++ {
+		if _, err := a.Accounts.UserByName(ctx, username); err != nil {
+			break
+		}
+		username = fmt.Sprintf("local-%d", i) // 数据目录里已有同名的普通账号（例如从服务器版拷来的目录）
+	}
+	u := &accounts.User{Username: username, DisplayName: name, Role: accounts.RoleAdmin, PasswordHash: hash, LocalOwner: true}
+	if err := a.Accounts.CreateUser(ctx, u); err != nil {
+		return fmt.Errorf("创建本机所有者失败：%w", err)
+	}
+	if _, err := a.Accounts.CreateWorkspace(ctx, name, "", u.ID); err != nil {
+		return err
+	}
+	a.localOwner = u.ID
+	a.Audit.Record(audit.Entry{UserID: u.ID, Username: u.Username, Action: "setup.local_owner_created", Source: audit.SrcSystem, IP: web.LocalIP}, nil)
+	a.Log.Info("已创建本机所有者与工作空间", "username", u.Username, "workspace", name)
+	return nil
+}
+
 // SetupToken 返回初始化令牌（已初始化时为空）。
 func (a *App) SetupToken() string { return a.setupToken }
 
-// Run 启动 HTTP 服务与后台任务，直到 ctx 结束。
-func (a *App) Run(ctx context.Context) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+// Start 启动后台任务（快照、清理、各模块的计划任务），直到 ctx 结束；返回的函数等待它们全部退出。
+func (a *App) Start(ctx context.Context) (wait func()) {
 	var wg sync.WaitGroup
 	bg := func(fn func(ctx context.Context)) {
 		wg.Add(1)
@@ -237,7 +306,39 @@ func (a *App) Run(ctx context.Context) error {
 			bg(func(ctx context.Context) { m.Start(ctx, a) })
 		}
 	}
+	return wg.Wait
+}
 
+// ListenConfig 是一个对外监听的配置：lemi serve 取自启动配置，原生客户端的对外服务取自客户端自己的设置。
+type ListenConfig struct {
+	Listen string
+	TLS    config.TLS
+}
+
+// Listener 是运行中的 HTTP(S) 监听。
+type Listener struct {
+	Scheme string   // http | https
+	Addr   net.Addr // 实际监听地址（端口写 0 时是系统分配的端口）
+	// RedirectErr ACME 模式下 HTTP 跳转与证书验证端口启动失败时可读到原因（不影响主监听）
+	RedirectErr chan error
+	srv         *http.Server
+	redirect    *http.Server
+	errCh       chan error
+}
+
+// Err 监听结束时可读到原因（正常停止为 nil）。
+func (l *Listener) Err() <-chan error { return l.errCh }
+
+// Stop 停止监听：不再接受新连接，等进行中的请求在 ctx 内完成。
+func (l *Listener) Stop(ctx context.Context) {
+	_ = l.srv.Shutdown(ctx)
+	if l.redirect != nil {
+		_ = l.redirect.Shutdown(ctx)
+	}
+}
+
+// StartListener 按配置开始监听，提供完整的 Web 服务（网页版界面 + API + MCP）。TLS 三种模式与 lemi serve 完全相同。
+func (a *App) StartListener(lc ListenConfig) (*Listener, error) {
 	srv := &http.Server{
 		Handler:           a.Web.Handler(),
 		ReadHeaderTimeout: 15 * time.Second,
@@ -245,56 +346,86 @@ func (a *App) Run(ctx context.Context) error {
 		MaxHeaderBytes:    64 << 10,
 		ErrorLog:          slog.NewLogLogger(a.Log.Handler(), slog.LevelWarn),
 	}
-	ln, err := net.Listen("tcp", a.Cfg.Listen)
-	if err != nil {
-		return fmt.Errorf("监听 %s 失败：%w", a.Cfg.Listen, err)
-	}
-	var redirect *http.Server
-	scheme := "http"
-	switch a.Cfg.TLS.Mode {
+	var tlsCfg *tls.Config
+	var acme *autocert.Manager
+	switch lc.TLS.Mode {
+	case "", "off":
 	case "manual":
-		cert, err := tls.LoadX509KeyPair(a.Cfg.TLS.Cert, a.Cfg.TLS.Key)
+		cert, err := tls.LoadX509KeyPair(lc.TLS.Cert, lc.TLS.Key)
 		if err != nil {
-			ln.Close()
-			return fmt.Errorf("加载 TLS 证书失败：%w", err)
+			return nil, fmt.Errorf("加载 TLS 证书失败：%w", err)
 		}
-		srv.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
-		ln = tls.NewListener(ln, srv.TLSConfig)
-		scheme = "https"
+		tlsCfg = &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}
 	case "acme":
-		m := &autocert.Manager{Prompt: autocert.AcceptTOS, Cache: autocert.DirCache(a.Cfg.Path("acme")),
-			HostPolicy: autocert.HostWhitelist(a.Cfg.TLS.ACMEDomains...), Email: a.Cfg.TLS.ACMEEmail}
-		srv.TLSConfig = m.TLSConfig()
-		srv.TLSConfig.MinVersion = tls.VersionTLS12
-		ln = tls.NewListener(ln, srv.TLSConfig)
-		scheme = "https"
-		redirect = &http.Server{Addr: a.Cfg.TLS.HTTPRedirect, Handler: m.HTTPHandler(nil), ReadHeaderTimeout: 10 * time.Second}
+		if len(lc.TLS.ACMEDomains) == 0 {
+			return nil, errors.New("自动证书模式需要指定域名")
+		}
+		acme = &autocert.Manager{Prompt: autocert.AcceptTOS, Cache: autocert.DirCache(a.Cfg.Path("acme")),
+			HostPolicy: autocert.HostWhitelist(lc.TLS.ACMEDomains...), Email: lc.TLS.ACMEEmail}
+		tlsCfg = acme.TLSConfig()
+		tlsCfg.MinVersion = tls.VersionTLS12
+	default:
+		return nil, errors.New("tls.mode 只能是 off、manual、acme")
+	}
+	ln, err := net.Listen("tcp", lc.Listen)
+	if err != nil {
+		return nil, fmt.Errorf("监听 %s 失败：%w", lc.Listen, err)
+	}
+	l := &Listener{Scheme: "http", Addr: ln.Addr(), srv: srv, errCh: make(chan error, 1), RedirectErr: make(chan error, 1)}
+	if tlsCfg != nil {
+		srv.TLSConfig = tlsCfg
+		ln = tls.NewListener(ln, tlsCfg)
+		l.Scheme = "https"
+	}
+	if acme != nil {
+		addr := lc.TLS.HTTPRedirect
+		if addr == "" {
+			addr = ":80"
+		}
+		l.redirect = &http.Server{Addr: addr, Handler: acme.HTTPHandler(nil), ReadHeaderTimeout: 10 * time.Second}
 		go func() {
-			if err := redirect.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				a.Log.Warn("HTTP 跳转与证书验证端口启动失败（自动证书需要 80 端口可达）", "addr", a.Cfg.TLS.HTTPRedirect, "err", err)
+			if err := l.redirect.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				a.Log.Warn("HTTP 跳转与证书验证端口启动失败（自动证书需要 80 端口可达）", "addr", addr, "err", err)
+				l.RedirectErr <- err
 			}
 		}()
 	}
-	a.printBanner(scheme)
-	errCh := make(chan error, 1)
-	go func() { errCh <- srv.Serve(ln) }()
+	go func() {
+		err := srv.Serve(ln)
+		if errors.Is(err, http.ErrServerClosed) {
+			err = nil
+		}
+		l.errCh <- err
+	}()
+	return l, nil
+}
+
+// Run 启动 HTTP 服务与后台任务，直到 ctx 结束（lemi serve）。
+func (a *App) Run(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	wait := a.Start(ctx)
+	l, err := a.StartListener(ListenConfig{Listen: a.Cfg.Listen, TLS: a.Cfg.TLS})
+	if err != nil {
+		cancel()
+		wait()
+		return err
+	}
+	a.printBanner(l.Scheme)
 	select {
 	case <-ctx.Done():
-	case err := <-errCh:
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+	case err := <-l.Err():
+		if err != nil {
 			cancel()
-			wg.Wait()
+			wait()
 			return err
 		}
 	}
 	sctx, scancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer scancel()
-	_ = srv.Shutdown(sctx)
-	if redirect != nil {
-		_ = redirect.Shutdown(sctx)
-	}
+	l.Stop(sctx)
 	cancel()
-	wg.Wait()
+	wait()
 	return nil
 }
 
