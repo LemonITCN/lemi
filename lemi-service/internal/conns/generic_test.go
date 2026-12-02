@@ -127,6 +127,7 @@ func setupHTTP(t *testing.T) *httpFixture {
 		Audit: au, Hub: realtime.New(log), Box: box, Started: time.Now(), SetupToken: func() string { return "" }, OnSetupDone: func() {}})
 	srv.AddMount(dl.Routes)
 	srv.AddMount(s.Routes)
+	srv.AddMount(s.DumpRoutes)
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	login := func(u *accounts.User) *api {
