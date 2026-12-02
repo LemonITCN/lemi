@@ -283,6 +283,8 @@ Go 的参考客户端：`lemi-service/internal/desktop/rpctest`（发请求、�
 - 打开前检查：真实路径（解析符号链接后）必须是普通文件、文件头为 `SQLite format 3\0`（新建空库例外），不能是设备文件、目录、内核数据目录里的文件；`ATTACH`、`VACUUM INTO`、`load_extension` 照旧禁止。
 - 界面：「打开 SQLite 文件」菜单、把文件拖进窗口或程序坞/任务栏图标、系统「打开方式」关联 .sqlite/.sqlite3/.db 都直接建（或复用同路径的）本机连接并打开对象树。
 - 服务器版（`lemi serve`）与远程服务器不受影响，仍按 spec §7.4 的白名单目录与上传规则。
+- 三端通用文案（`desktop.<lang>.json`）：菜单与对话框 `client.open_sqlite`、`client.open_sqlite_title`、`client.new_sqlite`、`client.new_sqlite_title`、`client.sqlite_filter`、`client.all_files`；连接表单里的文件来源 `client.local_file`、`client.local_file_desc`、`client.local_file_path`；拖入打开 `client.drop_to_open`、`client.drop_release`、`client.drop_unsupported`；结果提示 `client.sqlite_opened`（`{name}`）、`client.sqlite_reused`；对象树与连接设置里的标记「仅本机」`conn.local_only` 及其说明气泡 `conn.local_only_help`。
+- 错误码（内核实现时沿用，界面按 `errors.<code>` 取文案，文案已在 `desktop.<lang>.json`）：`not_sqlite_file`（文件头不是 SQLite）、`sqlite_path_invalid`（不是普通文件：目录、设备等）、`sqlite_path_forbidden`（内核数据目录里的文件）、`sqlite_file_missing`（文件不存在或已被移动）、`local_only_forbidden`（网络请求提交 `local_path` 参数）。
 
 ## 6. 远程服务器登录
 
@@ -322,7 +324,7 @@ Go 的参考客户端：`lemi-service/internal/desktop/rpctest`（发请求、�
 
 - 三端界面的全部文案（菜单、按钮、提示、错误）都来自核心，用 `core.strings` 下发。键名按模块分组，例如 `grid.commit`、`backup.plan.retention.gfs`。文件在 `lemi-service/internal/desktop/strings/`，按下面的顺序合并（后面的覆盖前面的）：
   - `web.<lang>.json`：网页版的全部词条（`lemi-console/src/i18n/<lang>/<模块>.ts` 的扁平键，例如 `common.ok`、`settings.roles.viewer`），由 `go run ./internal/desktop/strings/gen` 生成（在 lemi-service 目录运行，或 `go generate ./internal/desktop`），**不要手改**；改了网页版词条要重新生成，测试会检查生成结果是不是最新的。
-  - `desktop.<lang>.json`：客户端通用文案（服务器管理 `server.*`、证书确认 `tls.*`、对外服务 `service.*`、关闭窗口 `settings.close.*`、菜单 `menu.*`、托盘与退出确认等客户端界面 `client.*`、核心错误码 `errors.<code>`），中英文的键必须一一对应（测试检查）。登录、两步验证、恢复码、改口令的文案直接用网页版的 `auth.*`。
+  - `desktop.<lang>.json`：客户端通用文案（服务器管理 `server.*`、证书确认 `tls.*`、对外服务 `service.*`、关闭窗口 `settings.close.*`、菜单 `menu.*`、托盘、退出确认、本机 SQLite 文件（§5.3）等客户端界面 `client.*`、本机连接标记 `conn.local_only*`、核心与 §5.3 的错误码 `errors.<code>`），中英文的键必须一一对应，也不能与网页版词条重名（测试检查）。登录、两步验证、恢复码、改口令的文案直接用网页版的 `auth.*`。
   - `<ui>.<lang>.json`（`macos` / `windows` / `linux`）：三端各自维护，存在才合并（按 hello 的 `ui`）。
   - 英文缺的键退回中文（与网页版的 fallbackLocale 一致）。
 - 占位符 `{name}`，界面自己替换。复数不做特殊处理。
@@ -562,11 +564,12 @@ PDF 由界面调用系统打印（打印到 PDF）输出原生渲染的报告视
   - Windows：`RenderTargetBitmap`（CI 的 windows 运行器上跑）。
   - Linux：Docker 里用 Xvfb（或 `GDK_BACKEND=broadway`），`gtk::WidgetPaintable` + `GskRenderer::render_texture` 取图。
 - 自测绝不弹窗、不截取真实屏幕、不操控用户桌面；开发时不要把程序装进 /Applications、不要 `open` 启动给用户看。
-- `selftest.seed {}` → `{workspace_id, connection_id, sqlite_file_id, db: "main", tables, views, triggers, result_id, chart_id, diagram_id, report_id, conversation_id, rows}`：在本机所有者的工作空间「本机」里：
+- `selftest.seed {}` → `{workspace_id, connection_id, sqlite_file_id, db: "main", tables, views, triggers, result_id, chart_id, diagram_id, report_id, conversation_id, rows, provider_id, model_ref}`：在本机所有者的工作空间「本机」里：
   - 示例 SQLite 库（固定种子生成，每次一样，约 1.5 万行）：`categories`（自引用外键）、`customers`（TEXT / BOOLEAN / DECIMAL / DATE / DATETIME / JSON / BLOB、唯一键、NULL）、`products`（CHECK 约束）、`orders`（外键 ON DELETE CASCADE、两个索引，2500 行）、`order_items`（复合主键、WITHOUT ROWID）、`stock_log`、`app_settings`（WITHOUT ROWID 键值表）、`events_raw`（没有主键，按 rowid 编辑）；视图 `order_summary`、`monthly_revenue`；触发器 `order_items_stock`、`orders_touch`。经上传接口存进本机内核，建好连接「示例库」（环境 dev、AI 档位「读写·逐条确认」）。
   - 查询结果（各状态订单，`lemi-table` 引用）、ECharts 图表（月度收入，柱 + 折线双轴，可刷新）、Mermaid ER 图、报告（引用三者并有 Markdown 表格，保存时已做快照）。
   - 一段已结束的智能体对话（不调用模型，直接写进会话存储）：用户提问 → 思考 + 计划清单 → `run_query`（结果表卡片）→ `create_chart` → `create_diagram` → 总结（含 `lemi-table`、`lemi-chart`、`lemi-diagram` 引用块）；会话的计划清单、用量也有值。
-  - 每调用一次建一套新的；文案按当前界面语言。
+  - 自测模型供应商：自定义供应商「自测模型（不会调用）」，地址 `https://llm.invalid`（保留域名，永远解析不到），手填一个模型 `lemi-selftest`、不自动拉取列表，列模型不联网；AI 面板因此显示模型而不是「未配置」。`model_ref` = `<provider_id>/lemi-selftest`；实例还没有默认模型时设为默认，回放对话的模型也是它。真用它发消息只会得到连不上的错误。
+  - 每调用一次建一套新的数据（自测模型供应商已有时复用）；文案按当前界面语言。
 - 核心的公共引擎有 Go 单元测试与「金样」测试：图表/Mermaid/ER 的场景输出转 SVG（`render.*_svg`）存成金样文件，改动时人工核对 PNG。
 
 ## 11. 构建、发布与仓库布局
