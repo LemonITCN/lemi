@@ -156,7 +156,7 @@ internal class Dialog : Window
     }
 }
 
-/// <summary>运行时绘制的窗口图标（应用图标资源生成之前也有图标可用）</summary>
+/// <summary>应用图标：优先用程序目录里的 Resources\Lemi.ico，没有时运行时绘制同一个图形</summary>
 internal static class AppIcon
 {
     private static ImageSource? image;
@@ -182,24 +182,19 @@ internal static class AppIcon
     }
 
     /// <summary>柠檬黄绿圆角方块 + 数据库图标</summary>
+    /// <summary>同网页版 favicon.svg（64×64：深色圆角方块 + 柠檬黄绿的数据库圆柱）；Resources\Lemi.ico 由 scripts/windows-icon.py 按同一图形生成</summary>
     public static System.Windows.Media.Imaging.BitmapSource Render(int px)
     {
         var dv = new DrawingVisual();
         using (var dc = dv.RenderOpen())
         {
-            var r = new Rect(0, 0, px, px);
-            var g = new LinearGradientBrush(Colors2.Parse("#c6e04a"), Colors2.Parse("#86a91a"), 90);
-            dc.DrawRoundedRectangle(g, null, r, px * 0.22, px * 0.22);
-            var inner = new Rect(px * 0.2, px * 0.2, px * 0.6, px * 0.6);
-            if (IconSet.Has("database")) IconSet.Draw(dc, "database", inner, Brushes.White, 2.2);
-            else
-            {
-                var pen = new Pen(Brushes.White, px * 0.07) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
-                dc.DrawEllipse(null, pen, new Point(px / 2.0, px * 0.34), px * 0.22, px * 0.08);
-                dc.DrawLine(pen, new Point(px * 0.28, px * 0.34), new Point(px * 0.28, px * 0.68));
-                dc.DrawLine(pen, new Point(px * 0.72, px * 0.34), new Point(px * 0.72, px * 0.68));
-                dc.DrawEllipse(null, pen, new Point(px / 2.0, px * 0.68), px * 0.22, px * 0.08);
-            }
+            var s = px / 64.0;
+            dc.PushTransform(new ScaleTransform(s, s));
+            dc.DrawRoundedRectangle(new SolidColorBrush(Colors2.Parse("#1b1f24")), null, new Rect(0, 0, 64, 64), 14, 14);
+            var pen = new Pen(new SolidColorBrush(Colors2.Parse("#c6e04a")), Math.Max(4, 1.2 / s));
+            dc.DrawEllipse(null, pen, new Point(32, 18), 16, 6);
+            dc.DrawGeometry(null, pen, Geometry.Parse("M16 18v28c0 3.3 7.2 6 16 6s16-2.7 16-6V18M16 32c0 3.3 7.2 6 16 6s16-2.7 16-6"));
+            dc.Pop();
         }
         var bmp = new System.Windows.Media.Imaging.RenderTargetBitmap(px, px, 96, 96, PixelFormats.Pbgra32);
         bmp.Render(dv);

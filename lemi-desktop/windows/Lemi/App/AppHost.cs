@@ -16,6 +16,8 @@ internal static class AppHost
     public static Application App = null!;
     private static TrayIcon? tray;
     private static SingleInstance? single;
+    /// <summary>界面运行期间一直持有（会话内的名字，不带 Global\）：卸载程序据此提示先退出 Lemi（installer/Lemi.iss）</summary>
+    private static Mutex? runningMutex;
     private static readonly List<string> PendingArgs = new();
     private static BootWindow? boot;
 
@@ -23,6 +25,7 @@ internal static class AppHost
     {
         single = SingleInstance.Acquire(args);
         if (single == null) return 0;
+        runningMutex = new Mutex(false, "LemiDesktopApp");
         Ui.Init();
         App = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         App.DispatcherUnhandledException += (_, e) =>
@@ -53,6 +56,7 @@ internal static class AppHost
         App.Run();
         tray?.Dispose();
         single.Dispose();
+        runningMutex.Dispose();
         return 0;
     }
 
