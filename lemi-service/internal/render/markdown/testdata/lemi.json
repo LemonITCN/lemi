@@ -1,0 +1,60 @@
+[
+  {
+    "t": "p",
+    "inl": [
+      {
+        "t": "text",
+        "s": "统计如下："
+      }
+    ]
+  },
+  {
+    "t": "lemi",
+    "kind": "chart",
+    "id": "01m8c0j6w5x0r1pbq2n3k4h5g6",
+    "caption": ""
+  },
+  {
+    "t": "lemi",
+    "kind": "table",
+    "id": "01m8c0j6w5x0r1pbq2n3k4h5g7",
+    "caption": "各城市用户数\n（按注册地）"
+  },
+  {
+    "t": "p",
+    "inl": [
+      {
+        "t": "text",
+        "s": "正文中间。"
+      }
+    ]
+  },
+  {
+    "t": "lemi",
+    "kind": "diagram",
+    "id": "01qqq",
+    "caption": ""
+  },
+  {
+    "t": "p",
+    "inl": [
+      {
+        "t": "text",
+        "s": "最后一段 "
+      },
+      {
+        "t": "b",
+        "inl": [
+          {
+            "t": "text",
+            "s": "粗体"
+          }
+        ]
+      },
+      {
+        "t": "text",
+        "s": "。"
+      }
+    ]
+  }
+]
