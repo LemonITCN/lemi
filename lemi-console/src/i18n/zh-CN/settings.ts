@@ -6,7 +6,7 @@ export default {
   changePassword: '修改口令', passwordChanged: '口令已修改，其他设备上的登录已退出',
   totpOn: '已启用。剩余 {n} 个恢复码。', totpOff: '未启用。建议启用：口令泄露了别人也登不进来。', rebind: '重新绑定', regenRecovery: '重新生成恢复码',
   rebindTitle: '重新绑定两步验证？', rebindHint: '绑定完成之前，原来的验证器将失效。',
-  sessions: '登录设备', sessionsHint: '不认识的设备请立即退出并修改口令。', thisDevice: '当前设备', signOut: '退出', signOutOthers: '退出其他所有设备',
+  sessions: '登录设备', sessionsHint: '不认识的设备请立即退出并修改口令。', thisDevice: '当前设备', signOut: '退出', signOutOthers: '退出其他所有设备', desktopClient: 'Lemi 客户端 · {name}',
   wsBasic: '基本信息', myRole: '我的角色', wsNew: '新建工作空间', wsNewHint: '不同团队或项目可以放在不同空间里，连接、备份、AI 对话互相隔离。',
   wsDelete: '删除工作空间', wsDeleteHint: '空间里的连接配置、备份计划与记录、AI 对话、报告都会被删除，无法恢复（数据库本身与已上传到存储的备份文件不受影响）。',
   wsDeleteConfirm: '输入空间名称「{name}」确认删除：',

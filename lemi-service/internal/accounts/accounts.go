@@ -48,6 +48,7 @@ type User struct {
 	TOTPLastStep       int64  `db:"totp_last_step" json:"-"`
 	RecoveryCodes      string `db:"recovery_codes" json:"-"`
 	Status             string `db:"status" json:"status"`
+	LocalOwner         bool   `db:"local_owner" json:"local_owner"` // 原生客户端的本机所有者（docs/desktop.md §5.1）：只经进程内通道使用，网络登录一律失败，不能删除、不能改角色与状态
 	Locale             string `db:"locale" json:"locale"`
 	Prefs              string `db:"prefs" json:"-"`
 	LastLoginAt        int64  `db:"last_login_at" json:"last_login_at"`
@@ -141,6 +142,18 @@ func (s *Service) UserByName(ctx context.Context, name string) (*User, error) {
 	return &u, nil
 }
 
+// LocalOwner 取本机所有者（没有返回 store.ErrNotFound）。
+func (s *Service) LocalOwner(ctx context.Context) (*User, error) {
+	var u User
+	if err := s.st.GetW(ctx, &u, `SELECT * FROM users WHERE local_owner = 1`); err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+// ErrLocalOwner 本机所有者不能被删除或修改角色、状态。
+var ErrLocalOwner = errors.New("本机所有者是原生客户端自带的账号，不能删除，也不能修改角色或状态")
+
 // Users 列出全部用户。
 func (s *Service) Users(ctx context.Context) ([]User, error) {
 	var out []User
@@ -202,6 +215,9 @@ func (s *Service) DeleteUser(ctx context.Context, id string) error {
 		var u User
 		if err := tx.GetContext(ctx, &u, `SELECT * FROM users WHERE id = ?`, id); err != nil {
 			return store.ErrNotFound
+		}
+		if u.LocalOwner {
+			return ErrLocalOwner
 		}
 		if u.Role == RoleAdmin {
 			var n int

@@ -6,7 +6,7 @@ export default {
   changePassword: 'Change password', passwordChanged: 'Password changed; other devices were signed out',
   totpOn: 'Enabled. {n} recovery codes left.', totpOff: 'Not enabled. Enable it so a leaked password is not enough to sign in.', rebind: 'Re-bind', regenRecovery: 'Regenerate recovery codes',
   rebindTitle: 'Re-bind two-factor authentication?', rebindHint: 'Your current authenticator stops working until you finish binding.',
-  sessions: 'Signed-in devices', sessionsHint: 'Sign out any device you do not recognize and change your password.', thisDevice: 'This device', signOut: 'Sign out', signOutOthers: 'Sign out all other devices',
+  sessions: 'Signed-in devices', sessionsHint: 'Sign out any device you do not recognize and change your password.', thisDevice: 'This device', signOut: 'Sign out', signOutOthers: 'Sign out all other devices', desktopClient: 'Lemi client · {name}',
   wsBasic: 'Basics', myRole: 'My role', wsNew: 'New workspace', wsNewHint: 'Use separate workspaces for teams or projects; connections, backups and AI chats are isolated.',
   wsDelete: 'Delete workspace', wsDeleteHint: 'Connections, backup plans and history, AI chats and reports in this workspace are deleted permanently (databases and uploaded backup files are not touched).',
   wsDeleteConfirm: 'Type the workspace name “{name}” to confirm:',
