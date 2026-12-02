@@ -2,6 +2,9 @@ export default {
   title: '服务器监控', titleSqlite: '数据库状态', connMissing: '连接不存在，或你已没有访问权限',
   sec: { processes: '进程', status: '状态', variables: '变量', tables: '表大小', slow: '慢查询', file: '文件状态', compile: '编译选项' },
   noMatch: '没有匹配的项', updated: '更新于 {time}', every5s: '每 5 秒', time: '时间',
+  // 通用监控（按驱动返回的分区元数据）
+  noSections: '这个连接没有可看的监控项', rowCount: '{n} 行（共 {total} 行）', everyN: '每 {n} 秒', allValues: '全部值',
+  actionTitle: '{action} {id}？', actionHint: '将对 {id} 执行「{action}」。', actionDone: '已{action}：{id}',
   uptimeDH: '{d} 天 {h} 小时', uptimeHM: '{h} 小时 {m} 分', uptimeMS: '{m} 分 {s} 秒',
   // 进程
   off: '不刷新', autoRefresh: '自动刷新', filterProc: '筛选用户、主机、库、语句', hideSleep: '隐藏 Sleep', noProcesses: '没有进程',

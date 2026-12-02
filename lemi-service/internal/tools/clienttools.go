@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/LemonITCN/lemi/lemi-service/internal/driver"
 	"github.com/LemonITCN/lemi/lemi-service/internal/sqlclass"
 	"github.com/LemonITCN/lemi/lemi-service/internal/sqlsplit"
 )
@@ -100,7 +101,7 @@ func fragmentOK(frag, dialect string) error {
 	if strings.TrimSpace(frag) == "" {
 		return nil
 	}
-	if len(sqlsplit.Split(frag+";", sqlsplit.Dialect(dialect))) > 1 {
+	if len(sqlsplit.SplitLang("sql:"+dialect, frag+";")) > 1 {
 		return fail("筛选与排序片段里不能有多条语句")
 	}
 	return nil
@@ -125,15 +126,14 @@ func wsOpenTable(env *Env, args json.RawMessage) (*Result, error) {
 	if !a.CanSeeTable(in.DB, in.Table) {
 		return nil, fail("表 %s.%s 不存在或不在 AI 库表白名单内", in.DB, in.Table)
 	}
-	dialect := "mysql"
-	if a.Conn.Driver == "sqlite" {
-		dialect = "sqlite"
-	}
-	if err := fragmentOK(in.Where, dialect); err != nil {
-		return nil, err
-	}
-	if err := fragmentOK(in.OrderBy, dialect); err != nil {
-		return nil, err
+	// 关系库的筛选是 SQL 片段：不能拼第二条语句；非关系库的筛选是 JSON，由驱动解析
+	if dialect := a.Dialect(); dialect != "" {
+		if err := fragmentOK(in.Where, dialect); err != nil {
+			return nil, err
+		}
+		if err := fragmentOK(in.OrderBy, dialect); err != nil {
+			return nil, err
+		}
 	}
 	out, err := env.callClient("workspace_open_table", map[string]any{"connection_id": a.Conn.ID, "db": in.DB, "table": in.Table,
 		"where": in.Where, "order_by": in.OrderBy, "columns": in.Columns})
@@ -165,22 +165,28 @@ func wsRunSQL(env *Env, args json.RawMessage) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	sc, err := env.sql(a)
-	if err != nil {
-		return nil, err
+	var sc driver.SQLConn
+	if a.Relational() {
+		if sc, err = env.sql(a); err != nil {
+			return nil, err
+		}
 	}
-	stmts := sqlsplit.Split(in.SQL, sqlsplit.Dialect(sc.Dialect()))
+	lang := a.Language()
+	stmts := sqlsplit.SplitLang(lang, in.SQL)
 	if len(stmts) == 0 {
 		return nil, fail("SQL 为空")
 	}
 	db := in.DB
-	if db == "" && sc.Dialect() == "sqlite" {
+	if db == "" && a.Dialect() == "sqlite" {
 		db = "main"
 	}
 	writes := 0
 	for _, st := range stmts {
-		info := sqlclass.Classify(st.Text, sc.Dialect())
-		if err := a.CheckTables(st.Text, sc.Dialect(), db, info); err != nil {
+		info := sqlclass.ClassifyLang(lang, st.Text)
+		if info.Forbidden != "" {
+			return nil, fail("出于安全原因，Lemi 不执行这条语句：%s", info.Forbidden)
+		}
+		if err := a.CheckRefs(st.Text, lang, "", db, info); err != nil {
 			return nil, err
 		}
 		if info.Keyword == "USE" {
@@ -268,8 +274,9 @@ func wsReadView(env *Env, args json.RawMessage) (*Result, error) {
 		}
 		if len(a.Allow) > 0 {
 			if sqlText, _ := out["sql"].(string); sqlText != "" {
-				info := sqlclass.Classify(sqlText, map[bool]string{true: "sqlite", false: "mysql"}[a.Conn.Driver == "sqlite"])
-				if a.CheckTables(sqlText, map[bool]string{true: "sqlite", false: "mysql"}[a.Conn.Driver == "sqlite"], db, info) != nil {
+				lang := a.Language()
+				info := sqlclass.ClassifyLang(lang, sqlText)
+				if a.CheckRefs(sqlText, lang, "", db, info) != nil {
 					delete(out, "visible_rows_sample")
 					delete(out, "selection")
 					out["note"] = "控制台语句引用了白名单外的表，数据已隐去"

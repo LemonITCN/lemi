@@ -15,5 +15,7 @@ export default {
   prodTitle: '在生产连接上修改账号？', prodHint: '「{name}」是生产连接，这些语句会立即执行。',
   dropWarn: '删除后该账号立即无法登录，已建立的连接不受影响。',
   createdHint: '账号已创建。口令只在这里显示一次，请妥善保存。', account: '账号',
-  err: { user: '请填写用户名', password: '口令至少 {n} 位', privs: '请至少选择一项权限' },
+  err: { user: '请填写用户名', password: '口令至少 {n} 位', privs: '请至少选择一项权限', field: '请填写「{field}」' },
+  // 通用账号页（MySQL 以外的驱动）
+  detail: '授权与规则', noDetail: '没有授权或规则', copyDetail: '复制授权与规则', opDone: '已完成：{op}', stepFailed: '第 {n} 步失败（前 {applied} 步已执行）：{err}',
 }

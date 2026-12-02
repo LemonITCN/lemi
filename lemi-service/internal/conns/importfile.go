@@ -127,8 +127,17 @@ func (s *Service) hImportPreview(srv *web.Server, w http.ResponseWriter, r *http
 	}
 	defer file.Close()
 	ext := strings.ToLower(filepath.Ext(hdr.Filename))
-	format := map[string]string{".csv": "csv", ".tsv": "tsv", ".txt": "tsv", ".xlsx": "xlsx"}[ext]
+	formats := map[string]string{".csv": "csv", ".tsv": "tsv", ".txt": "tsv", ".xlsx": "xlsx"}
+	docs := !s.relational(c)
+	if docs {
+		// 非关系库另外接受 JSON（文档数组）与 NDJSON（每行一篇）
+		formats[".json"], formats[".ndjson"], formats[".jsonl"] = "json", "ndjson", "ndjson"
+	}
+	format := formats[ext]
 	if format == "" {
+		if docs {
+			return apperr.Bad("只支持 JSON、NDJSON、CSV、TSV、XLSX 文件")
+		}
 		return apperr.Bad("只支持 CSV、TSV、XLSX 文件")
 	}
 	if err := os.MkdirAll(TmpDir, 0o700); err != nil {
@@ -147,6 +156,17 @@ func (s *Service) hImportPreview(srv *web.Server, w http.ResponseWriter, r *http
 	}
 	out.Close()
 	p := &pendingImport{userID: web.UserOf(r).ID, connID: c.ID, path: path, format: format, expires: time.Now().Add(time.Hour)}
+	if format == "json" || format == "ndjson" {
+		docs, fields, err := previewDocs(p, 50)
+		if err != nil {
+			os.Remove(path)
+			return apperr.Bad("%s", err.Error())
+		}
+		importsMu.Lock()
+		imports[id] = p
+		importsMu.Unlock()
+		return web.OK(w, map[string]any{"import_id": id, "format": format, "docs": docs, "fields": fields, "sample": [][]string{}})
+	}
 	rr, sheets, err := openRows(p, r.FormValue("sheet"))
 	if err != nil {
 		os.Remove(path)
@@ -180,6 +200,7 @@ func (s *Service) hImportPreview(srv *web.Server, w http.ResponseWriter, r *http
 // ImportRequest 导入执行。
 type ImportRequest struct {
 	ImportID    string         `json:"import_id"`
+	Catalog     string         `json:"catalog"`
 	Database    string         `json:"db"`
 	Table       string         `json:"table"`
 	Sheet       string         `json:"sheet"`
@@ -206,10 +227,13 @@ func (s *Service) hImportRun(srv *web.Server, w http.ResponseWriter, r *http.Req
 	if p == nil || p.userID != u.ID || p.connID != c.ID {
 		return apperr.New(404, "import_expired", "导入文件已过期，请重新上传")
 	}
+	if !s.relational(c) {
+		return s.importDocs(srv, w, r, c, p, &req)
+	}
 	if len(req.Mapping) == 0 {
 		return apperr.Bad("请至少映射一列")
 	}
-	sc, err := s.SQL(r.Context(), c)
+	sc, err := s.SQLAt(r.Context(), c, req.Catalog)
 	if err != nil {
 		return err
 	}
@@ -240,7 +264,7 @@ func (s *Service) hImportRun(srv *web.Server, w http.ResponseWriter, r *http.Req
 		return apperr.Bad("%s", err.Error())
 	}
 	defer rr.Close()
-	cs, err := s.OpenConsole(r.Context(), u, c, lvl, req.Database, audit.SrcUI, false, 0)
+	cs, err := s.OpenConsoleAt(r.Context(), u, c, lvl, Target{Catalog: req.Catalog, Database: req.Database}, audit.SrcUI, false, 0)
 	if err != nil {
 		return err
 	}

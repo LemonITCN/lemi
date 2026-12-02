@@ -28,7 +28,9 @@ func init() {
 			"columns":       arr(str("列名"), "可选：只用结果里的这些列"),
 			"result_id":     str("数据来源：结果 ID"),
 			"connection_id": str("数据来源：连接 ID（与 sql 一起用）"),
-			"sql":           str("数据来源：只读查询"),
+			"sql":           str("数据来源：只读查询（该连接的查询语言）"),
+			"query":         str("sql 的别名（只填一个）"),
+			"catalog":       str("可选：PostgreSQL 的数据库"),
 			"db":            str("可选：查询在哪个库里执行"),
 		}, "title", "option"),
 		Handler: createChart,
@@ -71,6 +73,8 @@ func createChart(env *Env, args json.RawMessage) (*Result, error) {
 		ResultID     string         `json:"result_id"`
 		ConnectionID string         `json:"connection_id"`
 		SQL          string         `json:"sql"`
+		Query        string         `json:"query"`
+		Catalog      string         `json:"catalog"`
 		DB           string         `json:"db"`
 	}
 	if err := bind(args, &in); err != nil {
@@ -101,12 +105,12 @@ func createChart(env *Env, args json.RawMessage) (*Result, error) {
 		}
 		cols, rows, truncated = d.Columns, d.Rows, m.Truncated
 		src = charts.Source{ConnectionID: m.ConnectionID, Database: m.Database, SQL: m.SQL, ResultID: m.ID}
-	case strings.TrimSpace(in.SQL) != "":
+	case strings.TrimSpace(firstNonEmpty(in.SQL, in.Query)) != "":
 		a, err := env.Access(in.ConnectionID)
 		if err != nil {
 			return nil, err
 		}
-		out, err := env.RunSelect(a, in.DB, in.SQL)
+		out, err := env.RunSelectAt(a, in.Catalog, in.DB, firstNonEmpty(in.SQL, in.Query))
 		if err != nil {
 			return nil, err
 		}
@@ -245,6 +249,9 @@ func erDiagram(env *Env, args json.RawMessage) (*Result, error) {
 	}
 	if !a.CanSeeDB(in.DB) {
 		return nil, fail("库 %s 不存在或不在 AI 库表白名单内", in.DB)
+	}
+	if !a.Relational() {
+		return nil, fail("ER 图只用于关系库（按外键生成）；文档库可以用 create_diagram 手写 Mermaid 图")
 	}
 	sc, err := env.sql(a)
 	if err != nil {

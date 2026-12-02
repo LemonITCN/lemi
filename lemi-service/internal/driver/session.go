@@ -13,10 +13,10 @@ import (
 	"github.com/LemonITCN/lemi/lemi-service/internal/sqlclass"
 )
 
-// Result 是一条语句的执行结果。
+// Result 是一条语句的执行结果（docs/spec.md §8.5，docs/drivers.md §4 的扩展）。
 type Result struct {
 	Statement    string        `json:"statement"`
-	Kind         string        `json:"kind"` // rows | exec | error
+	Kind         string        `json:"kind"` // rows | exec | error | doc | text
 	Columns      []Column      `json:"columns,omitempty"`
 	Rows         [][]any       `json:"rows,omitempty"`
 	HasMore      bool          `json:"has_more,omitempty"`
@@ -26,6 +26,14 @@ type Result struct {
 	Error        string        `json:"error,omitempty"`
 	Class        sqlclass.Info `json:"class"`
 	Editable     *Editable     `json:"editable,omitempty"`
+	// Model 行来自文档时为 document（界面可切换「表格 / JSON / 树」视图）。
+	Model string `json:"model,omitempty"`
+	// Doc kind=doc 时命令返回的 JSON（Mongo 命令结果、ES 响应、Redis 复杂回复转成的 JSON）。
+	Doc any `json:"doc,omitempty"`
+	// Text kind=text 时的文本回复（Redis 的 OK、整数回复等）。
+	Text string `json:"text,omitempty"`
+	// Cursor 表格分页的续取标记（ES search_after、Redis SCAN 游标），下一页原样传回。
+	Cursor string `json:"cursor,omitempty"`
 }
 
 // Editable 说明结果能否在表格里直接修改。
@@ -146,7 +154,7 @@ func (s *Session) Exec(ctx context.Context, stmt string, args []any, firstBatch 
 	if err := s.closeCursor(); err != nil {
 		return nil, err
 	}
-	class := sqlclass.Classify(stmt, s.conn.Dialect())
+	class := sqlclass.ClassifyLang("sql:"+s.conn.Dialect(), stmt)
 	res := &Result{Statement: stmt, Class: class}
 	if s.opts.ReadOnly && !class.ReadOnlyOK() {
 		return nil, ErrReadOnly

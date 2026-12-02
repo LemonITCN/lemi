@@ -16,7 +16,43 @@ type ConnAccess struct {
 	UserLevel string   // 用户对连接的权限（none / read / write / manage）
 	AI        string   // 实际 AI 档位
 	Allow     []string // 库表白名单（空 = 不限）
+	// Rules 白名单按驱动的数据模型解释（PostgreSQL 三段式、Redis 键模式、ES 索引模式，见 conns.Allow）；
+	// 为零值时按 Allow 与驱动现查。
+	Rules conns.Allow
+	// Info 驱动描述（为零值时按 Conn.Driver 现查）。
+	Info driver.Info
 }
+
+// info 驱动描述（补全了默认值）。
+func (a *ConnAccess) info() driver.Info {
+	if a.Info.ID == "" {
+		if d, ok := driver.Get(a.Conn.Driver); ok {
+			a.Info = driver.Describe(d)
+		} else {
+			a.Info = driver.Normalize(driver.Info{ID: a.Conn.Driver})
+		}
+	}
+	return a.Info
+}
+
+// rules 白名单规则（env.access 会按连接填好；手工构造的 ConnAccess 按驱动补上模型）。
+func (a *ConnAccess) rules() conns.Allow {
+	if a.Rules.Model == "" {
+		info := a.info()
+		a.Rules = conns.Allow{Model: info.Model, HasCatalogs: info.HasCatalogs()}
+	}
+	a.Rules.Patterns = a.Allow
+	return a.Rules
+}
+
+// Language 连接的查询语言（sql:mysql、sql:sqlite、sql:postgres、mongo、redis、es）。
+func (a *ConnAccess) Language() string { return a.info().QueryLanguage }
+
+// Relational 是否关系库（SQL、TableInfo、SQL 变更集）。
+func (a *ConnAccess) Relational() bool { return a.info().Relational() }
+
+// Dialect SQL 方言；非关系库为空。
+func (a *ConnAccess) Dialect() string { return driver.SQLDialect(a.Language()) }
 
 // EffectiveAI 计算实际档位 = min(用户对连接的权限, 连接 AI 档位, 授权档位, 会话模式)。
 // 用户只读（查看者、个人收紧为 read、连接设为只读）时最多只读；「完全放开」需要实例管理员允许，否则按「增删改自动」。
@@ -56,7 +92,11 @@ func (env *Env) access(c *conns.Connection) *ConnAccess {
 		ul = conns.LevelNone
 	}
 	allowFull := env.Svc.Settings.System(env.Ctx).AllowAIFullAccess
-	return &ConnAccess{Conn: c, UserLevel: ul, AI: EffectiveAI(c, ul, env.Grant, env.Plan, allowFull), Allow: c.AIAllowList()}
+	a := &ConnAccess{Conn: c, UserLevel: ul, AI: EffectiveAI(c, ul, env.Grant, env.Plan, allowFull), Allow: c.AIAllowList(), Rules: env.Svc.Conns.AllowOf(c)}
+	if info, ok := env.Svc.Conns.Info(c); ok {
+		a.Info = info
+	}
+	return a
 }
 
 // Access 取连接并计算权限；不可见的连接与不存在一样报错。
@@ -92,12 +132,20 @@ func (env *Env) Visible() ([]*ConnAccess, error) {
 	return out, nil
 }
 
-// CanSeeDB 白名单里是否有这个库。
-func (a *ConnAccess) CanSeeDB(db string) bool { return conns.AllowsDatabase(a.Allow, a.dbName(db)) }
+// CanSeeDB 白名单里是否有这个库（默认 catalog）。
+func (a *ConnAccess) CanSeeDB(db string) bool { return a.CanSeeDBAt("", db) }
 
-// CanSeeTable 白名单是否允许这张表。
-func (a *ConnAccess) CanSeeTable(db, table string) bool {
-	return conns.AllowsTable(a.Allow, a.dbName(db), table)
+// CanSeeDBAt 白名单里是否有某个 catalog 下的这个库。
+func (a *ConnAccess) CanSeeDBAt(catalog, db string) bool {
+	return a.rules().Database(catalog, a.dbName(db))
+}
+
+// CanSeeTable 白名单是否允许这张表（默认 catalog）。
+func (a *ConnAccess) CanSeeTable(db, table string) bool { return a.CanSeeObject("", db, table) }
+
+// CanSeeObject 白名单是否允许某个对象（表、集合、键、索引；写法按驱动解释，见 conns.Allow）。
+func (a *ConnAccess) CanSeeObject(catalog, db, table string) bool {
+	return a.rules().Table(catalog, a.dbName(db), table)
 }
 
 func (a *ConnAccess) dbName(db string) string {
@@ -151,23 +199,35 @@ func Label(l string) string {
 	return l
 }
 
-// CheckTables 检查语句引用的表都在白名单内。白名单为空时不限；有白名单时，解析不出完整表引用的语句一律拒绝。
-// curDB 是语句执行时的当前库。
+// CheckTables 检查 SQL 语句引用的表都在白名单内（dialect 为 mysql / sqlite / postgres，默认 catalog）。
 func (a *ConnAccess) CheckTables(stmt, dialect, curDB string, info sqlclass.Info) error {
+	return a.CheckRefs(stmt, "sql:"+dialect, "", curDB, info)
+}
+
+// CheckRefs 检查语句引用的对象都在白名单内。白名单为空时不限；有白名单时，解析不出完整引用的语句一律拒绝。
+// lang 是连接的查询语言，catalog / curDB 是语句执行时所在的 catalog 与当前库。
+func (a *ConnAccess) CheckRefs(stmt, lang, catalog, curDB string, info sqlclass.Info) error {
 	if len(a.Allow) == 0 {
 		return nil
 	}
-	switch info.Keyword {
-	case "SHOW", "PRAGMA", "HELP":
-		return fail("该连接设置了库表白名单，不能执行 %s；请用 list_databases / list_tables / describe_tables 查看结构", info.Keyword)
-	case "USE":
+	sql := driver.IsSQLLanguage(lang)
+	if sql {
+		switch info.Keyword {
+		case "SHOW", "PRAGMA", "HELP":
+			return fail("该连接设置了库表白名单，不能执行 %s；请用 list_databases / list_tables / describe_tables 查看结构", info.Keyword)
+		}
+	}
+	if info.Keyword == "USE" {
 		return nil
 	}
 	if !info.TablesComplete {
-		return fail("该连接设置了库表白名单，而这条语句的表引用无法完整解析（例如表值函数、动态 SQL），已拒绝；请把查询改写成直接引用表的形式")
+		if sql {
+			return fail("该连接设置了库表白名单，而这条语句的表引用无法完整解析（例如表值函数、动态 SQL），已拒绝；请把查询改写成直接引用表的形式")
+		}
+		return fail("该连接设置了库表白名单，而这条命令引用的对象无法完整解析，已拒绝；请改写成直接指明对象的形式")
 	}
 	ctes := map[string]bool{}
-	for _, n := range sqlclass.CTENames(stmt, dialect) {
+	for _, n := range sqlclass.CTENamesLang(lang, stmt) {
 		ctes[strings.ToLower(n)] = true
 	}
 	for _, t := range info.Tables {
@@ -178,14 +238,20 @@ func (a *ConnAccess) CheckTables(stmt, dialect, curDB string, info sqlclass.Info
 		if db == "" {
 			db = curDB
 		}
-		if db == "" && dialect == "mysql" {
-			return fail("语句里的表 %s 没有指定库，且当前没有选中库；请写成 库.表 或传 db 参数", t.Table)
+		if db == "" && (lang == "sql:mysql" || !sql) && a.info().Model != driver.ModelSearch {
+			if sql {
+				return fail("语句里的表 %s 没有指定库，且当前没有选中库；请写成 库.表 或传 db 参数", t.Table)
+			}
+			return fail("命令里的对象 %s 没有指定库，且当前没有选中库；请传 db 参数", t.Table)
 		}
-		if !a.CanSeeTable(db, t.Table) {
-			return fail("表 %s.%s 不在该连接的 AI 库表白名单内，智能体不能访问", db, t.Table)
+		if !a.CanSeeObject(catalog, db, t.Table) {
+			if sql {
+				return fail("表 %s.%s 不在该连接的 AI 库表白名单内，智能体不能访问", db, t.Table)
+			}
+			return fail("对象 %s.%s 不在该连接的 AI 库表白名单内，智能体不能访问", db, t.Table)
 		}
 	}
-	if info.Kind == sqlclass.Read && len(info.Tables) == 0 && strings.Contains(strings.ToUpper(stmt), "INFORMATION_SCHEMA") {
+	if sql && info.Kind == sqlclass.Read && len(info.Tables) == 0 && strings.Contains(strings.ToUpper(stmt), "INFORMATION_SCHEMA") {
 		return fail("该连接设置了库表白名单，不能直接查询 information_schema")
 	}
 	return nil
@@ -193,13 +259,16 @@ func (a *ConnAccess) CheckTables(stmt, dialect, curDB string, info sqlclass.Info
 
 // ApprovalRequest 是一次写入审批。
 type ApprovalRequest struct {
-	Tool        string              `json:"tool"`
-	Key         string              `json:"key"` // 「本会话总是允许」的记忆键：工具 + 连接 + 语句类别
-	Connection  string              `json:"connection_id"`
-	ConnName    string              `json:"connection_name"`
-	Driver      string              `json:"driver"`
-	Production  bool                `json:"production"`
-	Database    string              `json:"db,omitempty"`
+	Tool       string `json:"tool"`
+	Key        string `json:"key"` // 「本会话总是允许」的记忆键：工具 + 连接 + 语句类别
+	Connection string `json:"connection_id"`
+	ConnName   string `json:"connection_name"`
+	Driver     string `json:"driver"`
+	Production bool   `json:"production"`
+	Catalog    string `json:"catalog,omitempty"`
+	Database   string `json:"db,omitempty"`
+	// Language 命令的查询语言（sql:mysql、mongo、redis、es…），卡片按它着色并显示语言名；SQL 字段是命令原文。
+	Language    string              `json:"language"`
 	SQL         string              `json:"sql"`
 	Class       string              `json:"class"` // dml | ddl | admin | call | other | session
 	Keyword     string              `json:"keyword"`
@@ -212,8 +281,12 @@ type ApprovalRequest struct {
 	Explanation string              `json:"explanation,omitempty"` // 智能体给的写入说明
 }
 
-// needsConfirm 按档位判断写语句是否需要确认，返回原因（空 = 自动）。
+// needsConfirm 按档位判断写语句是否需要确认，返回原因（空 = 自动）。分类里带 Confirm 的命令
+// （Redis FLUSHALL、Mongo dropDatabase、ES 删除索引等）在任何档位都要确认。
 func needsConfirm(level string, info sqlclass.Info) string {
+	if info.Confirm != "" {
+		return info.Confirm
+	}
 	switch level {
 	case conns.AIWriteConfirm:
 		return "该连接的 AI 档位是「读写·逐条确认」"
@@ -231,8 +304,12 @@ func needsConfirm(level string, info sqlclass.Info) string {
 	return "需要确认"
 }
 
-// checkWrite 写语句的档位判断与审批。info 已经通过白名单检查。
+// checkWrite 写语句的档位判断与审批。info 已经通过白名单检查。sc 为空（非关系库）时不附执行计划估算与表结构。
 func (env *Env) checkWrite(ctx context.Context, tool string, a *ConnAccess, stmt, db string, info sqlclass.Info, explanation string, sc driver.SQLConn) error {
+	return env.checkWriteAt(ctx, tool, a, "", stmt, db, info, explanation, sc)
+}
+
+func (env *Env) checkWriteAt(ctx context.Context, tool string, a *ConnAccess, catalog, stmt, db string, info sqlclass.Info, explanation string, sc driver.SQLConn) error {
 	if env.Plan {
 		return fail("当前是计划模式（只读分析），不能执行写入或 DDL；请先给出方案，等用户切换回普通模式后再执行")
 	}
@@ -248,6 +325,9 @@ func (env *Env) checkWrite(ctx context.Context, tool string, a *ConnAccess, stmt
 		if a.AI == conns.AIWriteConfirm {
 			return fail("连接「%s」要求每条写入都在 Lemi 里确认，MCP 不能执行写入；请在 Lemi 网页里用内置智能体完成", a.Conn.Name)
 		}
+		if info.Confirm != "" {
+			return fail("这条命令（%s）必须由用户在 Lemi 里逐条确认，MCP 不能执行；请在 Lemi 网页里用内置智能体完成", info.Confirm)
+		}
 		return nil // MCP：由外部智能体的确认机制把关
 	case ApprovalUnattended:
 		return fail("定时任务无人值守，需要确认的写入一律拒绝（%s）", reason)
@@ -256,10 +336,14 @@ func (env *Env) checkWrite(ctx context.Context, tool string, a *ConnAccess, stmt
 		return fail("当前环境无法向用户确认写入（%s）", reason)
 	}
 	req := &ApprovalRequest{Tool: tool, Key: tool + "|" + a.Conn.ID + "|" + string(info.Kind), Connection: a.Conn.ID, ConnName: a.Conn.Name, Driver: a.Conn.Driver,
-		Production: a.Conn.Env == "prod", Database: db, SQL: stmt, Class: string(info.Kind), Keyword: info.Keyword, Tables: info.Tables,
+		Production: a.Conn.Env == "prod", Catalog: catalog, Database: db, Language: a.Language(), SQL: stmt, Class: string(info.Kind), Keyword: info.Keyword, Tables: info.Tables,
 		Dangerous: info.Dangerous, Reason: reason, AILevel: a.AI, Explanation: explanation}
+	if info.Confirm != "" {
+		// 这类命令每条都单独确认：没有记忆键，「总是允许」只放行这一次
+		req.Key = ""
+	}
 	if sc != nil {
-		req.Estimate = estimate(ctx, env, a, sc, stmt, db, info)
+		req.Estimate = estimate(ctx, env, a, sc, catalog, stmt, db, info)
 		if info.Kind == sqlclass.DDL || info.Kind == sqlclass.DML {
 			req.RelatedDDL = relatedDDL(ctx, a, sc, db, info)
 		}
@@ -268,16 +352,16 @@ func (env *Env) checkWrite(ctx context.Context, tool string, a *ConnAccess, stmt
 }
 
 // estimate 预计影响：MySQL 的增删改用 EXPLAIN 估算扫描行数（不执行语句）。
-func estimate(ctx context.Context, env *Env, a *ConnAccess, sc driver.SQLConn, stmt, db string, info sqlclass.Info) string {
+func estimate(ctx context.Context, env *Env, a *ConnAccess, sc driver.SQLConn, catalog, stmt, db string, info sqlclass.Info) string {
 	if sc.Dialect() != "mysql" || info.Kind != sqlclass.DML || (info.Keyword != "UPDATE" && info.Keyword != "DELETE") {
 		return ""
 	}
-	cs, err := env.Svc.Conns.OpenConsole(ctx, env.User, a.Conn, a.UserLevel, db, env.Source, true, 15)
+	cs, err := env.Svc.Conns.OpenConsoleAt(ctx, env.User, a.Conn, a.UserLevel, conns.Target{Catalog: catalog, Database: db}, env.Source, true, 15)
 	if err != nil {
 		return ""
 	}
 	defer env.Svc.Conns.CloseConsole(cs.ID)
-	res, err := cs.S.Exec(ctx, "EXPLAIN "+stmt, nil, 50)
+	res, err := cs.Q.Exec(ctx, "EXPLAIN "+stmt, nil, 50)
 	if err != nil || res.Kind != "rows" {
 		return ""
 	}

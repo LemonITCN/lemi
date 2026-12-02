@@ -1,5 +1,6 @@
-// 后端表结构与结果集的类型（对应 lemi-service/internal/driver 的 TableInfo、Result 等），以及取表结构的小工具。
+// 后端表结构与结果集的类型（对应 lemi-service/internal/driver 的 TableInfo、CollectionInfo、Result 等），以及取表结构的小工具。
 import { api } from '@/api/client'
+import type { ExtCell, JsonCell, NoneCell } from './cells'
 
 export interface ColumnInfo {
   name: string
@@ -77,7 +78,8 @@ export interface TruncCell { $trunc: string; len: number }
 /** 前端改出来的特殊值。 */
 export interface DefaultCell { $default: true }
 export interface HexCell { $hex: string }
-export type Cell = string | null | BinCell | TruncCell | DefaultCell | HexCell
+/** 非关系库：{$json} 嵌套对象 / 数组 / 非字符串标量，{$ext, v} BSON 特殊类型，{$none} 文档没有这个字段（见 lib/cells.ts）。 */
+export type Cell = string | null | BinCell | TruncCell | DefaultCell | HexCell | JsonCell | ExtCell | NoneCell
 
 export interface ResultColumn {
   name: string
@@ -96,7 +98,8 @@ export interface StmtClass { kind: string; keyword: string; returns_rows?: boole
 
 export interface QueryResult {
   statement: string
-  kind: 'rows' | 'exec' | 'error'
+  /** doc：命令返回的 JSON（doc 字段）；text：简单文本回复（text 字段） */
+  kind: 'rows' | 'exec' | 'error' | 'doc' | 'text'
   columns?: ResultColumn[]
   rows?: Cell[][]
   has_more?: boolean
@@ -106,20 +109,57 @@ export interface QueryResult {
   error?: string
   class?: StmtClass
   editable?: Editable
+  /** 行来自文档时为 document（结果区可切换表格 / JSON / 树） */
+  model?: string
+  doc?: unknown
+  text?: string
+  /** 表格分页的续取标记（下一页原样传回） */
+  cursor?: string
 }
+
+/** 非关系库的结构（GET /databases/{db}/tables/{t} 对集合、索引、键的返回）。 */
+export interface FieldStat { name: string; types: Record<string, number>; count: number; sample?: Cell }
+export interface CollectionIndex { name: string; keys: Record<string, unknown>; unique: boolean; sparse: boolean; ttl: number | null; partial: unknown; options?: unknown }
+export interface CollectionInfo {
+  kind: string
+  name: string
+  catalog?: string
+  db: string
+  fields: FieldStat[]
+  sampled?: number
+  indexes: CollectionIndex[]
+  key?: string[]
+  validator?: unknown
+  mapping?: unknown
+  settings?: unknown
+  aliases?: string[]
+  stats?: { count: number; size: number; storage_size?: number; index_size?: number }
+  comment?: string
+  extra?: Record<string, unknown>
+}
+
+/** Redis 键视图上方的键信息（/data/query 的 key_info）。 */
+export interface KeyInfo { type: string; ttl: number; encoding?: string; memory?: number; length: number; extra?: Record<string, unknown> }
+
+function catalogQuery(catalog?: string) { return catalog ? '?catalog=' + encodeURIComponent(catalog) : '' }
 
 /** 取一张表的完整结构。 */
 export async function fetchTable(connId: string, db: string, table: string): Promise<TableInfo> {
   return api.get(`/connections/${connId}/databases/${encodeURIComponent(db)}/tables/${encodeURIComponent(table)}`)
 }
 
-/** 结构快照：表 → 列（编辑器补全用），按连接与库缓存一分钟。 */
+/** 取非关系库对象（集合、索引、键）的结构。 */
+export async function fetchCollection(connId: string, db: string, name: string, catalog?: string): Promise<CollectionInfo> {
+  return api.get(`/connections/${connId}/databases/${encodeURIComponent(db)}/tables/${encodeURIComponent(name)}${catalogQuery(catalog)}`)
+}
+
+/** 结构快照：表 → 列（编辑器补全用；非关系库为集合 → 字段），按连接、catalog 与库缓存一分钟。 */
 const completionCache = new Map<string, { at: number; p: Promise<Record<string, string[]>> }>()
-export function fetchCompletion(connId: string, db: string, force = false): Promise<Record<string, string[]>> {
-  const k = connId + '\u0000' + db
+export function fetchCompletion(connId: string, db: string, force = false, catalog = ''): Promise<Record<string, string[]>> {
+  const k = connId + '\u0000' + catalog + '\u0000' + db
   const c = completionCache.get(k)
   if (c && !force && Date.now() - c.at < 60_000) return c.p
-  const p = api.get(`/connections/${connId}/databases/${encodeURIComponent(db)}/completion`).then((r) => (r.tables || {}) as Record<string, string[]>)
+  const p = api.get(`/connections/${connId}/databases/${encodeURIComponent(db)}/completion${catalogQuery(catalog)}`).then((r) => (r.tables || {}) as Record<string, string[]>)
   p.catch(() => completionCache.delete(k))
   completionCache.set(k, { at: Date.now(), p })
   return p
