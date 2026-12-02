@@ -360,14 +360,9 @@ func TestPostgresBackupHTTP(t *testing.T) {
 				f.useTools(t, pkg)
 			}
 			ctx := context.Background()
-			srcDB, dstDB := srv.tempDB(t), srv.tempDB(t)
+			srcDB := srv.tempDB(t)
 			seed(t, srv.admin(t, srcDB))
-			// 目标库由管理员事先建好扩展（Lemi 的还原不执行 CREATE EXTENSION）
-			if _, err := srv.admin(t, dstDB).Exec(ctx, "CREATE EXTENSION IF NOT EXISTS pg_trgm"); err != nil {
-				t.Fatal(err)
-			}
 			src := f.conn(t, "源库", srv.params(srcDB))
-			dst := f.conn(t, "目标库", srv.params(dstDB))
 			verifyConn := f.conn(t, "校验连接", srv.params("postgres"))
 			api := f.api
 			ws := "/workspaces/" + f.ws + "/backups"
@@ -408,6 +403,12 @@ func TestPostgresBackupHTTP(t *testing.T) {
 			}
 			for _, method := range list {
 				t.Run(method, func(t *testing.T) {
+					// 每种方式还原到自己的空库；目标库由管理员事先建好扩展（Lemi 的还原不执行 CREATE EXTENSION）
+					dstDB := srv.tempDB(t)
+					if _, err := srv.admin(t, dstDB).Exec(ctx, "CREATE EXTENSION IF NOT EXISTS pg_trgm"); err != nil {
+						t.Fatal(err)
+					}
+					dst := f.conn(t, "目标库-"+method, srv.params(dstDB))
 					p := api.ok("POST", ws+"/plans", map[string]any{"connection_id": src.ID, "name": "pg-" + method, "method": method, "targets": []string{tg.ID},
 						"schedule": sched.Spec{Kind: "manual"}, "encrypt": true, "passphrase": "一个足够长的备份密码-123"})
 					run := api.ok("POST", ws+"/plans/"+p["id"].(string)+"/run", nil)
@@ -557,6 +558,27 @@ func TestLineFilter(t *testing.T) {
 	want := "COPY public.t (a) FROM stdin;\nCREATE SCHEMA public;\n\\.\nCREATE SCHEMA app;\n"
 	if out.String() != want {
 		t.Fatalf("%q", out.String())
+	}
+}
+
+// pg_dump --clean 的删约束语句加上「不是继承来的才删」的保护，其他行与 COPY 数据不动。
+func TestRestoreInput(t *testing.T) {
+	in := "ALTER TABLE IF EXISTS ONLY app.events_2026 DROP CONSTRAINT IF EXISTS events_2026_pkey;\n" +
+		"ALTER TABLE IF EXISTS ONLY \"A b\".\"T\"\"x\" DROP CONSTRAINT IF EXISTS \"it's\";\n" +
+		"COPY app.t (a) FROM stdin;\nALTER TABLE IF EXISTS ONLY app.x DROP CONSTRAINT IF EXISTS y;\n\\.\nDROP TABLE IF EXISTS app.x;"
+	b, err := io.ReadAll(restoreInput(strings.NewReader(in)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(b), "\n")
+	if !strings.HasPrefix(lines[0], "DO $lemi_clean$") || !strings.Contains(lines[0], "to_regclass('app.events_2026')") || !strings.Contains(lines[0], "conname = 'events_2026_pkey'") {
+		t.Fatalf("改写：%s", lines[0])
+	}
+	if !strings.Contains(lines[1], `to_regclass('"A b"."T""x"')`) || !strings.Contains(lines[1], `conname = 'it''s'`) {
+		t.Fatalf("带引号的名字：%s", lines[1])
+	}
+	if lines[3] != "ALTER TABLE IF EXISTS ONLY app.x DROP CONSTRAINT IF EXISTS y;" || lines[5] != "DROP TABLE IF EXISTS app.x;" {
+		t.Fatalf("COPY 数据与其他行不能动：%q", lines)
 	}
 }
 

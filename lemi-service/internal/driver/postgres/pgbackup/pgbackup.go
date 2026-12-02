@@ -410,7 +410,7 @@ func (psqlRestorer) Restore(ctx context.Context, env *backup.RestoreEnv, src io.
 		return nil, err
 	}
 	defer closeFn()
-	w2, err := tool.Restore(ctx, cc, "plain", env.TmpDir("pg-client"), src)
+	w2, err := tool.Restore(ctx, cc, "plain", env.TmpDir("pg-client"), restoreInput(src))
 	warns = append(warns, w2...)
 	if err != nil {
 		return nil, err
@@ -439,6 +439,9 @@ func (lemiRestorer) Restore(ctx context.Context, env *backup.RestoreEnv, src io.
 		if k != v {
 			dm[k] = v
 		}
+	}
+	if env.Run != nil && env.Run.Method == MethodPgDump {
+		src = restoreInput(src)
 	}
 	res, err := sqldump.Import(ctx, conn, src, sqldump.ImportOptions{Dialect: sqldump.Postgres, DatabaseMap: dm, Progress: func(p sqldump.ImportProgress) {
 		env.Progress.Statements(p.Statements, p.Errors)
@@ -499,7 +502,7 @@ func verify(ctx context.Context, env *backup.VerifyEnv, src io.Reader, res *back
 			return err
 		}
 		res.Method = "psql " + tool.Version
-		_, err = tool.Restore(ctx, cc, "plain", env.TmpDir("pg-client"), src)
+		_, err = tool.Restore(ctx, cc, "plain", env.TmpDir("pg-client"), restoreInput(src))
 		closeFn()
 		if err != nil {
 			return fmt.Errorf("还原到临时库失败：%w", err)
