@@ -357,6 +357,14 @@ final class CoreIntegrationTests: XCTestCase {
         XCTAssertTrue(dbs["databases"].arrayValue.contains { $0["name"].str == "main" }, dbs.encoded())
         let objs = try await API.get("local", "/connections/\(first.id)/databases/main/objects")
         XCTAssertTrue(objs["tables"].arrayValue.contains { $0["name"].str == "items" }, objs.encoded())
+        // 补全：核心取这个连接的结构快照后交给引擎（§8.8），表名与列名都能补出来
+        let text = "SELECT na FROM it"
+        let tbl = try await Core.shared.call("lang.complete", ["server": "local", "connection_id": JSON(first.id), "db": "main", "language": "sql:sqlite",
+                                                                "text": JSON(text), "pos": JSON(text.count), "explicit": true])
+        XCTAssertTrue(tbl["items"].arrayValue.contains { $0["label"].str == "items" }, tbl.encoded())
+        let col = try await Core.shared.call("lang.complete", ["server": "local", "connection_id": JSON(first.id), "db": "main", "language": "sql:sqlite",
+                                                                "text": "SELECT na FROM items", "pos": 9, "explicit": true])
+        XCTAssertTrue(col["items"].arrayValue.contains { $0["label"].str == "name" }, col.encoded())
         _ = try await API.del("local", "/connections/\(first.id)")
     }
 
