@@ -76,6 +76,9 @@ final class CoreIntegrationTests: XCTestCase {
         // 本机 SQLite 文件（docs/desktop.md §5.3）：就地打开任意位置的文件，同一路径复用同一个连接
         try await checkLocalSQLite(tmp)
 
+        // 公共引擎：界面交给引擎的参数形状（§8.8、§8.9）
+        try await checkEngine()
+
         // 添加远程服务器：带路径的地址拒绝；服务器起来之前可能连不上，重试到成功
         let base = "http://127.0.0.1:\(port)"
         do {
@@ -225,6 +228,38 @@ final class CoreIntegrationTests: XCTestCase {
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertTrue(expired.isEmpty, "主动退出登录不应触发会话失效")
         XCTAssertEqual(store.server(id)?.lastUsername, "admin", "登录框应能预填最近的用户名")
+    }
+
+    /// 界面调用引擎的几处：语句分类（生产库确认、workspace_run_sql）、参数提示、表格改动组装成变更集（GridModel 的 edits 写法）。
+    @MainActor private func checkEngine() async throws {
+        let cls = try await Core.shared.call("lang.classify", ["language": "sql:mysql", "text": "DROP TABLE t; SELECT 1; DELETE FROM u"])
+        let st = cls["statements"].arrayValue
+        XCTAssertEqual(st.count, 3)
+        XCTAssertEqual(st.first?["dangerous"].bool, true)
+        XCTAssertEqual(st[1]["read_only"].bool, true)
+        XCTAssertEqual(st[2]["dangerous"].bool, true, "无 WHERE 的 DELETE 要二次确认")
+
+        let sig = try await Core.shared.call("lang.signature", ["language": "sql:mysql", "text": "SELECT SUBSTRING(name, ", "pos": 23])
+        XCTAssertTrue(sig["label"].str.uppercased().contains("SUBSTRING"), sig.encoded())
+        XCTAssertEqual(sig["active"].int, 1)
+
+        let m = GridModel()
+        m.setData(columns: [ResultColumn(["name": "id", "kind": "int", "table": "t", "origin": "id"]), ResultColumn(["name": "name", "kind": "string", "table": "t", "origin": "name"])],
+                  rows: [["1", "a"], ["2", "b"]])
+        m.set(0, 1, "x")
+        m.toggleDelete([1])
+        m.addRow()
+        m.set(2, 1, "new")
+        let cs = try await Core.shared.call("grid.changeset", ["db": "main", "table": "t", "key": ["id"], "columns": .array(m.columns.map { $0.raw }), "edits": m.editsPayload()])
+        let ch = cs["changes"].arrayValue
+        XCTAssertEqual(ch.map { $0["op"].str }, ["update", "insert", "delete"], cs.encoded())
+        XCTAssertEqual(ch[0]["key"]["id"].str, "1")
+        XCTAssertEqual(ch[0]["set"]["name"].str, "x")
+        XCTAssertEqual(ch[0]["old"]["name"].str, "a")
+        XCTAssertEqual(ch[1]["values"]["name"].str, "new")
+        XCTAssertTrue(ch[1]["values"]["id"].isNull, "没改过的列不写，用默认值")
+        XCTAssertEqual(ch[2]["key"]["id"].str, "2")
+        XCTAssertEqual(cs["dry_run"].bool, false)
     }
 
     /// 自签名证书（openssl 现签，只对 127.0.0.1 有效）的 lemi-core serve：添加时报 tls_untrusted 并附证书信息（与添加服务器

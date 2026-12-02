@@ -17,6 +17,8 @@
   "mac.erd.count": "{n} 张表",
   "mac.erd.resetLayout": "重新自动排列",
   "mac.erd.showTypes": "显示列类型",
+  "mac.explain.actual_rows": "实际行",
+  "mac.explain.time_ms": "耗时",
   "mac.form.chooseFile": "选择文件…",
   "mac.grid.columns": "显示的列",
   "mac.grid.copyColumnName": "复制列名",

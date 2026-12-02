@@ -17,6 +17,8 @@
   "mac.erd.count": "{n} tables",
   "mac.erd.resetLayout": "Auto Arrange",
   "mac.erd.showTypes": "Show Column Types",
+  "mac.explain.actual_rows": "Actual rows",
+  "mac.explain.time_ms": "Time",
   "mac.form.chooseFile": "Choose File…",
   "mac.grid.columns": "Visible Columns",
   "mac.grid.copyColumnName": "Copy Column Name",

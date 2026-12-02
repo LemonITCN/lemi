@@ -1066,8 +1066,9 @@ public final class DataGridView: NSView {
         let rows: [JSON] = rs.map { r in .array(cs.map { model.value(r, $0) }) }
         let keyIdx = keyCols.map { k in model.columns.firstIndex { $0.fieldName == k } }
         let keyRows: [JSON] = rs.map { r in .array(keyIdx.map { $0 == nil ? .null : model.original(r, $0!) }) }
+        // language 决定 insert / update / where 的引号与字面量（§8.9）；dialect 给旧核心兜底
         var p: JSON = ["format": JSON(format), "columns": .array(cs.map { model.columns[$0].raw }), "rows": .array(rows),
-                       "dialect": JSON(dialectOf(language)), "key": JSON(keyCols), "key_rows": .array(keyRows)]
+                       "language": JSON(language), "dialect": JSON(dialectOf(language)), "key": JSON(keyCols), "key_rows": .array(keyRows)]
         if let t = tableName { p["table"] = JSON(t) }
         if let d = dbName { p["db"] = JSON(d) }
         let n = rs.count
@@ -1091,7 +1092,7 @@ public final class DataGridView: NSView {
     private func filterByFocused() {
         guard let (r, c) = focusedDataCell else { return }
         let col = model.columns[c]
-        let p: JSON = ["format": "where", "columns": [col.raw], "rows": [.array([model.value(r, c)])], "dialect": JSON(dialectOf(language))]
+        let p: JSON = ["format": "where", "columns": [col.raw], "rows": [.array([model.value(r, c)])], "language": JSON(language), "dialect": JSON(dialectOf(language))]
         Task { @MainActor [weak self] in
             do {
                 let res = try await Core.shared.call("grid.copy", p)

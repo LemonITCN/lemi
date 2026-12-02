@@ -80,8 +80,9 @@ public final class SceneView: NSView {
         ctx.scaleBy(x: scale, y: scale)
         if let e = edges {
             if let bg = s.background, drawsBackground { ctx.setFillColor(bg); ctx.fill(CGRect(x: 0, y: 0, width: s.width, height: s.height)) }
+            // ER 图拖动中：render.erd_edges 的连线替换场景里 id 为 __edges 的连线组（画在最下面），表格按 offsets 平移
             e.drawNodes(e.nodes, in: ctx, offsets: [:])
-            s.drawNodes(s.nodes.filter { $0.id != nil }, in: ctx, offsets: offsets)
+            s.drawNodes(s.nodes.filter { $0.id != Scene.edgesID }, in: ctx, offsets: offsets)
         } else {
             if !drawsBackground {
                 s.drawNodes(s.nodes, in: ctx, offsets: offsets)
@@ -113,7 +114,7 @@ public final class SceneView: NSView {
     public override func mouseMoved(with e: NSEvent) {
         let h = hitAt(e)
         if let t = h?.tip, let s = scene, t < s.tips.count { showTip(s.tips[t], at: e) } else { hideTip() }
-        if h?.act != nil { NSCursor.pointingHand.set() } else if fit == .zoomPan && h?.id != nil { NSCursor.openHand.set() } else { NSCursor.arrow.set() }
+        if h?.act != nil { NSCursor.pointingHand.set() } else if fit == .zoomPan && onDragID != nil && h?.id != nil && h?.id != Scene.edgesID { NSCursor.openHand.set() } else { NSCursor.arrow.set() }
     }
 
     public override func mouseExited(with event: NSEvent) { hideTip(); NSCursor.arrow.set() }
@@ -130,7 +131,7 @@ public final class SceneView: NSView {
             return
         }
         if fit == .zoomPan {
-            if let id = h?.id, onDragID != nil { dragKind = 2; dragID = id; NSCursor.closedHand.set() } else { dragKind = 1 }
+            if let id = h?.id, id != Scene.edgesID, onDragID != nil { dragKind = 2; dragID = id; NSCursor.closedHand.set() } else { dragKind = 1 }
         }
     }
 
