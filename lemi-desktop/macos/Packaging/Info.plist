@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Lemi.app 的 Info.plist 模板：build-macos.sh 把 __VERSION__（版本号）与 __BUILD__（构建号）换成实际值。 -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>en</string>
+		<string>zh-Hans</string>
+	</array>
+	<key>CFBundleAllowMixedLocalizations</key>
+	<true/>
+	<key>CFBundleDisplayName</key>
+	<string>Lemi</string>
+	<key>CFBundleName</key>
+	<string>Lemi</string>
+	<key>CFBundleExecutable</key>
+	<string>Lemi</string>
+	<key>CFBundleIdentifier</key>
+	<string>cn.lemonit.lemi.desktop</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>__VERSION__</string>
+	<key>CFBundleVersion</key>
+	<string>__BUILD__</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>12.0</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.developer-tools</string>
+	<key>NSPrincipalClass</key>
+	<string>NSApplication</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSSupportsAutomaticGraphicsSwitching</key>
+	<true/>
+	<!-- 退出前要问未保存的修改、未提交的事务，并让核心正常关闭（回滚事务、写快照） -->
+	<key>NSSupportsSuddenTermination</key>
+	<false/>
+	<key>NSSupportsAutomaticTermination</key>
+	<false/>
+	<key>NSHumanReadableCopyright</key>
+	<string>© LemonIT</string>
+	<!-- 系统「打开方式」：SQLite 文件就地打开成本机连接（docs/desktop.md §5.3），.sql 在控制台里打开。都不抢默认程序。 -->
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>SQLite Database</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>sqlite</string>
+				<string>sqlite3</string>
+				<string>db</string>
+				<string>db3</string>
+			</array>
+		</dict>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>SQL Script</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>CFBundleTypeExtensions</key>
+			<array>
+				<string>sql</string>
+			</array>
+		</dict>
+	</array>
+	<!-- 隐私提示（核心作为子进程访问这些位置时由系统询问；中文在 zh-Hans.lproj/InfoPlist.strings） -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Lemi connects to database servers and Lemi servers on your local network.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Lemi opens and saves the SQL scripts, database files, and exports you choose.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Lemi opens and saves the SQL scripts, database files, and exports you choose.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Lemi opens and saves the SQL scripts, database files, and exports you choose.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Lemi opens and saves the SQL scripts, database files, and exports you choose.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>Lemi opens and saves the SQL scripts, database files, and exports you choose.</string>
+</dict>
+</plist>

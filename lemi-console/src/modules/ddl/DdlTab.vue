@@ -24,6 +24,7 @@ const t = i18n.global.t
 const conn = computed(() => conns.byId[props.tab.params.connectionId])
 const connMissing = computed(() => !conn.value && !conns.loading && conns.list.length > 0)
 const db = computed(() => String(props.tab.params.database || ''))
+const catalog = computed(() => String(props.tab.params.catalog || ''))
 const kind = computed(() => String(props.tab.params.kind || 'table'))
 const name = computed(() => String(props.tab.params.name || ''))
 const dialect = computed(() => dialectOf(conn.value))
@@ -42,6 +43,7 @@ async function load() {
   error.value = ''
   try {
     const q = new URLSearchParams({ db: db.value, kind: kind.value, name: name.value })
+    if (catalog.value) q.set('catalog', catalog.value)
     const r = await api.get(`/connections/${conn.value.id}/ddl?${q}`)
     ddl.value = String(r.ddl || '')
     loaded = true
@@ -60,17 +62,17 @@ async function copy() {
 }
 
 function openConsole() {
-  if (conn.value) openers.console(useTabs(), conn.value, db.value, { sql: ddl.value })
+  if (conn.value) openers.console(useTabs(), conn.value, db.value, { sql: ddl.value, catalog: catalog.value || undefined })
 }
 </script>
 
 <template>
   <div class="ddl-tab">
     <div class="lm-toolbar">
-      <Icon :name="kind === 'table' ? 'table' : kind" :size="16" class="kind-icon" />
+      <Icon :name="kind === 'type' ? 'datatype' : kind" :size="16" class="kind-icon" />
       <span class="title lm-ellipsis" :title="name">{{ name }}</span>
       <span class="lm-badge">{{ $t('ddl.kinds.' + kind) }}</span>
-      <span v-if="db && !ui.isMobile" class="lm-faint lm-ellipsis db">{{ db }}</span>
+      <span v-if="db && !ui.isMobile" class="lm-faint lm-ellipsis db">{{ catalog ? catalog + '.' + db : db }}</span>
       <span class="lm-spacer" />
       <IconBtn icon="refresh" :size="16" :label="$t('common.refresh')" :disabled="loading || !conn" @click="load" />
       <IconBtn icon="copy" :size="16" :label="$t('common.copy')" :disabled="!ddl" @click="copy" />

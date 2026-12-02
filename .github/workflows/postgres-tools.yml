@@ -1,0 +1,369 @@
+# 手动触发：从 PostgreSQL 官方二进制包里只取 pg_dump、pg_restore、psql 及其依赖库 → 发布到本仓库 tools-postgres-<主版本> Release，
+# 并汇总出可直接替换 lemi-service/internal/dumptools/manifest.json 的清单：只改 families.postgres，mysql 族与其他工具族原样保留
+# （docs/drivers/postgres.md §14）。
+#
+# 来源：
+#   Linux（amd64 / arm64）：PGDG 的 apt 仓库（apt.postgresql.org，apt 按仓库签名校验），在 PGDG 仍在更新的最老发行版容器里
+#     （默认 ubuntu:22.04，glibc 2.35；Debian 11、Ubuntu 20.04 在 PGDG 已停更，小版本不再跟进）安装 postgresql-client-<主版本>
+#     再 apt-get download 出 .deb，scripts/extract-postgres-tools.sh 用 ldd 收依赖（除 glibc 基础库外全部打包）。
+#   macOS / Windows：EDB 的 postgresql-<版本>-<n>-osx|windows-x64-binaries.zip（EDB 不提供签名，记录 SHA-256 写进 README 与 Release 说明）。
+#     macOS 包是通用二进制时按 runner 架构只留一种。官方没有某个平台的包（或包里没有该架构）时该平台跳过，
+#     清单里不出现这个平台（Lemi 在该平台上自动改用自研导出器）。
+# 任何一个平台失败时不发布（与 mysql-tools 相同），修好后在 Actions 页面「Re-run failed jobs」即可。
+#
+# 已发布的包视为不可变：旧版 Lemi 的清单钉住了 SHA-256。Release 里已有同名文件时默认沿用旧文件、不覆盖；确实要换时勾选 replace_assets。
+
+name: postgres-tools
+
+on:
+  workflow_dispatch:
+    inputs:
+      majors:
+        description: "PostgreSQL 主版本，逗号分隔；留空为 13,14,15,16,17,18"
+        required: false
+        default: ""
+        type: string
+      linux_image:
+        description: "Linux 提取用的容器（决定包要求的最低 glibc；必须是 PGDG 仍在更新的发行版）"
+        required: false
+        default: "ubuntu:22.04"
+        type: string
+      replace_assets:
+        description: "覆盖 Release 里已有的同名文件（会让已发布 Lemi 清单里的 SHA-256 失效，一般不要勾）"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: postgres-tools
+  cancel-in-progress: false
+
+env:
+  DEFAULT_MAJORS: "13,14,15,16,17,18"
+  PGDG_KEY_URL: "https://www.postgresql.org/media/keys/ACCC4CF8.asc"
+  # PGDG 仓库签名主钥指纹（PostgreSQL Debian Repository）
+  PGDG_KEY_FPR: "B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8"
+  EDB_BASE: "https://get.enterprisedb.com/postgresql"
+
+jobs:
+  plan:
+    name: 解析版本
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      versions: ${{ steps.plan.outputs.versions }}
+    steps:
+      - name: 查询 PGDG 里每个主版本的最新小版本
+        id: plan
+        shell: bash
+        env:
+          INPUT_MAJORS: ${{ inputs.majors }}
+          LINUX_IMAGE: ${{ inputs.linux_image }}
+        run: |
+          set -euo pipefail
+          raw=${INPUT_MAJORS}
+          [ -n "$(printf '%s' "${raw}" | tr -d ', \t')" ] || raw=${DEFAULT_MAJORS}
+          majors=$(printf '%s\n' "${raw}" | tr ', \t' '\n\n\n' | sed '/^$/d' | awk '!seen[$0]++')
+          for m in ${majors}; do
+            printf '%s' "${m}" | grep -Eq '^[0-9]+$' || { echo "::error::主版本格式不对：${m}"; exit 1; }
+          done
+          # 在提取用的同一个发行版里查版本，保证三个平台用同一个小版本
+          cat > query.sh <<'SH'
+          set -euo pipefail
+          apt-get update -qq >/dev/null
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ca-certificates curl gnupg >/dev/null
+          curl -fsSL "$PGDG_KEY_URL" -o /tmp/pgdg.asc
+          gpg --batch --show-keys --with-colons /tmp/pgdg.asc | grep -q "^fpr:::::::::${PGDG_KEY_FPR}:" || { echo "PGDG 公钥指纹不对" >&2; exit 1; }
+          gpg --dearmor -o /usr/share/keyrings/pgdg.gpg /tmp/pgdg.asc
+          . /etc/os-release
+          echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" > /etc/apt/sources.list.d/pgdg.list
+          apt-get update -qq >/dev/null
+          for m in $MAJORS; do
+            v=$(apt-cache policy "postgresql-client-$m" | awk '/Candidate:/ {print $2}' | sed 's/-.*//')
+            echo "$m=$v"
+          done
+          SH
+          out=$(docker run --rm -e PGDG_KEY_URL -e PGDG_KEY_FPR -e MAJORS="$(echo ${majors})" -v "$PWD/query.sh:/query.sh:ro" "${LINUX_IMAGE}" bash /query.sh)
+          echo "${out}"
+          versions=$(printf '%s\n' "${out}" | grep -E '^[0-9]+=[0-9]+\.[0-9]+$' | cut -d= -f2)
+          [ -n "${versions}" ] || { echo "::error::PGDG 里查不到版本"; exit 1; }
+          platforms='[
+            {"platform":"linux-amd64","runner":"ubuntu-24.04"},
+            {"platform":"linux-arm64","runner":"ubuntu-24.04-arm"},
+            {"platform":"darwin-arm64","runner":"macos-15"},
+            {"platform":"darwin-amd64","runner":"macos-15-intel"},
+            {"platform":"windows-amd64","runner":"windows-latest"}
+          ]'
+          versions_json=$(printf '%s\n' ${versions} | jq -R . | jq -cs .)
+          matrix=$(jq -cn --argjson v "${versions_json}" --argjson p "${platforms}" \
+            '{include: [$v[] as $ver | $p[] | . + {version: $ver, major: ($ver | split(".")[0])}]}')
+          echo "versions=${versions_json}" >> "${GITHUB_OUTPUT}"
+          echo "matrix=${matrix}" >> "${GITHUB_OUTPUT}"
+          echo "本次版本：${versions_json}"
+
+  build:
+    name: ${{ matrix.version }} ${{ matrix.platform }}
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ matrix.version }}
+      MAJOR: ${{ matrix.major }}
+      PLATFORM: ${{ matrix.platform }}
+      LINUX_IMAGE: ${{ inputs.linux_image }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: 准备目录
+        run: |
+          set -euo pipefail
+          base=${RUNNER_TEMP}
+          if command -v cygpath >/dev/null 2>&1; then base=$(cygpath -u "${RUNNER_TEMP}"); fi
+          # 下载的官方文件是不受信任的数据，单独放在新的空目录里；脚本在仓库里，用参数传路径
+          mkdir -p "${base}/pg-dl" "${base}/pg-out" "${base}/pg-work"
+          { echo "DL_DIR=${base}/pg-dl"; echo "OUT_DIR=${base}/pg-out"; echo "WORK_DIR=${base}/pg-work"; } >> "${GITHUB_ENV}"
+
+      - name: Linux：在容器里从 PGDG 安装并提取
+        if: startsWith(matrix.platform, 'linux-')
+        run: |
+          set -euo pipefail
+          cat > "${WORK_DIR}/linux.sh" <<'SH'
+          set -euo pipefail
+          apt-get update -qq >/dev/null
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ca-certificates curl gnupg patchelf binutils >/dev/null
+          curl -fsSL "$PGDG_KEY_URL" -o /tmp/pgdg.asc
+          gpg --batch --show-keys --with-colons /tmp/pgdg.asc | grep -q "^fpr:::::::::${PGDG_KEY_FPR}:" || { echo "PGDG 公钥指纹不对" >&2; exit 1; }
+          gpg --dearmor -o /usr/share/keyrings/pgdg.gpg /tmp/pgdg.asc
+          . /etc/os-release
+          echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" > /etc/apt/sources.list.d/pgdg.list
+          apt-get update -qq >/dev/null
+          full=$(apt-cache madison "postgresql-client-$MAJOR" | awk -v v="$VERSION" '$3 ~ "^"v"-" {print $3; exit}')
+          [ -n "$full" ] || { echo "PGDG 里没有 postgresql-client-$MAJOR $VERSION" >&2; exit 1; }
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "postgresql-client-$MAJOR=$full" >/dev/null
+          cd /dl && apt-get download "postgresql-client-$MAJOR=$full" libpq5 >/dev/null
+          ls -l /dl
+          PG_SOURCE_URL="https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg postgresql-client-$MAJOR=$full" \
+          PG_VERIFY_METHOD="apt (PGDG repository signature, key $PGDG_KEY_FPR)" \
+            bash /repo/scripts/extract-postgres-tools.sh /dl "$PLATFORM" "$VERSION" /out
+          libpqv=$(dpkg-query -W -f '${Version}' libpq5)
+          printf '{"version":"%s","platform":"%s","official_file":"postgresql-client-%s %s, libpq5 %s (%s-pgdg)","official_url":"https://apt.postgresql.org/pub/repos/apt/","verify":"apt (PGDG repository signature, key %s)"}\n' \
+            "$VERSION" "$PLATFORM" "$MAJOR" "$full" "$libpqv" "$VERSION_CODENAME" "$PGDG_KEY_FPR" > "/out/source-$VERSION-$PLATFORM.json"
+          SH
+          docker run --rm -e PGDG_KEY_URL -e PGDG_KEY_FPR -e MAJOR -e VERSION -e PLATFORM \
+            -v "${GITHUB_WORKSPACE}:/repo:ro" -v "${WORK_DIR}/linux.sh:/linux.sh:ro" -v "${DL_DIR}:/dl" -v "${OUT_DIR}:/out" \
+            "${LINUX_IMAGE}" bash /linux.sh
+          jq -e . "${OUT_DIR}/source-${VERSION}-${PLATFORM}.json"
+
+      - name: macOS / Windows：下载 EDB 二进制包
+        id: edb
+        if: "!startsWith(matrix.platform, 'linux-')"
+        run: |
+          set -euo pipefail
+          case "${PLATFORM}" in
+            darwin-*) suffix=osx-binaries.zip ;;
+            windows-*) suffix=windows-x64-binaries.zip ;;
+          esac
+          file=""
+          for n in 1 2 3; do
+            f="postgresql-${VERSION}-${n}-${suffix}"
+            # 只取第 1 个字节探测是否存在（有的 CDN 不接受 HEAD）
+            code=$(curl -sS -o /dev/null -L -r 0-0 -w '%{http_code}' --connect-timeout 20 --max-time 60 "${EDB_BASE}/${f}" || true)
+            if [ "${code}" = "200" ] || [ "${code}" = "206" ]; then file=${f}; break; fi
+          done
+          if [ -z "${file}" ]; then
+            echo "::notice::EDB 没有 ${VERSION} 的 ${PLATFORM} 二进制包，跳过该平台"
+            printf '{"version":"%s","platform":"%s","reason":"EDB 未提供该平台的二进制包"}\n' "${VERSION}" "${PLATFORM}" > "${OUT_DIR}/missing-${VERSION}-${PLATFORM}.json"
+            echo "missing=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          url="${EDB_BASE}/${file}"
+          curl -fSL --retry 5 --retry-all-errors --connect-timeout 30 -o "${DL_DIR}/${file}" "${url}"
+          if command -v sha256sum >/dev/null 2>&1; then sha=$(sha256sum "${DL_DIR}/${file}" | awk '{print $1}'); else sha=$(shasum -a 256 "${DL_DIR}/${file}" | awk '{print $1}'); fi
+          { echo "EDB_FILE=${file}"; echo "EDB_URL=${url}"; echo "EDB_SHA=${sha}"; } >> "${GITHUB_ENV}"
+          # EDB 的包里没有 PostgreSQL 自己的 COPYRIGHT 时，提取脚本用对应版本源码里的那份（标签 REL_<主>_<小>）
+          curl -fsSL --retry 5 --retry-all-errors --connect-timeout 30 -o "${WORK_DIR}/COPYRIGHT" \
+            "https://raw.githubusercontent.com/postgres/postgres/REL_${VERSION//./_}/COPYRIGHT"
+          grep -q 'PostgreSQL' "${WORK_DIR}/COPYRIGHT"
+          echo "PG_LICENSE_FILE=${WORK_DIR}/COPYRIGHT" >> "${GITHUB_ENV}"
+          echo "missing=false" >> "${GITHUB_OUTPUT}"
+
+      - name: macOS / Windows：提取并打包
+        if: "!startsWith(matrix.platform, 'linux-') && steps.edb.outputs.missing == 'false'"
+        run: |
+          set -euo pipefail
+          rc=0
+          TMPDIR="${WORK_DIR}" PG_SOURCE_URL="${EDB_URL}" PG_VERIFY_METHOD="HTTPS download, SHA-256 ${EDB_SHA} (EDB publishes no signature)" \
+            bash scripts/extract-postgres-tools.sh "${DL_DIR}/${EDB_FILE}" "${PLATFORM}" "${VERSION}" "${OUT_DIR}" || rc=$?
+          if [ "${rc}" = 3 ]; then
+            echo "::notice::${EDB_FILE} 里没有 ${PLATFORM} 架构的程序，跳过该平台"
+            printf '{"version":"%s","platform":"%s","reason":"官方包不含该架构"}\n' "${VERSION}" "${PLATFORM}" > "${OUT_DIR}/missing-${VERSION}-${PLATFORM}.json"
+            exit 0
+          fi
+          [ "${rc}" = 0 ] || exit "${rc}"
+          jq -cn --arg v "${VERSION}" --arg p "${PLATFORM}" --arg f "${EDB_FILE}" --arg u "${EDB_URL}" --arg m "HTTPS, SHA-256 ${EDB_SHA}" \
+            '{version: $v, platform: $p, official_file: $f, official_url: $u, verify: $m}' > "${OUT_DIR}/source-${VERSION}-${PLATFORM}.json"
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v7
+        with:
+          name: postgres-client-${{ matrix.version }}-${{ matrix.platform }}
+          path: ${{ runner.temp }}/pg-out/
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+
+  publish:
+    name: 发布 Release 与汇总清单
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSIONS_JSON: ${{ needs.plan.outputs.versions }}
+      REPLACE_ASSETS: ${{ inputs.replace_assets }}
+      PLATFORM_ORDER: '["linux-amd64","linux-arm64","darwin-arm64","darwin-amd64","windows-amd64"]'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: 下载各平台产物
+        uses: actions/download-artifact@v8
+        with:
+          pattern: postgres-client-*
+          path: dist
+          merge-multiple: true
+
+      - name: 发布到 Release
+        run: |
+          set -euo pipefail
+          ls -l dist
+          mkdir -p final
+          for v in $(jq -r '.[]' <<<"${VERSIONS_JSON}"); do
+            major=${v%%.*}
+            tag="tools-postgres-${major}"
+            shopt -s nullglob
+            frags=(dist/manifest-"${v}"-*.json)
+            shopt -u nullglob
+            if [ "${#frags[@]}" -eq 0 ]; then
+              echo "::warning::${v} 没有任何平台的产物，不发布"
+              continue
+            fi
+            # 不能成为仓库的“最新版本”，否则会干扰 Lemi 在线升级对最新正式版的判断
+            if ! gh release view "${tag}" >/dev/null 2>&1; then
+              gh release create "${tag}" --title "PostgreSQL ${major} 客户端工具（pg_dump / pg_restore / psql）" \
+                --notes "正在上传……" --target "${GITHUB_SHA}" --latest=false
+            fi
+            existing=$(gh release view "${tag}" --json assets --jq '.assets[].name')
+            for frag in "${frags[@]}"; do
+              name=$(jq -r .name "${frag}")
+              sha_new=$(jq -r .sha256 "${frag}")
+              if [ "$(sha256sum "dist/${name}" | awk '{ print $1 }')" != "${sha_new}" ]; then
+                echo "::error::dist/${name} 的 SHA-256 与清单片段不符"
+                exit 1
+              fi
+              if grep -qxF -- "${name}" <<<"${existing}" && [ "${REPLACE_ASSETS}" != "true" ]; then
+                rm -rf released && mkdir released
+                gh release download "${tag}" --pattern "${name}" --dir released
+                sha_old=$(sha256sum "released/${name}" | awk '{ print $1 }')
+                [ "${sha_old}" = "${sha_new}" ] || echo "::warning::${tag} 已有 ${name}，沿用已发布的文件（SHA-256 ${sha_old}）"
+                jq -c --arg s "${sha_old}" '.sha256 = $s' "${frag}" > "final/$(basename "${frag}")"
+              else
+                gh release upload "${tag}" "dist/${name}" --clobber
+                cp "${frag}" "final/$(basename "${frag}")"
+              fi
+            done
+            src_url="https://ftp.postgresql.org/pub/source/v${v}/postgresql-${v}.tar.bz2"
+            {
+              echo "从 PostgreSQL ${v} 官方二进制包中提取的 \`pg_dump\`、\`pg_restore\` 与 \`psql\`（及其依赖库），供 Lemi 下载使用（docs/drivers/postgres.md §14）。"
+              echo
+              echo "| 平台 | 文件 | SHA-256 | 官方包 | 官方包校验 |"
+              echo "|---|---|---|---|---|"
+              for p in $(jq -r '.[]' <<<"${PLATFORM_ORDER}"); do
+                fr="final/manifest-${v}-${p}.json"
+                src="dist/source-${v}-${p}.json"
+                if [ -f "${fr}" ]; then
+                  printf '| %s | %s | `%s` | [%s](%s) | %s |\n' "${p}" "$(jq -r .name "${fr}")" "$(jq -r .sha256 "${fr}")" \
+                    "$(jq -r .official_file "${src}")" "$(jq -r .official_url "${src}")" "$(jq -r .verify "${src}")"
+                elif [ -f "dist/missing-${v}-${p}.json" ]; then
+                  printf '| %s | 官方未提供该平台的二进制包 / not provided | | | |\n' "${p}"
+                fi
+              done
+              echo
+              echo "**许可证**：PostgreSQL 以 PostgreSQL License（类 BSD/MIT 的宽松许可证）发布，见包内 \`LICENSE\`。打包进来的其他库（Linux 包里的 OpenSSL、Kerberos、OpenLDAP、readline 等取自发行版；macOS / Windows 包里的库取自 EDB 官方包）各自的许可证在包内 \`licenses/\` 目录；\`README-lemi.txt\` 说明来源、校验方式、提取了哪些文件、做了哪些改动，Linux 包还列出每个库所属的软件包与对应的发行版源码包地址。"
+              echo
+              echo "**源代码**：${src_url}"
+              echo
+              echo "---"
+              echo
+              echo "\`pg_dump\`, \`pg_restore\` and \`psql\` (with the libraries they need) extracted from the official PostgreSQL ${v} binaries for Lemi. PostgreSQL is released under the PostgreSQL License (\`LICENSE\`); the licenses of the bundled libraries are in \`licenses/\`, and \`README-lemi.txt\` lists their sources. Source code: ${src_url}"
+            } > "notes-${v}.md"
+            gh release edit "${tag}" --notes-file "notes-${v}.md"
+            echo "已发布 ${tag}"
+          done
+
+      - name: 汇总清单
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          frags=(final/manifest-*.json)
+          missing=(dist/missing-*.json)
+          shopt -u nullglob
+          [ "${#frags[@]}" -gt 0 ] || { echo "::error::没有任何产物"; exit 1; }
+          new=$(jq -cs --argjson order "${PLATFORM_ORDER}" '
+            group_by(.version)
+            | map({version: .[0].version, series: .[0].series, tag: .[0].tag,
+                   files: (sort_by(.platform as $p | $order | index($p)) | map({key: .platform, value: {name, sha256}}) | from_entries)})' "${frags[@]}")
+          # 以仓库里现有的 manifest.json 为底，只改 families.postgres：同一主版本只留一项（本次的新小版本替换旧的），其他主版本原样保留
+          cur=lemi-service/internal/dumptools/manifest.json
+          old=$(jq -c . "${cur}")
+          jq --indent 2 -n --argjson old "${old}" --argjson new "${new}" '
+            ($new | map(.series)) as $ns
+            | ($old.families.postgres.versions // []) as $ov
+            | $old + {families: (($old.families // {}) + {postgres: (($old.families.postgres // {}) + {versions:
+                ([$ov[] | select(.series as $s | ($ns | any(. == $s)) | not)] + $new | sort_by(.version | split(".") | map(tonumber)))})})}' > manifest.json
+          # mysql 族（顶层 versions）不能被改动
+          [ "$(jq -c .versions manifest.json)" = "$(jq -c .versions "${cur}")" ] || { echo "::error::汇总时改动了 mysql 族"; exit 1; }
+          jq '.families.postgres' manifest.json
+          {
+            echo "## PostgreSQL 客户端工具"
+            echo
+            echo "| 版本 | 平台 | 文件 | SHA-256 |"
+            echo "|---|---|---|---|"
+            jq -r '.[] | . as $v | .files | to_entries[] | "| \($v.version) | \(.key) | \(.value.name) | `\(.value.sha256)` |"' <<<"${new}"
+            if [ "${#missing[@]}" -gt 0 ]; then
+              echo
+              echo "### 官方未提供、已跳过的平台"
+              echo
+              jq -r '"- \(.version) \(.platform)"' "${missing[@]}"
+            fi
+            echo
+            echo "### 清单（可直接替换 \`lemi-service/internal/dumptools/manifest.json\`，只改了 families.postgres）"
+            echo
+            echo '```json'
+            jq '{families: {postgres: .families.postgres}}' manifest.json
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: 上传清单
+        uses: actions/upload-artifact@v7
+        with:
+          name: dumptools-manifest-postgres
+          path: manifest.json
+          if-no-files-found: error

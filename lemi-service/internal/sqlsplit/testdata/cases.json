@@ -1011,5 +1011,489 @@
     "statements": [
       "SELECT 'abc; SELECT 2;"
     ]
+  },
+  {
+    "name": "postgres/basic",
+    "dialect": "postgres",
+    "input": "SELECT 1; SELECT 2;",
+    "statements": [
+      "SELECT 1",
+      "SELECT 2"
+    ],
+    "startLines": [
+      1,
+      1
+    ]
+  },
+  {
+    "name": "postgres/last statement without semicolon",
+    "dialect": "postgres",
+    "input": "SELECT 1;\nSELECT 2",
+    "statements": [
+      "SELECT 1",
+      "SELECT 2"
+    ],
+    "startLines": [
+      1,
+      2
+    ]
+  },
+  {
+    "name": "postgres/empty statements dropped",
+    "dialect": "postgres",
+    "input": ";; ;SELECT 1;;",
+    "statements": [
+      "SELECT 1"
+    ]
+  },
+  {
+    "name": "postgres/comments only",
+    "dialect": "postgres",
+    "input": "-- a\n/* b /* nested */ c */\n",
+    "statements": []
+  },
+  {
+    "name": "postgres/crlf line endings",
+    "dialect": "postgres",
+    "input": "SELECT 1;\r\nSELECT 2;\r\n",
+    "statements": [
+      "SELECT 1",
+      "SELECT 2"
+    ],
+    "startLines": [
+      1,
+      2
+    ]
+  },
+  {
+    "name": "postgres/utf8 bom",
+    "dialect": "postgres",
+    "input": "﻿SELECT 1;",
+    "statements": [
+      "SELECT 1"
+    ]
+  },
+  {
+    "name": "postgres/unicode",
+    "dialect": "postgres",
+    "input": "SELECT '中文;😀', \"列;名\";",
+    "statements": [
+      "SELECT '中文;😀', \"列;名\""
+    ]
+  },
+  {
+    "name": "postgres/doubled quote",
+    "dialect": "postgres",
+    "input": "SELECT 'a''b;c'; SELECT 2",
+    "statements": [
+      "SELECT 'a''b;c'",
+      "SELECT 2"
+    ]
+  },
+  {
+    "name": "postgres/backslash is not an escape in standard strings",
+    "dialect": "postgres",
+    "input": "SELECT 'a\\'; SELECT 2",
+    "statements": [
+      "SELECT 'a\\'",
+      "SELECT 2"
+    ]
+  },
+  {
+    "name": "postgres/escape string with escaped quote",
+    "dialect": "postgres",
+    "input": "SELECT E'it\\'s; ok'; SELECT 2;",
+    "statements": [
+      "SELECT E'it\\'s; ok'",
+      "SELECT 2"
+    ]
+  },
+  {
+    "name": "postgres/lowercase escape string with escaped backslash",
+    "dialect": "postgres",
+    "input": "SELECT e'a\\\\'; SELECT 2",
+    "statements": [
+      "SELECT e'a\\\\'",
+      "SELECT 2"
+    ]
+  },
+  {
+    "name": "postgres/escape string with doubled quote",
+    "dialect": "postgres",
+    "input": "SELECT E'a''b;'; SELECT 2",
+    "statements": [
+      "SELECT E'a''b;'",
+      "SELECT 2"
+    ]
+  },
+  {
+    "name": "postgres/identifier ending in e is not an escape prefix",
+    "dialect": "postgres",
+    "input": "SELECT name'x\\'; SELECT 2",
+    "statements": [
+      "SELECT name'x\\'",
+      "SELECT 2"
+    ]
+  },
+  {
+    "name": "postgres/unicode escape string",
+    "dialect": "postgres",
+    "input": "SELECT U&'d\\0061t\\+000061;'; SELECT 2",
+    "statements": [
+      "SELECT U&'d\\0061t\\+000061;'",
+      "SELECT 2"
+    ]
+  },
+  {
+    "name": "postgres/bit and hex strings",
+    "dialect": "postgres",
+    "input": "SELECT B'101', X'1F;'; SELECT 2",
+    "statements": [
+      "SELECT B'101', X'1F;'",
+      "SELECT 2"
+    ]
+  },
+  {
+    "name": "postgres/quoted identifier",
+    "dialect": "postgres",
+    "input": "SELECT \"a;\"\"b\" FROM t; SELECT 2",
+    "statements": [
+      "SELECT \"a;\"\"b\" FROM t",
+      "SELECT 2"
+    ]
+  },
+  {
+    "name": "postgres/dollar quote empty tag",
+    "dialect": "postgres",
+    "input": "CREATE FUNCTION f() RETURNS int AS $$ SELECT 1; SELECT 2; $$ LANGUAGE sql; SELECT 3;",
+    "statements": [
+      "CREATE FUNCTION f() RETURNS int AS $$ SELECT 1; SELECT 2; $$ LANGUAGE sql",
+      "SELECT 3"
+    ]
+  },
+  {
+    "name": "postgres/dollar quote named tag",
+    "dialect": "postgres",
+    "input": "DO $body$ BEGIN RAISE NOTICE '$$;'; END $body$; SELECT 1",
+    "statements": [
+      "DO $body$ BEGIN RAISE NOTICE '$$;'; END $body$",
+      "SELECT 1"
+    ]
+  },
+  {
+    "name": "postgres/nested dollar tags",
+    "dialect": "postgres",
+    "input": "SELECT $a$ x $b$ ; $b$ y $a$; SELECT 2",
+    "statements": [
+      "SELECT $a$ x $b$ ; $b$ y $a$",
+      "SELECT 2"
+    ]
+  },
+  {
+    "name": "postgres/dollar tag is case sensitive",
+    "dialect": "postgres",
+    "input": "SELECT $Tag$ ; $tag$ ; $Tag$; SELECT 2",
+    "statements": [
+      "SELECT $Tag$ ; $tag$ ; $Tag$",
+      "SELECT 2"
+    ]
+  },
+  {
+    "name": "postgres/dollar tag unicode",
+    "dialect": "postgres",
+    "input": "SELECT $标签$ a;b $标签$; SELECT 2",
+    "statements": [
+      "SELECT $标签$ a;b $标签$",
+      "SELECT 2"
+    ]
+  },
+  {
+    "name": "postgres/positional parameters",
+    "dialect": "postgres",
+    "input": "SELECT $1, $2; SELECT 3",
+    "statements": [
+      "SELECT $1, $2",
+      "SELECT 3"
+    ]
+  },
+  {
+    "name": "postgres/tag cannot start with a digit",
+    "dialect": "postgres",
+    "input": "SELECT $1$; SELECT 2",
+    "statements": [
+      "SELECT $1$",
+      "SELECT 2"
+    ]
+  },
+  {
+    "name": "postgres/dollar inside identifier",
+    "dialect": "postgres",
+    "input": "SELECT a$b$c FROM t$1; SELECT 2",
+    "statements": [
+      "SELECT a$b$c FROM t$1",
+      "SELECT 2"
+    ]
+  },
+  {
+    "name": "postgres/lone dollar",
+    "dialect": "postgres",
+    "input": "SELECT '$' || $ ; SELECT 2",
+    "statements": [
+      "SELECT '$' || $",
+      "SELECT 2"
+    ]
+  },
+  {
+    "name": "postgres/unterminated dollar quote",
+    "dialect": "postgres",
+    "input": "SELECT $$abc; SELECT 2",
+    "statements": [
+      "SELECT $$abc; SELECT 2"
+    ]
+  },
+  {
+    "name": "postgres/dollar quote hides comments",
+    "dialect": "postgres",
+    "input": "SELECT $$ -- ; /* $$; SELECT 2",
+    "statements": [
+      "SELECT $$ -- ; /* $$",
+      "SELECT 2"
+    ]
+  },
+  {
+    "name": "postgres/dollar signs inside strings and identifiers",
+    "dialect": "postgres",
+    "input": "SELECT E'$$;', \"$$\"; SELECT 2",
+    "statements": [
+      "SELECT E'$$;', \"$$\"",
+      "SELECT 2"
+    ]
+  },
+  {
+    "name": "postgres/dollar quote start lines",
+    "dialect": "postgres",
+    "input": "SELECT $$a\nb$$;\n\nSELECT 2;",
+    "statements": [
+      "SELECT $$a\nb$$",
+      "SELECT 2"
+    ],
+    "startLines": [
+      1,
+      4
+    ]
+  },
+  {
+    "name": "postgres/nested block comments",
+    "dialect": "postgres",
+    "input": "SELECT /* a /* b; */ c; */ 1; SELECT 2",
+    "statements": [
+      "SELECT /* a /* b; */ c; */ 1",
+      "SELECT 2"
+    ]
+  },
+  {
+    "name": "postgres/leading nested comment stripped",
+    "dialect": "postgres",
+    "input": "/* x /* y */ z */ SELECT 1;",
+    "statements": [
+      "SELECT 1"
+    ]
+  },
+  {
+    "name": "postgres/unclosed nested comment",
+    "dialect": "postgres",
+    "input": "SELECT 1 /* a /* b */ ; SELECT 2",
+    "statements": [
+      "SELECT 1"
+    ]
+  },
+  {
+    "name": "postgres/line comment without space",
+    "dialect": "postgres",
+    "input": "SELECT 1--comment;\n, 2; SELECT 3",
+    "statements": [
+      "SELECT 1--comment;\n, 2",
+      "SELECT 3"
+    ]
+  },
+  {
+    "name": "postgres/cast is not a comment",
+    "dialect": "postgres",
+    "input": "SELECT '1'::int; SELECT 2::text",
+    "statements": [
+      "SELECT '1'::int",
+      "SELECT 2::text"
+    ]
+  },
+  {
+    "name": "postgres/psql meta commands",
+    "dialect": "postgres",
+    "input": "\\restrict abc123\nSELECT 1;\n\\unrestrict abc123\n",
+    "statements": [
+      "\\restrict abc123",
+      "SELECT 1",
+      "\\unrestrict abc123"
+    ],
+    "startLines": [
+      1,
+      2,
+      3
+    ]
+  },
+  {
+    "name": "postgres/meta command after comment",
+    "dialect": "postgres",
+    "input": "-- dump\n\\connect mydb\nSET x = 1;",
+    "statements": [
+      "\\connect mydb",
+      "SET x = 1"
+    ],
+    "startLines": [
+      2,
+      3
+    ]
+  },
+  {
+    "name": "postgres/meta command trailing spaces",
+    "dialect": "postgres",
+    "input": "\\set ON_ERROR_STOP on   \nSELECT 1",
+    "statements": [
+      "\\set ON_ERROR_STOP on",
+      "SELECT 1"
+    ]
+  },
+  {
+    "name": "postgres/backslash inside a statement",
+    "dialect": "postgres",
+    "input": "SELECT 1\n\\g\n;",
+    "statements": [
+      "SELECT 1\n\\g"
+    ]
+  },
+  {
+    "name": "postgres/pg_dump header",
+    "dialect": "postgres",
+    "input": "SET statement_timeout = 0;\nSELECT pg_catalog.set_config('search_path', '', false);\n",
+    "statements": [
+      "SET statement_timeout = 0",
+      "SELECT pg_catalog.set_config('search_path', '', false)"
+    ],
+    "startLines": [
+      1,
+      2
+    ]
+  },
+  {
+    "name": "postgres/do block with nested dollar quotes",
+    "dialect": "postgres",
+    "input": "DO $do$\nBEGIN\n  EXECUTE $q$SELECT 1; SELECT 2$q$;\nEND\n$do$;\nSELECT 3;",
+    "statements": [
+      "DO $do$\nBEGIN\n  EXECUTE $q$SELECT 1; SELECT 2$q$;\nEND\n$do$",
+      "SELECT 3"
+    ],
+    "startLines": [
+      1,
+      6
+    ]
+  },
+  {
+    "name": "postgres/sql standard function body",
+    "dialect": "postgres",
+    "input": "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; SELECT 2; END; SELECT 3;",
+    "statements": [
+      "CREATE FUNCTION f() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; SELECT 2; END",
+      "SELECT 3"
+    ]
+  },
+  {
+    "name": "postgres/sql standard procedure body with case",
+    "dialect": "postgres",
+    "input": "CREATE OR REPLACE PROCEDURE p() LANGUAGE sql BEGIN ATOMIC SELECT CASE WHEN true THEN 1 END; INSERT INTO t VALUES (1); END; SELECT 4",
+    "statements": [
+      "CREATE OR REPLACE PROCEDURE p() LANGUAGE sql BEGIN ATOMIC SELECT CASE WHEN true THEN 1 END; INSERT INTO t VALUES (1); END",
+      "SELECT 4"
+    ]
+  },
+  {
+    "name": "postgres/transaction begin is not a block",
+    "dialect": "postgres",
+    "input": "BEGIN; SELECT 1; END;",
+    "statements": [
+      "BEGIN",
+      "SELECT 1",
+      "END"
+    ]
+  },
+  {
+    "name": "postgres/case outside function bodies",
+    "dialect": "postgres",
+    "input": "SELECT CASE WHEN a THEN 1 END; SELECT 2",
+    "statements": [
+      "SELECT CASE WHEN a THEN 1 END",
+      "SELECT 2"
+    ]
+  },
+  {
+    "name": "postgres/semicolons inside parentheses",
+    "dialect": "postgres",
+    "input": "CREATE RULE r AS ON INSERT TO t DO ALSO (INSERT INTO a VALUES (1); INSERT INTO b VALUES (2)); SELECT 1",
+    "statements": [
+      "CREATE RULE r AS ON INSERT TO t DO ALSO (INSERT INTO a VALUES (1); INSERT INTO b VALUES (2))",
+      "SELECT 1"
+    ]
+  },
+  {
+    "name": "postgres/unbalanced closing parenthesis",
+    "dialect": "postgres",
+    "input": "SELECT 1); SELECT 2",
+    "statements": [
+      "SELECT 1)",
+      "SELECT 2"
+    ]
+  },
+  {
+    "name": "postgres/plpgsql body in dollar quotes",
+    "dialect": "postgres",
+    "input": "CREATE FUNCTION f() RETURNS int AS $$BEGIN RETURN 1; END$$ LANGUAGE plpgsql; SELECT 2",
+    "statements": [
+      "CREATE FUNCTION f() RETURNS int AS $$BEGIN RETURN 1; END$$ LANGUAGE plpgsql",
+      "SELECT 2"
+    ]
+  },
+  {
+    "name": "postgres/keyword in comment is ignored",
+    "dialect": "postgres",
+    "input": "CREATE FUNCTION f() RETURNS int LANGUAGE sql -- begin\nRETURN 1; SELECT 2",
+    "statements": [
+      "CREATE FUNCTION f() RETURNS int LANGUAGE sql -- begin\nRETURN 1",
+      "SELECT 2"
+    ]
+  },
+  {
+    "name": "postgres/begin inside parameter list is ignored",
+    "dialect": "postgres",
+    "input": "CREATE FUNCTION f(begin int) RETURNS int LANGUAGE sql RETURN 1; SELECT 2",
+    "statements": [
+      "CREATE FUNCTION f(begin int) RETURNS int LANGUAGE sql RETURN 1",
+      "SELECT 2"
+    ]
+  },
+  {
+    "name": "postgres/quoted begin is not a keyword",
+    "dialect": "postgres",
+    "input": "CREATE FUNCTION \"begin\"() RETURNS int LANGUAGE sql RETURN 1; SELECT 2",
+    "statements": [
+      "CREATE FUNCTION \"begin\"() RETURNS int LANGUAGE sql RETURN 1",
+      "SELECT 2"
+    ]
+  },
+  {
+    "name": "postgres/numbers",
+    "dialect": "postgres",
+    "input": "SELECT 1.5e3, .5, 0x1F; SELECT 2",
+    "statements": [
+      "SELECT 1.5e3, .5, 0x1F",
+      "SELECT 2"
+    ]
   }
 ]

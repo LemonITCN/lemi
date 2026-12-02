@@ -159,9 +159,10 @@ export function groupKey(n: NavNode): string {
 
 // ---------- 动作词表 ----------
 
-/** 右键菜单的分组与顺序（组间加分隔线）；不在这里的词（含关系库专用的 ddl、erd、dump、run_sql_file）忽略。 */
+/** 右键菜单的分组与顺序（组间加分隔线）；不在这里的词（关系库专用的 erd、dump、run_sql_file）忽略。
+ *  ddl 只出现在 PostgreSQL 另有的对象（物化视图、分区、序列、类型、扩展）上，关系库旧有的对象菜单由各模块登记。 */
 export const ACTION_GROUPS: string[][] = [
-  ['data', 'console'],
+  ['data', 'console', 'ddl'],
   ['design', 'indexes', 'mapping', 'settings', 'stats'],
   ['export', 'import'],
   ['new_table', 'new_collection', 'new_key', 'new_index', 'create_database'],

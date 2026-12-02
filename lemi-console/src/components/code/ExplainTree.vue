@@ -5,6 +5,7 @@ import { computed, ref } from 'vue'
 import Icon from '@/components/icons/Icon.vue'
 import Segmented from '@/components/ui/Segmented.vue'
 import { mysqlPlan, sqlitePlan, type PlanNode } from '@/lib/explain'
+import { pgPlan } from '@/drivers/postgres/explain'
 import { i18n } from '@/i18n'
 
 const props = defineProps<{ format: string; result: { columns?: { name: string }[]; rows?: any[][] } }>()
@@ -23,8 +24,10 @@ const raw = computed(() => {
 const roots = computed<PlanNode[]>(() => {
   const rows = props.result?.rows || []
   if (props.format === 'json') {
-    const p = mysqlPlan(String(rows[0]?.[0] ?? ''))
-    return p ? [p] : []
+    const text = String(rows[0]?.[0] ?? '')
+    const p = mysqlPlan(text)
+    if (p) return [p]
+    return pgPlan(text) // PostgreSQL EXPLAIN (FORMAT JSON)：[{"Plan": …}]
   }
   return sqlitePlan(rows as any)
 })

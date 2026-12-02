@@ -1,0 +1,39 @@
+[package]
+name = "lemi-desktop-linux"
+description = "Lemi 原生客户端的 Linux 界面（GTK 4）：经标准输入输出上的 NDJSON RPC 调用公共核心 lemi-core（docs/desktop.md）"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "Lemi"
+path = "src/main.rs"
+
+[dependencies]
+# 最低支持 GTK 4.6（Ubuntu 22.04）、GtkSourceView 5.4：只开这两档特性，更高版本的接口一律不用
+gtk = { package = "gtk4", version = "0.10", features = ["v4_6"] }
+sourceview5 = { version = "0.10", features = ["v5_4", "gtk_v4_6"] }
+# 绘制指令、图标与导出 PNG 用 cairo 画文字（GTK 自带 Pango / Cairo，这里只是绑定）
+pangocairo = "0.21"
+# PNG 导出（与 gtk4 用的是同一个 cairo-rs，只打开 png 特性）
+cairo-rs = { version = "0.21", features = ["png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# 读线程 → GTK 主循环的消息通道
+async-channel = "2"
+# 托盘：StatusNotifierItem + com.canonical.dbusmenu，纯 Rust 的 D-Bus（不依赖 libappindicator）
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+# 核心子进程随界面退出（PR_SET_PDEATHSIG）
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "unwind"
+
+[profile.dev]
+# 开发构建也做一点优化：表格滚动、绘制指令在调试版里不至于卡
+opt-level = 1

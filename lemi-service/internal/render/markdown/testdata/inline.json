@@ -1,0 +1,325 @@
+[
+  {
+    "t": "h",
+    "level": 1,
+    "inl": [
+      {
+        "t": "text",
+        "s": "标题 "
+      },
+      {
+        "t": "i",
+        "inl": [
+          {
+            "t": "text",
+            "s": "一"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "t": "h",
+    "level": 2,
+    "inl": [
+      {
+        "t": "text",
+        "s": "Setext 标题"
+      }
+    ]
+  },
+  {
+    "t": "p",
+    "inl": [
+      {
+        "t": "text",
+        "s": "普通段落，"
+      },
+      {
+        "t": "i",
+        "inl": [
+          {
+            "t": "text",
+            "s": "斜体"
+          }
+        ]
+      },
+      {
+        "t": "text",
+        "s": "、"
+      },
+      {
+        "t": "b",
+        "inl": [
+          {
+            "t": "text",
+            "s": "粗体"
+          }
+        ]
+      },
+      {
+        "t": "text",
+        "s": "、"
+      },
+      {
+        "t": "i",
+        "inl": [
+          {
+            "t": "b",
+            "inl": [
+              {
+                "t": "text",
+                "s": "又粗又斜"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "t": "text",
+        "s": "、"
+      },
+      {
+        "t": "del",
+        "inl": [
+          {
+            "t": "text",
+            "s": "删除线"
+          }
+        ]
+      },
+      {
+        "t": "text",
+        "s": "、"
+      },
+      {
+        "t": "code",
+        "s": "code "
+      },
+      {
+        "t": "text",
+        "s": " 与 "
+      },
+      {
+        "t": "code",
+        "s": "a`b"
+      },
+      {
+        "t": "text",
+        "s": "。 软换行接着 下一行；硬换行（两个空格）"
+      },
+      {
+        "t": "br"
+      },
+      {
+        "t": "text",
+        "s": "第二行；硬换行（反斜杠）"
+      },
+      {
+        "t": "br"
+      },
+      {
+        "t": "text",
+        "s": "第三行。"
+      }
+    ]
+  },
+  {
+    "t": "p",
+    "inl": [
+      {
+        "t": "text",
+        "s": "链接："
+      },
+      {
+        "t": "a",
+        "href": "https://lemonit.cn/a?b=1\u0026c=2",
+        "inl": [
+          {
+            "t": "text",
+            "s": "官网"
+          }
+        ]
+      },
+      {
+        "t": "text",
+        "s": "、"
+      },
+      {
+        "t": "a",
+        "href": "mailto:hi@example.com",
+        "inl": [
+          {
+            "t": "text",
+            "s": "邮件"
+          }
+        ]
+      },
+      {
+        "t": "text",
+        "s": "、相对、锚点、 危险、FTP、"
+      },
+      {
+        "t": "a",
+        "href": "http://example.com/a%20b",
+        "inl": [
+          {
+            "t": "text",
+            "s": "带 "
+          },
+          {
+            "t": "b",
+            "inl": [
+              {
+                "t": "text",
+                "s": "粗体"
+              }
+            ]
+          },
+          {
+            "t": "text",
+            "s": " 的链接"
+          }
+        ]
+      },
+      {
+        "t": "text",
+        "s": "。"
+      }
+    ]
+  },
+  {
+    "t": "p",
+    "inl": [
+      {
+        "t": "text",
+        "s": "自动链接："
+      },
+      {
+        "t": "a",
+        "href": "https://example.com/x",
+        "inl": [
+          {
+            "t": "text",
+            "s": "https://example.com/x"
+          }
+        ]
+      },
+      {
+        "t": "text",
+        "s": "、"
+      },
+      {
+        "t": "a",
+        "href": "mailto:me@example.com",
+        "inl": [
+          {
+            "t": "text",
+            "s": "me@example.com"
+          }
+        ]
+      },
+      {
+        "t": "text",
+        "s": "、"
+      },
+      {
+        "t": "a",
+        "href": "http://www.example.com",
+        "inl": [
+          {
+            "t": "text",
+            "s": "www.example.com"
+          }
+        ]
+      },
+      {
+        "t": "text",
+        "s": "、"
+      },
+      {
+        "t": "a",
+        "href": "https://lemonit.cn/path?q=1",
+        "inl": [
+          {
+            "t": "text",
+            "s": "https://lemonit.cn/path?q=1"
+          }
+        ]
+      },
+      {
+        "t": "text",
+        "s": "、"
+      },
+      {
+        "t": "a",
+        "href": "mailto:someone@example.org",
+        "inl": [
+          {
+            "t": "text",
+            "s": "someone@example.org"
+          }
+        ]
+      },
+      {
+        "t": "text",
+        "s": "。"
+      }
+    ]
+  },
+  {
+    "t": "p",
+    "inl": [
+      {
+        "t": "text",
+        "s": "实体与转义：\u0026 © # \"  | \u0026bogus; *不是斜体* _ \\ # [x] \u0026amp;"
+      }
+    ]
+  },
+  {
+    "t": "p",
+    "inl": [
+      {
+        "t": "text",
+        "s": "HTML 当文字：\u003cdiv\u003e"
+      },
+      {
+        "t": "b",
+        "inl": [
+          {
+            "t": "text",
+            "s": "仍是粗体"
+          }
+        ]
+      },
+      {
+        "t": "text",
+        "s": "\u003c/div\u003e 与 \u003cspan class=\"x\"\u003e行内\u003c/span\u003e，\u003c!-- 注释 --\u003e \u003cbr\u003e"
+      }
+    ]
+  },
+  {
+    "t": "p",
+    "inl": [
+      {
+        "t": "text",
+        "s": "图片降级：替代 文字 结束。"
+      }
+    ]
+  },
+  {
+    "t": "p",
+    "inl": [
+      {
+        "t": "text",
+        "s": "\u003cdiv\u003e 块级 HTML 也当文字 \u003c/div\u003e"
+      }
+    ]
+  },
+  {
+    "t": "hr"
+  },
+  {
+    "t": "hr"
+  }
+]

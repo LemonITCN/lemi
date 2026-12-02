@@ -28,6 +28,8 @@ const t = i18n.global.t
 const conn = computed(() => conns.byId[props.tab.params.connectionId])
 const connMissing = computed(() => !conn.value && !conns.loading && conns.list.length > 0)
 const db = computed(() => String(props.tab.params.database || ''))
+/** PostgreSQL：模式所在的数据库（catalog），空为连接设置里的默认库 */
+const catalog = computed(() => String(props.tab.params.catalog || ''))
 
 // ---------- 表清单与勾选 ----------
 const allTables = ref<string[]>([])
@@ -53,7 +55,7 @@ async function loadList(force = false) {
   listLoading.value = true
   listError.value = ''
   try {
-    const o = await conns.loadObjects(c.id, db.value, force)
+    const o = await conns.loadObjects(c.id, db.value, force, { catalog: catalog.value })
     allTables.value = (o.tables || []).map((x) => x.name)
     const saved: string[] | undefined = Array.isArray(props.tab.params.tables) ? props.tab.params.tables : undefined
     if (saved) {
@@ -112,7 +114,7 @@ async function build() {
     const errs: Record<string, string> = { ...failed.value }
     await mapLimit(need, 6, async (n) => {
       try {
-        cache.set(n, await fetchTable(c.id, db.value, n))
+        cache.set(n, await fetchTable(c.id, db.value, n, catalog.value))
         delete errs[n]
       } catch (e) {
         errs[n] = errorText(e)

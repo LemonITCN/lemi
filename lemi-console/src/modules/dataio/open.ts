@@ -24,20 +24,20 @@ export async function openImport(o: { conn: Conn; database: string; table: strin
   return openDialog<{ inserted: number }>(comp, o)
 }
 
-/** 整库或部分表导出为 SQL 文件。 */
-export async function openDumpExport(o: { conn: Conn; database: string; tables?: string[] }) {
+/** 整库或部分表导出为 SQL 文件（catalog 只有 PostgreSQL 用）。 */
+export async function openDumpExport(o: { conn: Conn; database: string; tables?: string[]; catalog?: string }) {
   const comp = (await import('./DumpExportDialog.vue')).default
   return openDialog<boolean>(comp, o)
 }
 
-/** 运行 SQL 文件。 */
-export async function openRunSqlFile(o: { conn: Conn; database: string }) {
+/** 运行 SQL 文件（catalog 只有 PostgreSQL 用）。 */
+export async function openRunSqlFile(o: { conn: Conn; database: string; catalog?: string }) {
   const comp = (await import('./RunSqlFileDialog.vue')).default
   return openDialog<boolean>(comp, o)
 }
 
 /** 清空或删除表：输入表名确认，生产库再确认一次，经临时会话执行。 */
-export async function dangerTableOp(conn: Conn, database: string, table: string, op: 'truncate' | 'drop'): Promise<boolean> {
+export async function dangerTableOp(conn: Conn, database: string, table: string, op: 'truncate' | 'drop', catalog = ''): Promise<boolean> {
   const t = i18n.global.t
   const toast = useToast()
   const d = dialectOf(conn)
@@ -53,7 +53,7 @@ export async function dangerTableOp(conn: Conn, database: string, table: string,
   if (conn.env === 'prod' && !(await confirmDialog({ title: t('dataio.prodDangerTitle'), message: t('dataio.prodDangerHint', { conn: conn.name, sql }), danger: true, okText: t('common.confirm') }))) return false
   let sid = ''
   try {
-    sid = (await api.post(`/connections/${conn.id}/sessions`, { db: database })).id
+    sid = (await api.post(`/connections/${conn.id}/sessions`, catalog ? { db: database, catalog } : { db: database })).id
     const r = await api.post(`/sessions/${sid}/execute`, { sql })
     const bad = (r.results || []).find((x: any) => x.kind === 'error')
     if (bad) throw new Error(bad.error)
@@ -65,12 +65,12 @@ export async function dangerTableOp(conn: Conn, database: string, table: string,
     if (sid) api.del(`/sessions/${sid}`).catch(() => {})
   }
   const conns = useConns()
-  conns.loadObjects(conn.id, database, true).catch(() => {})
+  conns.loadObjects(conn.id, database, true, { catalog }).catch(() => {})
   if (op === 'drop') {
     const tabs = useTabs()
     for (const x of [...tabs.tabs]) {
       const p = x.params || {}
-      if (x.connectionId === conn.id && p.database === database && p.table === table && (x.type === 'table' || x.type === 'designer')) tabs.close(x.id)
+      if (x.connectionId === conn.id && (p.catalog || '') === catalog && p.database === database && p.table === table && (x.type === 'table' || x.type === 'designer')) tabs.close(x.id)
     }
   }
   return true

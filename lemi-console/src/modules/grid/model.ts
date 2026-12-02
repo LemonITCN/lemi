@@ -143,7 +143,7 @@ function sqlLit(v: Cell | undefined, kind: string, d: Dialect): string {
  * 把选中的单元格转成某种格式的文本。cols 为选中的列，rows 为选中的行（每行只含这些列的值）。
  * docMode（文档类结果）时 JSON 按字段还原成文档（$json 展开、$ext 写成 Extended JSON、没有的字段省略）。
  */
-export function copyAs(fmt: CopyFormat, cols: ResultColumn[], rows: (Cell | undefined)[][], opts: { dialect: Dialect; table?: string; keyCols?: string[]; keyRows?: (Cell | undefined)[][]; docMode?: boolean } = { dialect: 'mysql' }): string {
+export function copyAs(fmt: CopyFormat, cols: ResultColumn[], rows: (Cell | undefined)[][], opts: { dialect: Dialect; table?: string; keyCols?: string[]; keyRows?: (Cell | undefined)[][]; keyKinds?: string[]; docMode?: boolean } = { dialect: 'mysql' }): string {
   const d = opts.dialect
   const names = cols.map((c) => c.origin || c.name)
   switch (fmt) {
@@ -178,7 +178,8 @@ export function copyAs(fmt: CopyFormat, cols: ResultColumn[], rows: (Cell | unde
       return rows.map((r, ri) => {
         const sets = r.map((v, i) => `${quoteIdent(names[i], d)} = ${sqlLit(v, cols[i].kind, d)}`).join(', ')
         const kr = opts.keyRows?.[ri] || []
-        const where = keys.length ? keys.map((k, i) => `${quoteIdent(k, d)} = ${sqlLit(kr[i], 'string', d)}`).join(' AND ') : '/* 条件 */'
+        // 键值按键列的种类写字面量（数值键不加引号）；不知道种类时按字符串（加引号最安全）
+        const where = keys.length ? keys.map((k, i) => `${quoteIdent(k, d)} = ${sqlLit(kr[i], opts.keyKinds?.[i] || 'string', d)}`).join(' AND ') : '/* 条件 */'
         return `UPDATE ${t} SET ${sets} WHERE ${where};`
       }).join('\n')
     }

@@ -1,0 +1,12 @@
+insert into users (id, name, email, created_at) values (1, 'alice', 'a@example.com', now()), (2, 'bob', 'b@example.com', now()), (3, 'carol', 'c@example.com', '2026-01-01 00:00:00') on duplicate key update name = values(name), email = values(email);
+update users u join orgs o on o.id=u.org_id set u.status=2, u.updated_at=now() where o.disabled=1 and u.status<>2;
+delete from sessions where expires_at < now() limit 1000;
+SET NAMES utf8mb4;
+set autocommit=0;
+show tables;
+alter table users add column nickname varchar(64) not null default '' comment '昵称' after name, add index idx_nickname (nickname), drop column legacy;
+/*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */;
+select 1; -- 行尾注释
+
+-- 独立的注释
+select `select`, t.`from` from t

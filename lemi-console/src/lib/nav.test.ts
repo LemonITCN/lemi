@@ -90,8 +90,9 @@ describe('图标、分组名、动作', () => {
   it('菜单按分组排好，去掉不认识的词与没有权限的写操作', () => {
     const coll = node({ name: 'orders', kind: 'collection', path: ['app', 'orders'], open: 'data',
       actions: ['data', 'console', 'design', 'export', 'import', 'rename', 'truncate', 'drop', 'copy_name', 'ddl', 'bogus'] })
-    expect(menuGroups(coll, { canWrite: true, canManage: true })).toEqual([['data', 'console'], ['design'], ['export', 'import'], ['rename'], ['copy_name'], ['truncate', 'drop']])
-    expect(menuGroups(coll, { canWrite: false, canManage: false })).toEqual([['data', 'console'], ['design'], ['export'], ['copy_name']])
+    // ddl（查看定义，PostgreSQL 的物化视图、序列等用）排在打开数据、控制台之后；不认识的词去掉
+    expect(menuGroups(coll, { canWrite: true, canManage: true })).toEqual([['data', 'console', 'ddl'], ['design'], ['export', 'import'], ['rename'], ['copy_name'], ['truncate', 'drop']])
+    expect(menuGroups(coll, { canWrite: false, canManage: false })).toEqual([['data', 'console', 'ddl'], ['design'], ['export'], ['copy_name']])
     const conn = node({ name: 'db0', kind: 'database', path: ['0'], actions: ['users', 'monitor', 'flush'] })
     expect(menuGroups(conn, { canWrite: true, canManage: false })).toEqual([['monitor'], ['flush']])
   })

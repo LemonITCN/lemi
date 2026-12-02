@@ -1,0 +1,47 @@
+{
+ "id": "01testchart0000000000000000",
+ "kind": "echarts",
+ "title": "",
+ "option": {
+  "title": {
+   "text": "不支持的类型"
+  },
+  "legend": {},
+  "xAxis": {
+   "type": "category",
+   "data": [
+    "a",
+    "b",
+    "c"
+   ]
+  },
+  "yAxis": {},
+  "series": [
+   {
+    "type": "bar",
+    "name": "正常",
+    "data": [
+     3,
+     5,
+     2
+    ]
+   },
+   {
+    "type": "graph",
+    "name": "关系图",
+    "data": [
+     {
+      "name": "x"
+     }
+    ],
+    "links": []
+   },
+   {
+    "type": "themeRiver",
+    "data": []
+   }
+  ]
+ },
+ "gl": false,
+ "rows": 0
+}

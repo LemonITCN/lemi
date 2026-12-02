@@ -26,6 +26,7 @@ import { openExport, openImport } from '@/modules/dataio/open'
 import { openMonitor } from '@/modules/monitor'
 import { openDbUsers } from '@/modules/dbusers'
 import { openStructure } from '@/modules/structure'
+import { openDDL } from '@/modules/ddl'
 import { treeActions } from './actions'
 
 const conns = useConns()
@@ -172,9 +173,7 @@ function openNode(c: Conn, n: NavNode, level?: LevelRef) {
   selected.value = nk(c, n)
   if (!n.open) return
   if (legacy(c, n) && n.open === 'ddl') {
-    const db = dbOf(n)
-    const name = objOf(n)
-    tabs.open('ddl', { connectionId: c.id, database: db, kind: n.kind, name, ...catParams(n) }, { title: name, key: `ddl:${c.id}:${db}:${n.kind}:${name}`, connectionId: c.id })
+    openDDL(c, dbOf(n), n.kind, objOf(n), catOf(n))
     return
   }
   runAction(c, n, n.open, level)
@@ -190,6 +189,7 @@ function runAction(c: Conn, n: NavNode, a: string, level?: LevelRef) {
   switch (a) {
     case 'data': openers.table(tabs, c, db, objOf(n), catParams(n)); return
     case 'console': openers.console(tabs, c, db, catParams(n)); return
+    case 'ddl': openDDL(c, db, n.kind, objOf(n), catOf(n)); return
     case 'copy_name': copyName(n); return
     case 'refresh':
       if (n.expandable) refreshNode(c, n)
@@ -230,7 +230,7 @@ function onActionDone() {
 }
 
 const ACTION_ICONS: Record<string, string> = {
-  data: 'table', console: 'terminal', design: 'columns', indexes: 'index', mapping: 'schema', settings: 'settings', stats: 'chart',
+  data: 'table', console: 'terminal', ddl: 'code', design: 'columns', indexes: 'index', mapping: 'schema', settings: 'settings', stats: 'chart',
   export: 'download', import: 'upload', new_table: 'plus', new_collection: 'plus', new_key: 'plus', new_index: 'plus', create_database: 'plus',
   rename: 'edit', ttl: 'clock', monitor: 'pulse', users: 'users', backup: 'archive', copy_name: 'copy', refresh: 'refresh',
   truncate: 'filter-x', delete_keys: 'trash', flush: 'trash', drop: 'trash', drop_database: 'trash',

@@ -1,0 +1,55 @@
+{
+ "id": "01testchart0000000000000000",
+ "kind": "echarts",
+ "title": "",
+ "option": {
+  "title": {
+   "text": "利润（正负）"
+  },
+  "tooltip": {},
+  "xAxis": {
+   "type": "category",
+   "data": [
+    "周一",
+    "周二",
+    "周三",
+    "周四",
+    "周五",
+    "周六",
+    "周日"
+   ]
+  },
+  "yAxis": {
+   "type": "value"
+  },
+  "series": [
+   {
+    "type": "bar",
+    "name": "利润",
+    "label": {
+     "show": true,
+     "position": "top"
+    },
+    "itemStyle": {
+     "borderRadius": [
+      4,
+      4,
+      0,
+      0
+     ]
+    },
+    "data": [
+     200,
+     -130,
+     90,
+     340,
+     -60,
+     120,
+     260
+    ]
+   }
+  ]
+ },
+ "gl": false,
+ "rows": 0
+}

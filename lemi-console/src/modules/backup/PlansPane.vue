@@ -21,7 +21,7 @@ const t = i18n.global.t
 
 const groups = computed(() => {
   const ids = new Set<string>(props.plans.map((p) => p.connection_id))
-  if (session.atLeast('admin')) for (const c of conns.list) if (c.driver === 'mysql' || c.driver === 'sqlite') ids.add(c.id)
+  if (session.atLeast('admin')) for (const c of conns.list) if ((conns.driver(c.driver)?.methods?.length || 0) > 0) ids.add(c.id)
   let list = [...ids].map((id) => ({ conn: conns.byId[id], id, plans: props.plans.filter((p) => p.connection_id === id) }))
   if (props.connFilter) list = list.filter((g) => g.id === props.connFilter)
   return list.filter((g) => g.conn || g.plans.length).sort((a, b) => (a.conn?.name || '').localeCompare(b.conn?.name || ''))

@@ -300,6 +300,9 @@ type importer struct {
 
 // Import 执行 SQL 文件。返回的 ImportResult 在出错时也有效（记录已执行的部分）。
 func Import(ctx context.Context, conn *sql.Conn, r io.Reader, opts ImportOptions) (*ImportResult, error) {
+	if opts.Dialect == Postgres {
+		return importPostgres(ctx, conn, r, opts)
+	}
 	if opts.Dialect != MySQL && opts.Dialect != SQLite {
 		return nil, fmt.Errorf("不支持的方言 %q", opts.Dialect)
 	}

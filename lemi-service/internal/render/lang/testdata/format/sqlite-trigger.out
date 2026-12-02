@@ -1,0 +1,8 @@
+CREATE TRIGGER trg_users_updated AFTER UPDATE ON users FOR EACH ROW BEGIN UPDATE users SET updated_at = datetime('now') WHERE id = new.id; END;
+
+SELECT [user id], "full name"
+FROM [my table]
+WHERE rowid > ?1 AND name LIKE :pattern
+ORDER BY 1;
+
+PRAGMA table_info(users);

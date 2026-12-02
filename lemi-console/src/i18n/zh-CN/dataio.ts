@@ -15,6 +15,7 @@ export default {
   dumpTitle: '导出 SQL 文件 · {db}', content: '内容', both: '结构和数据', structureOnly: '仅结构', dataOnly: '仅数据',
   objects: '表与视图', selectAll: '全选', selectNone: '全不选', selectedN: '已选 {n} / {total}', allObjectsHint: '全选时同时导出存储过程、函数、事件与触发器；只选部分表时只导出这些表及其触发器。',
   extendedInsert: '合并插入', extendedInsertHelp: '多行合并成一条 INSERT（Navicat 的「扩展插入」），文件更小、导入更快；关闭时每行一条 INSERT。',
+  pgCopy: 'COPY 格式', pgCopyHelp: '数据写成 COPY … FROM stdin（与 pg_dump 相同），文件更小、导入快得多，Lemi 与 psql 都能导入；关闭时写 INSERT 语句。',
   includeDrop: '先删除再创建', includeDropHelp: '在每个 CREATE 前写 DROP ... IF EXISTS，导入时覆盖同名对象。',
   createDatabase: '包含 CREATE DATABASE', keepDefiner: '保留 DEFINER', keepDefinerHelp: '默认去掉视图、例程、触发器、事件的 DEFINER，换个账号导入不会因为缺少 SUPER 权限失败。',
   gzip: 'gzip 压缩', noObjects: '这个库里没有表', mustSelect: '请至少选择一张表',
@@ -24,7 +25,7 @@ export default {
   targetDb: '目标库', targetDbHelp: '文件里没有 USE 语句时，语句在这个库里执行。', onError: '遇到错误', stopOnError: '停止并回滚当前批次', continueOnError: '继续执行后面的语句',
   run: '开始运行', running: '正在运行', cancelRun: '中止', statements: '已执行 {n} 条语句', errorsN: '{n} 个错误', currentTable: '当前：{t}',
   doneOk: '运行完成：执行 {n} 条语句', doneWithErrors: '运行完成：执行 {n} 条语句，{e} 个错误', failed: '运行失败', incomplete: '文件不完整（可能被截断）',
-  sourceFormat: '文件来源', formatNames: { lemi: 'Lemi', navicat: 'Navicat', mysqldump: 'mysqldump', unknown: '未识别' },
+  sourceFormat: '文件来源', formatNames: { lemi: 'Lemi', navicat: 'Navicat', mysqldump: 'mysqldump', pg_dump: 'pg_dump', unknown: '未识别' },
   errLine: '行', errIndex: '语句', errMsg: '错误', skipped: '跳过 {n} 条', prodRunTitle: '在生产库上运行 SQL 文件？', prodRunHint: '「{name}」标记为生产环境，文件里的语句会直接修改数据库。',
   aborted: '已中止', bytesOf: '{a} / {b}',
 

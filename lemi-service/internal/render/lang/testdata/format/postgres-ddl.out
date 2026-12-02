@@ -1,0 +1,18 @@
+CREATE TABLE IF NOT EXISTS public.accounts (
+  id BIGSERIAL PRIMARY KEY,
+  email TEXT NOT NULL UNIQUE,
+  balance NUMERIC(12, 2) DEFAULT 0 CHECK (balance >= 0),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  tags TEXT[]
+);
+
+CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_accounts_email ON public.accounts USING btree (lower(email));
+
+ALTER TABLE accounts
+  ADD COLUMN note TEXT,
+  ALTER COLUMN balance SET DEFAULT 10,
+  DROP CONSTRAINT IF EXISTS accounts_old_check;
+
+CREATE OR REPLACE FUNCTION add(a INTEGER, b INTEGER) RETURNS INTEGER LANGUAGE SQL IMMUTABLE AS $$ select a + b; $$;
+
+COMMENT ON TABLE accounts IS '账户';

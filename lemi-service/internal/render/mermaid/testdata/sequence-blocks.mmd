@@ -1,0 +1,31 @@
+sequenceDiagram
+    title 登录流程
+    participant U as 用户
+    participant W as 网页
+    participant S as 服务器
+    participant D as 数据库
+    U->>W: 输入账号密码
+    W->>+S: POST /login
+    loop 每次重试
+        S->>D: 查询用户
+        D-->>S: 用户记录
+    end
+    alt 密码正确
+        S-->>W: 200 OK
+    else 密码错误
+        S-->>W: 401
+    else 被锁定
+        S-->>W: 423
+    end
+    opt 需要两步验证
+        W->>U: 输入验证码
+    end
+    par 写审计
+        S->>D: INSERT audit
+    and 发通知
+        S->>U: 邮件
+    end
+    rect rgb(200, 220, 255)
+        S->>S: 清理会话
+    end
+    deactivate S

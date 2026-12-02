@@ -1,0 +1,74 @@
+{
+ "id": "01testchart0000000000000000",
+ "kind": "echarts",
+ "title": "",
+ "option": {
+  "title": {
+   "text": "标题居中且很长的一张图表标题",
+   "subtext": "副标题说明数据口径",
+   "left": "center"
+  },
+  "legend": {},
+  "tooltip": {
+   "trigger": "axis"
+  },
+  "xAxis": {
+   "type": "category",
+   "data": [
+    "A",
+    "B",
+    "C",
+    "D"
+   ]
+  },
+  "yAxis": {},
+  "series": [
+   {
+    "type": "bar",
+    "name": "渐变",
+    "itemStyle": {
+     "color": {
+      "type": "linear",
+      "x": 0,
+      "y": 0,
+      "x2": 0,
+      "y2": 1,
+      "colorStops": [
+       {
+        "offset": 0,
+        "color": "#83bff6"
+       },
+       {
+        "offset": 0.5,
+        "color": "#188df0"
+       },
+       {
+        "offset": 1,
+        "color": "#188df0"
+       }
+      ]
+     }
+    },
+    "data": [
+     10,
+     52,
+     200,
+     334
+    ]
+   },
+   {
+    "type": "line",
+    "name": "折线",
+    "step": "middle",
+    "data": [
+     30,
+     80,
+     120,
+     260
+    ]
+   }
+  ]
+ },
+ "gl": false,
+ "rows": 0
+}

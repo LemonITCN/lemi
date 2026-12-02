@@ -68,6 +68,8 @@ type Options struct {
 	Log *slog.Logger
 	// LocalName 本机所有者的显示名与工作空间名（Desktop 时用；为空用「本机」）
 	LocalName string
+	// ProtectedDirs 本机文件连接（docs/desktop.md §5.3）不能打开的目录，例如客户端自己的数据目录；内核数据目录总在其中
+	ProtectedDirs []string
 }
 
 // App 是整个服务。
@@ -91,7 +93,8 @@ type App struct {
 	services   map[string]any
 	mods       []Module
 	desktop    bool
-	localOwner string // 本机所有者的用户 ID（Desktop）
+	localOwner string   // 本机所有者的用户 ID（Desktop）
+	protected  []string // 本机文件连接不能打开的目录（除内核数据目录外）
 }
 
 // Desktop 是否是原生客户端的本机内核。
@@ -122,7 +125,7 @@ func Open(ctx context.Context, cfg *config.Config, opts Options) (*App, error) {
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("创建数据目录失败：%w", err)
 	}
-	a := &App{Cfg: cfg, services: map[string]any{}, desktop: opts.Desktop}
+	a := &App{Cfg: cfg, services: map[string]any{}, desktop: opts.Desktop, protected: opts.ProtectedDirs}
 	if opts.Desktop {
 		// 原生客户端由客户端自己检查与安装新版本（docs/desktop.md §11.3），内核不检查、不自升级
 		off := false

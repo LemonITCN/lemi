@@ -1,0 +1,16 @@
+create table if not exists `users` (
+`id` bigint unsigned not null auto_increment comment '主键',
+`name` varchar(64) not null default '',
+`status` tinyint not null default 1, `email` varchar(255) default null, -- 邮箱
+`created_at` datetime not null default current_timestamp, `updated_at` timestamp null default current_timestamp on update current_timestamp,
+primary key (`id`), unique key `uk_email` (`email`), key `idx_status_created` (`status`,`created_at`),
+constraint `fk_users_org` foreign key (`org_id`) references `orgs` (`id`) on delete cascade
+) engine=InnoDB default charset=utf8mb4 collate=utf8mb4_unicode_ci comment='用户表';
+create view active_users as select id, name from users where status = 1;
+DELIMITER $$
+CREATE PROCEDURE add_user(IN p_name VARCHAR(64))
+BEGIN
+  insert into users(name) values (p_name);
+  select last_insert_id();
+END$$
+DELIMITER ;

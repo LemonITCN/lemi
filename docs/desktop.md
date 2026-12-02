@@ -83,6 +83,8 @@
   - `auth_required` 时 Server 与 `server.state` 带 `stage`：`""`（没有会话，弹登录框）、`totp`（输入两步验证码或恢复码）、`totp_setup`（必须先绑定两步验证）、`must_change_password`（必须先改口令）。登录流程进行中关掉了登录框的，界面按 `stage` 接着显示对应的一步。
   - `error` 时带 `error_code`（`tls_untrusted`、`version_unsupported`、`bad_request` 即「这个地址不是 Lemi 服务器」）与 `error_extra`（`tls_untrusted` 的证书信息，§4.4）；`offline` 的 `error_code` 为 `server_offline`，`error` 是可读原因。
   - 连接循环：取 `/api/v1/bootstrap` → 已登录（阶段 done 且不必改口令）就建 WebSocket 并保持 → 断开后 1、2、4 … 30 秒退避重连（`servers.reconnect` 立即重试）；需要登录、证书不受信、版本太旧时停下来等用户操作（登录、`servers.trust`、`servers.reconnect`），不空转。
+  - 只有意外断线（网络断开、服务端关闭、心跳超时）才进入 `offline`。核心主动断开实时通道（重新登录、退出登录、会话失效、证书不受信、必须改口令 / 绑定两步验证、重连、移除、改地址、核心退出）时，状态由断开的一方决定，不会先冒出一个 `offline`。`auth_required` 与 `error` 状态下没有实时通道。
+  - 外部的决定优先于连接循环：登录流程（登录、两步验证、绑定、改口令、退出）的每一步进行中，连接循环不改状态、不动会话；它在这期间或被干预前取到的结果一律作废，重新看过再说。
 - 版本兼容：远程服务器的版本取自 `/api/v1/bootstrap`。核心声明自己能对接的最低服务器版本（`MinServerVersion`）；更低时状态为 `error`，提示升级服务器。服务器比客户端新时照常连接，界面遇到不认识的字段忽略即可。当前 `MinServerVersion` 为 `0.1.0`（比较 x.y.z，忽略 `-dev` 一类后缀；解析不了的版本号按可以连接处理）。旧服务器不认识登录请求里的 `client` 字段时照常登录，只是得到普通的浏览器会话（12 小时空闲失效）。
 
 ## 4. RPC 协议
@@ -167,7 +169,7 @@
 
 ```json
 {"id": "local", "kind": "local", "name": "本机", "url": "", "color": "",
- "state": "connected", "error": "", "version": "0.2.0",
+ "seq": 2, "state": "connected", "error": "", "version": "0.2.0",
  "user": {"id": "...", "username": "local", "display_name": "本机", "is_admin": true},
  "bootstrap": { /* 该服务器 /api/v1/bootstrap 的完整内容 */ },
  "service": {"enabled": false, "listen": "", "urls": []}}
@@ -177,12 +179,16 @@
 
 服务器管理的实现细节：
 
-- `Server` 的字段：`id`、`kind`（`local` / `remote`）、`name`、`url`（远程为规范化后的 `https://主机[:端口]`，默认端口省略）、`color`、`state`、`stage`、`error`、`error_code?`、`error_extra?`、`version`、`user`（`{id, username, display_name, is_admin}` 或 null）、`bootstrap`（该服务器 bootstrap 的完整内容，去掉了 `csrf` 与 `recovery_codes`；远程是最近一次取到的，本机每次现取）、远程另有 `username`（最近登录用的用户名）与 `insecure`（明文 http 且不是本机 / 内网地址，界面显示警告），本机另有 `service`（§5.2 的状态）。本机的 `name` 按界面语言是「本机」/「This computer」（文案键 `server.local`）。
+- `Server` 的字段：`id`、`kind`（`local` / `remote`）、`name`、`url`（远程为规范化后的 `https://主机[:端口]`，默认端口省略）、`color`、`seq`（状态序号，见下）、`state`、`stage`、`error`、`error_code?`、`error_extra?`、`version`、`user`（`{id, username, display_name, is_admin}` 或 null）、`bootstrap`（该服务器 bootstrap 的完整内容，去掉了 `csrf` 与 `recovery_codes`；远程是最近一次取到的，本机每次现取）、远程另有 `username`（最近登录用的用户名）与 `insecure`（明文 http 且不是本机 / 内网地址，界面显示警告），本机另有 `service`（§5.2 的状态）。本机的 `name` 按界面语言是「本机」/「This computer」（文案键 `server.local`）。
 - 地址只接受 `http(s)://主机[:端口]`，不带路径、查询、用户信息（Lemi 不支持装在子路径下）；不写协议时按 https。`servers.add` 先探测 `/api/v1/bootstrap`，失败时不保存：连不上 `server_offline`，证书不受信 `tls_untrusted`，不是 Lemi 服务器 `bad_request`，版本太旧 `version_unsupported`，服务器返回跳转（例如 http 跳到 https）时回 `http_3xx` 且 `extra.location` 是跳转地址（核心不跟随跳转）。名称为空时用主机名；同一个地址可以添加多次（不同账号各用各的 Cookie 罐）。
 - 证书：没有固定指纹时按系统信任链与主机名校验（公网 CA 签发的证书正常轮换不受影响，不固定）；系统不信任时回 `tls_untrusted`，`extra` 为 `{fingerprint, subject, issuer, not_after（Unix 毫秒）, reason, changed: false}`。指纹是证书 DER 的 SHA-256，写成 `SHA256:<base64 无填充>`（与 SSH 主机指纹同一写法）。`servers.trust {id?, url, fingerprint}` 先确认服务器此刻出示的证书就是这个指纹（不一致回 `tls_untrusted`，`extra` 是实际出示的证书），再按地址（`scheme://主机:端口`）固定，同一地址的服务器共用。固定后只认这一张证书（不再看系统信任链与主机名），证书一变就拒绝：请求回 `tls_untrusted`（`extra.changed = true`，`extra.pinned` 是之前确认的指纹），服务器状态进入 `error`；用户核对后用 `servers.trust` 确认新指纹，连接自动恢复（会话还在时不用重新登录）。不带 `id` 的 `servers.trust` 用于添加前确认，之后再调 `servers.add`。
 - `servers.update` 改地址时：尽力注销旧地址上的会话，清除本地会话令牌，没有别的服务器使用旧地址时删除它的受信指纹，然后按新地址重新连接（不探测，结果看状态）。`color` 只接受 `#rgb` / `#rrggbb` 或空。
 - `servers.reorder {ids}`：远程服务器的新顺序，必须恰好包含全部远程服务器（`local` 永远在第一个，写不写都行）。
-- `servers.remove`、`servers.logout` 都会尽力注销远程会话（最多等 5 秒，失败不报错）并清除本地令牌。
+- `servers.remove`、`servers.logout` 都会尽力注销远程会话（最多等 5 秒，失败不报错）并清除本地令牌。`servers.remove` 与改地址的 `servers.update` 先停掉旧连接：之后它不再改状态、不再发事件；改地址后新连接的初始状态（`connecting`）发一次 `server.state`。
+- **事件与快照按 `seq` 取新**：`seq` 是服务器状态的序号，`state`、`stage`、`error`、`error_code`、`error_extra` 每变一次就变大（核心这次运行内单调递增；不保证连续，不同服务器之间不比较）。同一个 `seq` 永远对应同一个状态。`server.state` 事件（§4.6）与 `Server` 快照（`core.hello`、`servers.list`、`servers.add`、`servers.update`、`servers.trust` 的返回）都带 `seq`，两者到达界面的先后不确定（事件可能早于快照的响应，快照也可能晚于更新的事件），界面一律按 `seq` 合并：
+  - 记下每台服务器最近套用的 `seq`；收到的事件或快照 `seq` 小于它就丢掉其中的状态字段，等于或大于就套用。快照里与状态无关的字段（`name`、`version`、`bootstrap` 等）照常更新。
+  - 核心进程重启（重新 `core.hello`）后 `seq` 从头开始，界面先清空记下的 `seq`，再套用 hello 的清单。
+  - 本机不发 `server.state`：内核启动完成前 `seq` 为 1（`connecting`），之后为 2（`connected` 或 `error`）。
 
 ### 4.5 调用服务端接口
 
@@ -201,7 +207,7 @@
   - `headers` 不能设置 Host、Cookie、Origin、Referer、Authorization、Content-Type、Content-Length、X-Lemi-CSRF、X-Lemi-Conn、X-Lemi-Upload、X-Forwarded-* 等由核心决定的头（回 `bad_request`）；可以用来传 `X-Lemi-Report-Password`、`Accept` 之类。
   - 核心自动带 `X-Lemi-Conn`（这台服务器实时通道的连接 ID），智能体的工作区工具（§4.6）因此发到这个客户端。
   - 返回 `{status, body, headers}`：`body` 是 JSON 时为解析后的值（数字精度原样保留），空响应为 `null`，文本为 `{"$text": "…"}`，非 UTF-8 的二进制为 `{"$base64": "…"}`（大文件请用 `file.api_to_file`）。`headers` 只有 `content-type`、`content-disposition`、`content-length`、`etag`、`last-modified`、`retry-after` 中存在的几个（小写键）。响应体上限 256 MB。
-  - 状态 ≥ 400：`e = {code, message, status, extra}`，服务端错误体不是标准格式时 `code` 为 `http_<状态>`。远程服务器回 401 且错误码是 `unauthorized` / `session_invalid` / `mfa_required` 时，核心丢掉本地会话、服务器状态改为 `auth_required`、断开实时通道，并回 `code = "auth_required"`（`extra.server_code` 是原错误码）；其他 401（例如 `/me/reauth` 口令错误 `bad_credentials`、公开报告 `password_required`）原样返回，不影响登录状态。403 `must_change_password` / `totp_setup_required` 时服务器状态改为 `auth_required` 并带对应的 `stage`。
+  - 状态 ≥ 400：`e = {code, message, status, extra}`，服务端错误体不是标准格式时 `code` 为 `http_<状态>`。远程服务器回 401 且错误码是 `unauthorized` / `session_invalid` / `mfa_required` 时，核心丢掉本地会话、服务器状态改为 `auth_required`、断开实时通道，并回 `code = "auth_required"`（`extra.server_code` 是原错误码）；其他 401（例如 `/me/reauth` 口令错误 `bad_credentials`、公开报告 `password_required`）原样返回，不影响登录状态。403 `must_change_password` / `totp_setup_required` 时服务器状态改为 `auth_required` 并带对应的 `stage`，同时断开实时通道（完成改口令 / 绑定后自动重建）。这两种处理只认当前会话：请求发出时带的会话令牌已经不是现在的（期间重新登录过）、或者登录流程正在进行时，错误照样返回，但不动新会话、不改状态。
   - 网络错误回 `server_offline`；`timeout_ms` 到了回 `timeout`；证书问题回 `tls_untrusted`（§4.4）。服务器返回 3xx 时回 `http_3xx`（`extra.location`），核心不跟随跳转（避免把 CSRF 头带到别的主机）。
   - 本机的进程内请求：Host 为对外服务的地址（开着时是 `localhost:<端口>`，ACME 模式为第一个域名），对外服务用 HTTPS 时请求按 HTTPS 处理，接口里按请求推断出来的链接（MCP 配置片段等）因此可用；没开对外服务时 Host 为 `localhost`。
 
@@ -209,14 +215,14 @@
 
 | 事件 | 内容 |
 |---|---|
-| `server.state` | `{server, state, stage, error, error_code?, error_extra?, user?}`（见下） |
+| `server.state` | `{server, seq, state, stage, error, error_code?, error_extra?, user?}`（见下） |
 | `server.event` | `{server, t, d}`：服务器 WebSocket 上的每条消息原样转发（`health`、`backup_progress`、`run_event`、`client_call`、`notice` 等，spec §18）；核心自己处理的 `hello`（连接 ID）与 `pong` 不转发 |
 | `file.progress` | `{op, done, total, finished?}`（§7） |
 | `service.state` | 与 `service.get` 的返回相同（§5.2） |
 | `core.log` | `{at, level, text}`（只在界面打开诊断面板时发，见 `core.logs`） |
 | `core.fatal` | `{code, message}`：核心无法继续运行、即将退出（目前只有 `locked`，§2.1） |
 
-`server.state`：`stage`、`error_code`、`error_extra` 的含义见 §3，`user` 只在 `connected` 时带（字段同 Server.user）。只在状态有变化时发。
+`server.state`：`stage`、`error_code`、`error_extra` 的含义见 §3，`user` 只在 `connected` 时带（字段同 Server.user）。只在状态有变化时发。`seq` 同 Server.seq（§4.4）：核心把每台服务器的「改状态」与「发事件」串行在一起，同一台服务器的事件按 `seq` 严格递增的顺序发出，最后一个事件就是核心当前的状态；与快照之间按 `seq` 取新（§4.4「事件与快照按 seq 取新」）。主动断开实时通道（退出登录、重新登录等，§3）不会发 `offline`。
 
 - 核心对每台已登录的服务器保持一条 WebSocket（本机是进程内订阅），断开后 1、2、4…最长 30 秒退避重连，重连成功发 `server.state`。
 - 浏览器端工具：服务器发来的 `client_call`（spec §16.5、§24.6）经 `server.event` 交给界面执行，界面执行完调用 `client_result {server, id, result? , error?}` 回传。界面实现与网页版相同的四个 `workspace_*` 工具（打开表格、在控制台执行、改视图、读视图），语义与字段完全照 spec §16.5.1。
@@ -283,6 +289,19 @@ Go 的参考客户端：`lemi-service/internal/desktop/rpctest`（发请求、�
 - 打开前检查：真实路径（解析符号链接后）必须是普通文件、文件头为 `SQLite format 3\0`（新建空库例外），不能是设备文件、目录、内核数据目录里的文件；`ATTACH`、`VACUUM INTO`、`load_extension` 照旧禁止。
 - 界面：「打开 SQLite 文件」菜单、把文件拖进窗口或程序坞/任务栏图标、系统「打开方式」关联 .sqlite/.sqlite3/.db 都直接建（或复用同路径的）本机连接并打开对象树。
 - 服务器版（`lemi serve`）与远程服务器不受影响，仍按 spec §7.4 的白名单目录与上传规则。
+- 三端通用文案（`desktop.<lang>.json`）：菜单与对话框 `client.open_sqlite`、`client.open_sqlite_title`、`client.new_sqlite`、`client.new_sqlite_title`、`client.sqlite_filter`、`client.all_files`；连接表单里的文件来源 `client.local_file`、`client.local_file_desc`、`client.local_file_path`；拖入打开 `client.drop_to_open`、`client.drop_release`、`client.drop_unsupported`；结果提示 `client.sqlite_opened`（`{name}`）、`client.sqlite_reused`；对象树与连接设置里的标记「仅本机」`conn.local_only` 及其说明气泡 `conn.local_only_help`。
+- 错误码（界面按 `errors.<code>` 取文案，文案在 `desktop.<lang>.json`）：`local_only_forbidden`（403：网络请求提交 `local_path` 参数，或服务器版遇到这种连接）、`not_sqlite_file`（400：文件头不是 SQLite）、`sqlite_path_invalid`（400：不是绝对路径、不是普通文件（目录、设备等）、无法读取）、`sqlite_path_forbidden`（400：在客户端数据目录（含 `kernel/`）里，包括经符号链接指过去的）、`sqlite_file_missing`（400：文件不存在或已被移动）。建连接、测试连接、打开连接（连接池重开、健康检查、备份）时都可能出现。
+- 界面怎么调（全部走 `api`，`server` 为 `local`）：
+  - 建连接：`POST /api/v1/workspaces/{ws}/connections`，请求体与普通连接相同，只是 `params` 换成 `{file_mode: "local_path", path: "<绝对路径>", readonly?: true}`：`{name, driver: "sqlite", params: {…}, folder?, color?, env?, ai_level?, read_only?, notes?}`。返回连接视图。同一个空间里已有打开同一个文件（真实路径相同，或经符号链接、硬链接是同一个文件）的连接时不新建，直接返回那个连接，视图带 `reused: true`（名称等设置不变）。「打开 SQLite 文件」菜单、拖入、系统「打开方式」都调这个接口，拿到的连接 ID 直接打开对象树。
+  - 新建空库：先 `file.write_text {path, text: ""}` 写一个空文件，再按上面建连接（0 字节的文件当作新库）。
+  - 测试：`POST /api/v1/workspaces/{ws}/connections/test` 接受同样的 `params`。
+  - 修改：`PUT /api/v1/connections/{id}` 照常传完整的输入，`params` 仍写 `{file_mode: "local_path", path, readonly?}`；改成 `{file: "upload:…"}` 等普通参数就变回普通连接（`local_only` 随之取消）。
+  - 视图：所有连接视图都带 `local_only`（true 时显示「仅本机」标记 `conn.local_only`，说明气泡 `conn.local_only_help`）；本机文件连接的 `params` 是 `{file_mode: "local_path", path: <解析符号链接后的真实路径>, readonly?}`，界面显示文件路径即可。
+- 内核实现：
+  - 连接表加 `local_only` 列（迁移 `120_conn_local_only.sql`），建连接或修改时按参数是不是 `local_path` 设置。只有请求来自进程内通道（`web.IsLocalContext`）才接受 `local_path` 参数，其他一律 403。
+  - 可见性：`conns.Access` 对本机所有者以外的任何用户返回 none（按 ID 访问回 404 `not_found`，列表里不出现，连接列表返回的文件夹名也只取看得见的连接）；工具层对 MCP 与定时任务的调用另外过滤（即使授权里硬写了它也看不见）；MCP 可授权的连接（`/me/mcp/choices`、OAuth 确认页）与定时任务的连接设置里都没有它。
+  - 审计：涉及本机文件连接的记录带 `local_only` 标记（审计表一列，迁移 `121_audit_local_only.sql`；记录时按连接 ID 判断，连接先删后记的由调用方直接标上，所以连接删除以后的历史记录也能判断）。网络会话（包括对外服务里的实例管理员）的审计检索（`/admin/audit`、`/workspaces/{ws}/audit`）与 CSV 导出（`/admin/audit/export.csv`、`/workspaces/{ws}/audit/export.csv`）一律不返回这些记录；经进程内通道的本机所有者照常看全部。
+  - 驱动：`internal/driver/sqlite/local.go` 的 `ResolveLocalPath` 做路径检查；只有本机内核（`SQLiteEnv.LocalPaths`）放行，服务器版遇到这种连接一律拒绝。保存的 `path` 是真实路径，每次打开都重新检查。
 
 ## 6. 远程服务器登录
 
@@ -293,7 +312,8 @@ Go 的参考客户端：`lemi-service/internal/desktop/rpctest`（发请求、�
 - 实现细节：
   - 登录请求体：`{username, password, client: {kind: "desktop", name: <主机名，macOS 去掉 .local>, platform: <hello 的 ui>, version: <核心版本>}}`。每台服务器一个 Cookie 罐；请求带 `Origin: <服务器地址>`、`User-Agent: Lemi-Desktop/<版本> (<os_version>)`、`X-Requested-With: lemi`，改动类请求带 `X-Lemi-CSRF`（来自 bootstrap）。
   - 各步的返回 `stage`：`servers.login` → `totp` / `totp_setup` / `must_change_password` / `done`；`servers.totp` 与 `servers.totp_confirm`、`servers.change_password` 之后同样按服务端会话的阶段给出下一步。口令或验证码错误原样回服务端的错误码（`bad_credentials`、`bad_code`、`too_many_attempts` 带 `extra.retry_after` 秒），不会把状态改成会话失效。
-  - 阶段到 `done`（或只差改口令）时才把会话令牌加密存进 `secrets.db`，然后建实时通道；登录做到一半（两步验证前）的会话不保存，客户端重启后重新登录。
+  - 阶段到 `done`（或只差改口令）时才把会话令牌加密存进 `secrets.db`，然后建实时通道；登录做到一半（两步验证前）的会话不保存，客户端重启后重新登录。已登录时重新绑定两步验证（`servers.totp_setup` / `servers.totp_confirm`）不断开实时通道，状态保持 `connected`。
+  - `servers.login` 一开始就丢掉旧会话；没登录成功（口令错误、连不上等）时状态改为 `auth_required`（stage 为空），证书、版本问题照旧是 `error`。
   - 客户端会话的服务端规则见 spec §5.1：空闲 14 天失效、最长 30 天；两步验证、限速、锁定、二次验证、改口令吊销其他会话等其余规则与浏览器会话相同。登录设备列表（`GET /me/sessions`）的每项多了 `client`（`{kind, name, platform, version}`，浏览器会话为 null）与 `expires_at`，网页版显示为「Lemi 客户端 · <名称>」。
 
 ## 7. 文件操作
@@ -318,11 +338,18 @@ Go 的参考客户端：`lemi-service/internal/desktop/rpctest`（发请求、�
 
 ## 8. 公共引擎
 
+实现在 `lemi-service/internal/render`（§8.2–§8.12，文案 §8.1 除外），客户端核心这样接线：
+
+- `render.Methods() map[string]func(ctx, params json.RawMessage) (any, error)`：键就是 RPC 方法名（core.icons、core.palette、render.*、md.parse、lang.*（lang.complete 除外）、grid.*、explain.parse、selftest.samples），返回值按 JSON 编码作为 `r`。
+- `render.Complete(language, text string, pos int, schema map[string]any) (any, error)`：lang.complete 的纯函数部分，核心拉取并缓存补全快照后调用（§8.8）。
+- `render.SetEnv(theme string, metrics json.RawMessage)`：core.hello、core.set_theme 时调用；`theme` 为空不改主题，`metrics` 为空或不合法时保留原来的度量（core.set_theme 可以只换主题）。各方法参数里显式给了 `theme`（light / dark）时以参数为准，没给时用 SetEnv 记下的。
+- 错误：参数不对返回 `bad_request`；渲染代码出现意外不会让核心崩溃，返回 `render_failed`（`extra.stack` 带前 4 KB 调用栈，诊断用）；请求已取消返回 `canceled`。所有方法都是纯计算，可以并发调用。
+
 ### 8.1 文案
 
 - 三端界面的全部文案（菜单、按钮、提示、错误）都来自核心，用 `core.strings` 下发。键名按模块分组，例如 `grid.commit`、`backup.plan.retention.gfs`。文件在 `lemi-service/internal/desktop/strings/`，按下面的顺序合并（后面的覆盖前面的）：
   - `web.<lang>.json`：网页版的全部词条（`lemi-console/src/i18n/<lang>/<模块>.ts` 的扁平键，例如 `common.ok`、`settings.roles.viewer`），由 `go run ./internal/desktop/strings/gen` 生成（在 lemi-service 目录运行，或 `go generate ./internal/desktop`），**不要手改**；改了网页版词条要重新生成，测试会检查生成结果是不是最新的。
-  - `desktop.<lang>.json`：客户端通用文案（服务器管理 `server.*`、证书确认 `tls.*`、对外服务 `service.*`、关闭窗口 `settings.close.*`、菜单 `menu.*`、托盘与退出确认等客户端界面 `client.*`、核心错误码 `errors.<code>`），中英文的键必须一一对应（测试检查）。登录、两步验证、恢复码、改口令的文案直接用网页版的 `auth.*`。
+  - `desktop.<lang>.json`：客户端通用文案（服务器管理 `server.*`、证书确认 `tls.*`、对外服务 `service.*`、关闭窗口 `settings.close.*`、菜单 `menu.*`、托盘、退出确认、本机 SQLite 文件（§5.3）等客户端界面 `client.*`、本机连接标记 `conn.local_only*`、核心与 §5.3 的错误码 `errors.<code>`），中英文的键必须一一对应，也不能与网页版词条重名（测试检查）。登录、两步验证、恢复码、改口令的文案直接用网页版的 `auth.*`。
   - `<ui>.<lang>.json`（`macos` / `windows` / `linux`）：三端各自维护，存在才合并（按 hello 的 `ui`）。
   - 英文缺的键退回中文（与网页版的 fallbackLocale 一致）。
 - 占位符 `{name}`，界面自己替换。复数不做特殊处理。
@@ -340,7 +367,9 @@ Go 的参考客户端：`lemi-service/internal/desktop/rpctest`（发请求、�
 ```
 
 - 命令只有 `M` `L` `C` `Z`（圆、圆角矩形、弧都转成三次贝塞尔）。`stroke: true` 用当前文字色描边，线宽 1.6（24 视窗下，按实际尺寸缩放），圆角端点与连接；`fill: true` 用当前文字色填充。
-- 数据库类型图标（mysql、postgres、mongodb、redis、elasticsearch、sqlite）也在这套里，彩色的另带 `color`。
+- 部件另可带 `opacity`（0~1，乘到颜色上）、`dash`（虚线，24 视窗单位，随尺寸缩放）、`color`（部件自己的颜色）；图标可带 `color`（彩色图标）。颜色优先级：部件 `color` > 图标 `color` > 当前文字色。数值保留两位小数。
+- 数据库类型图标（mysql、postgres、mongodb、redis、elasticsearch、sqlite）也在这套里，彩色的另带 `color`：mysql `#00758f`、postgres `#336791`、mongodb `#47a248`、redis `#dc382d`、elasticsearch `#f0a30a`、sqlite `#0f80cc`。
+- 网页版图标由生成器转换（`internal/render/icons/gen`，`go generate` 重新生成 `icons_gen.go`）；网页版 icons.ts 改了以后重新生成并提交。
 - 应用图标（Dock / 任务栏 / 窗口）是另一套位图资源，放在各端工程里，由 `lemi-desktop/scripts/icons` 从同一份源图生成。
 
 ### 8.3 颜色表
@@ -348,6 +377,10 @@ Go 的参考客户端：`lemi-service/internal/desktop/rpctest`（发请求、�
 `core.palette` 返回语义颜色（`#rrggbb` 或 `#rrggbbaa`），三端界面除系统控件自带颜色外，状态色一律取这里，保证三端一致：
 
 `accent`、`danger`、`warning`、`success`、`info`、`text`、`text_secondary`、`border`、`bg`、`bg_alt`、`selection`、`grid_modified`（改过的单元格，黄）、`grid_inserted`（新行，绿）、`grid_deleted`（待删除行，红）、`grid_null`（NULL 文字色）、`prod_border`（生产连接边框，红）、`env_test`、`env_dev`、`syntax.<词法类型>`（§8.8）、`chart.series`（图表系列色数组）、`health.up/down/partial/none`。
+
+- 返回的是扁平对象：键就是上面的名字（带点号的也是一个键，例如 `"syntax.keyword"`、`"health.up"`），值是颜色字符串，`chart.series` 是数组。
+- 另有：`text_tertiary`（更淡的文字）、`border_strong`、`bg_hover`、`chart.axis`、`chart.grid`、`chart.label`、`chart.tooltip_bg`、`chart.tooltip_text`（界面画图表提示框时用）。
+- 取值与网页版样式令牌一致（`lemi-console/src/styles/tokens.css`、表格与健康检查页的状态色）；`accent` 为品牌柠檬黄绿 `#b59a12`；图表系列色取 ECharts 默认主题（深色取 ECharts dark 主题）。
 
 ### 8.4 绘制指令（Scene）
 
@@ -385,6 +418,14 @@ Act：`{"kind": "toggle_series", "index": 2}`、`{"kind": "toggle_node", "id": "
 
 命中测试：界面按 items 倒序找第一个包含鼠标点的有 `tip`/`act` 的元素（矩形、圆按几何判断，path 按包围盒或系统的点在路径内判断，text 按估算框）。
 
+补充约定（三端照此画，`render.scene_svg` 与金样测试也照此输出）：
+
+- 数值保留两位小数；省略的字段取默认：`sw` 为 1，`cap` 为 butt，`join` 为 miter，`weight` 为 400，`font` 为 sans，`anchor` 为 start，`base` 为 alphabetic。只有描边没有 `fill` 的矩形/圆/路径不填充。
+- 文字：`size` 是字号（逻辑像素）；多行文字的行高 = metrics.line_height × size / metrics.size，`base` 对整块文字生效（top：第一行顶端在 y；middle：整块垂直居中于 y；bottom：最后一行底端在 y；alphabetic：第一行的基线在 y），每行字身（ascent + descent）在行高里居中。`rot` 绕 (x, y) 旋转，正值顺时针。`max_w` 按行截断并加「…」（SVG 导出由核心按度量截好）。
+- group：先按 `clip`（父坐标系里的矩形）裁剪，再平移 `tx`/`ty`，`opacity` 作用于整组（缺省或 0 视为 1）。渐变的坐标与所在元素同一坐标系（含所在 group 的平移）。
+- 命中测试也认带 `id` 的元素（ER 图拖动表格靠它）；group 本身带 tip/act/id 时，命中组内任何元素都算命中这个 group。
+- 不认识的元素类型忽略（新版核心可能增加类型）；`render.scene_svg` 解码时元素总数上限 200 万、嵌套上限 64 层。
+
 ### 8.5 图表
 
 | 方法 | 参数 | 返回 |
@@ -395,6 +436,17 @@ Act：`{"kind": "toggle_series", "index": 2}`、`{"kind": "toggle_node", "id": "
 - 不支持的配置项忽略，不报错；遇到完全不认识的系列类型，在该系列位置画一行「不支持的图表类型：<类型>」。
 - 3D：核心按 `camera` 做正交/透视投影，面片按深度排序后输出 2D path；界面拖动时以每秒不超过 30 次的频率带新 `camera` 重新请求（核心缓存数据，只重算投影）。
 - 导出：`render.chart_svg {chart, width, height, theme}` → `{svg}`（报告导出 HTML 内嵌用）。导出 PNG 由界面把同一份绘制指令画到位图后保存（核心不带字体、不做栅格化）。
+
+补充约定：
+
+- `state`：界面按点击顺序累积的动作数组 `[Act, …]`（也接受 `{"acts": [Act, …]}`），核心依次重放，同一项点两次即恢复。动作：系列图例 `{"kind": "toggle_series", "index": <series 下标>}`（同名系列一起开关）；饼图、漏斗、雷达等按数据项的图例 `{"kind": "toggle_item", "name": "<数据名>"}`。option 里的 `legend.selected` 给出初始关闭的项。
+- 背景：`render.chart` 的 `scene.bg` 为空（透明，界面画在自己的底色上）；`render.chart_svg` 用主题底色。`width`/`height` 缺省 640×360，范围 40~10000。
+- 3D `camera`：`alpha` 为俯仰角（-90~90），`beta` 为方位角，`distance` 为 40~400（只当缩放用，200 为 1 倍）；缺省取 `grid3D.viewControl`（alpha 20、beta 40、distance 200），`projection` 取 `grid3D.viewControl.projection`。返回的 `scene.camera` 是规范化后的当前视角，界面拖动以它为基准。
+- 提示：`tooltip.trigger = 'axis'` 时每个类目一条透明矩形（放在最上层）带该类目全部系列的 tip，没有类目轴（时间轴、数值轴）时退回逐项提示；数据点超过 4000 个时不挂逐项提示（大数据折线按像素列抽稀）。
+- 时间：带日期的文字一律按字面时间显示（带时区也不换算），数值按 UTC 毫秒，结果与运行机器的时区无关。
+- 不认识的系列类型：「不支持的图表类型：<类型>」画在图中央；图里还有别的系列时在底部让出一行再画。`chart.kind` 为 `mermaid` 的对象（图）也可以传给 `render.chart` / `render.chart_svg`，按 §8.6 画。
+- 与 ECharts 默认行为的差别（为了不重叠、不被裁掉）：图例会盖住标题时挪到标题下面；grid 上下边距按标题、图例自动加大，画布低于 300 时默认边距按比例缩小；饼、雷达、仪表盘、旭日没写 center 且会压住标题或图例时挪到剩余区域并缩小；`axisLine.onZero` 只移动轴线、标签留在边上；类目不超过 12 个且放不下时标签旋转 45°，否则隔行显示；数值轴太挤时减少分段（写了 splitNumber 就照办）；时间轴默认不画分隔线。
+- 不支持（忽略）：极坐标、日历、地理坐标、graph/tree/parallel/themeRiver/lines/custom 系列（按「不支持的图表类型」画）；dataZoom 拖条、brush、toolbox、timeline、graphic、axisPointer、emphasis/选中态、动画、富文本样式（只保留文字）、多个 grid（只画第一个）、legend 翻页（改为换行）与 legend.formatter、visualMap 拖动手柄、minorTick、折线按 visualMap 分段着色（只给拐点着色）、饼图扇区圆角与阴影、treemap 面包屑与下钻、sankey 边标签、3D 的光照后期与 autoRotate、equation 曲面、bar3D 堆叠。
 
 ### 8.6 Mermaid 与 ER 图
 
@@ -407,6 +459,15 @@ Act：`{"kind": "toggle_series", "index": 2}`、`{"kind": "toggle_node", "id": "
 - Mermaid 支持：`flowchart`/`graph`（TB/TD/BT/LR/RL，节点形状：矩形、圆角、体育场、圆、菱形、六边形、平行四边形、子图 subgraph、连线样式与文字）、`sequenceDiagram`（参与者、消息、激活、注释、loop/alt/opt/par 块）、`erDiagram`、`classDiagram`、`stateDiagram-v2`、`pie`、`gantt`（按天）。分层布局（Sugiyama：去环、分层、交叉最小化、坐标分配），连线正交或折线。智能体的 `create_diagram`/`er_diagram`、报告里的 ```` ```mermaid ```` 都走这里。
 - ER 图标签页（spec §10）是原生交互：拖动表格、缩放、平移、导出 SVG（`render.erd_svg`）/ PNG（界面画到位图），布局保存在客户端设置里（按服务器 + 连接 + 库）。
 - `render.scene_svg {scene}` → `{svg}`：任意绘制指令转 SVG（导出、金样测试用）。
+
+补充约定：
+
+- `render.mermaid`：`scene.bg` 为空（透明）；`w`/`h` 是自然大小，界面放不下时自己整体缩放。`max_width` 只决定甘特图宽度（缺省 800）与长文字折行宽度（min(200, 0.45 × max_width)）。语法错误时返回 `{scene（画出错误信息）, w, h, error: {line, message}}`，`line` 按传入的 `code` 从 1 数；不支持的图类型（mindmap、timeline、gitGraph、journey、C4、xychart、block 等）也按错误返回「不支持的图类型：xxx」，行号为声明所在行。饼图扇区、甘特图任务条带 tip。
+- Mermaid 不支持的语法（忽略）：flowchart 子图内单独的 `direction`（整张图一个方向）、`@{shape: …}`、连线 ID（`e1@-->`）、`click`、Markdown 粗斜体样式；sequence 的 `destroy`、`links` 菜单；classDiagram 的 `note`、`click`、`cssClass`、`style`（namespace 不画框）；stateDiagram 的 `--` 并发区（画成一个区）、内部 `direction`、`hide empty description`；gantt 不画今天线（结果确定），不支持 `weekday`、`topAxis`、紧凑模式。
+- `render.erd`：`options` 缺省时 `show_types` 为 true；`compact` = 只显示主键与外键列（对应网页版「只显示键列」）。返回另有 `fks`：补齐了 `from_y`、`to_y`（外键列 / 被引用列所在行的中心，相对表的上边；0 = 连表头）、`nullable`（外键列可空，被引用一端画「零或一」）、`label`（提示里的列映射）的外键列表，界面拖动时原样传给 `render.erd_edges`。
+- ER 场景结构：`items[0]` 是 id 为 `__edges` 的 group（所有连线，画在最下面）；之后每张表一个 group，`id` = 表的 `key`，`tx`/`ty` = 表左上角，组内从 (0, 0) 画起；表头与每行也带 `id`（= 表 key）与 tip。拖动时界面平移该表的 group，并用 `render.erd_edges` 返回的 `scene.items` 替换 `__edges` 的内容（tip 下标与 `render.erd` 场景的前 N 个 tip 一一对应，不用替换 tips）。
+- ER 坐标：`nodes` 为 `{key: [x, y, w, h]}`，与 `positions`、group 的 tx/ty 同一坐标系。全部自动布局时从 (40, 40) 起；给了位置的表照用不动，没给位置的自动排在它们右侧 80 处；`scene.w`/`h` 为最右、最下边再加 40。自动布局：被引用的表在左，没有外键关系的表在下方排成网格。`render.erd_svg`（参数同 `render.erd`）→ `{svg}`：整体平移到 24 边距、背景用主题底色。
+- ER 连线：从外键列所在行连到被引用列所在行，按两表相对位置选边，正交两到三段；表重叠时绕开代价小的一侧；自引用从右侧绕回；同一对表多条外键错开 10。引用端画「零或多」（鸟足 + 圆圈），被引用端画「恰好一」（可空外键为「零或一」）；每条连线带 tip（外键名与列映射）。
 
 ### 8.7 Markdown
 
@@ -433,6 +494,13 @@ Act：`{"kind": "toggle_series", "index": 2}`、`{"kind": "toggle_node", "id": "
 - Inline：`{"t": "text", "s": "..."}`、`{"t": "b", "inl": [...]}`、`{"t": "i", "inl": [...]}`、`{"t": "del", "inl": [...]}`、`{"t": "code", "s": "..."}`、`{"t": "a", "href": "https://...", "inl": [...]}`（只允许 http/https/mailto，点击用系统浏览器打开）、`{"t": "br"}`。
 - 智能体对话流式输出时，界面按约 100 ms 节流重新解析当前这条消息；半截的 `lemi` 引用块（还没写完 ID）不渲染（同网页版）。
 
+补充约定：
+
+- `lang_tokens` 缺省为 true。代码块按 fence 语言名着色：sql / mysql / mariadb → `sql:mysql`，sqlite → `sql:sqlite`，postgres / postgresql / pg / pgsql / psql / plpgsql → `sql:postgres`，mongo / mongodb / mongosh / js / javascript → `mongo`，redis → `redis`，es / elasticsearch / opensearch / kibana → `es`，json → `json`；其他语言不带 `tokens`（字段省略）。fence 语言名转小写后放在 `lang`。
+- 引用块与 mermaid 代码块按网页版 splitBlocks 的规则先按行切出（只在顶层；列表、引用里的 ```mermaid 仍是代码块），`lemi` 的 id 转小写。
+- 不支持 HTML（同 markdown-it `html: false`）：HTML 块与行内 HTML 原样当文字（`<div>**x**</div>` 里的 `**x**` 仍是粗体）。图片降级为替代文字；不允许的链接协议、相对路径与 `#` 锚点降级为链接文字（保留格式）。软换行转空格，硬换行转 `br`。裸网址与邮箱紧跟中文或全角标点时也识别为链接（同 linkify-it），网址到第一个中日韩或全角字符为止。
+- 列表项的 `checked` 总是有（非任务项为 null）；松散与紧凑列表的项内文字都是 `p` 块（界面按紧凑列表摆）。`table.align` 补齐到每列一个，未指定为 `"l"`。链接的 title 丢弃。
+
 ### 8.8 语言服务
 
 | 方法 | 参数 | 返回 |
@@ -441,8 +509,9 @@ Act：`{"kind": "toggle_series", "index": 2}`、`{"kind": "toggle_node", "id": "
 | `lang.split` | `{language, text}` | `{statements: [{start, end, text}]}`（spec §8.4 同一套规则；非 SQL 语言见 docs/drivers.md） |
 | `lang.statement_at` | `{language, text, pos}` | `{start, end}`：光标所在语句（「执行当前语句」用） |
 | `lang.complete` | `{server, connection_id, catalog?, db, language, text, pos, explicit}` | `{from, to, items: [{label, kind, detail, insert, sort}]}` |
-| `lang.format` | `{language, text}` | `{text}` |
+| `lang.format` | `{language, text, keyword_case?, indent?}` | `{text}` |
 | `lang.signature` | `{language, text, pos}` | `{label, params, active}`（函数参数提示，可选） |
+| `lang.classify` | `{language, text}` | `{statements: [{start, end, read_only, kind, keyword, dangerous, forbidden?, reason?, returns_rows, tables?, tables_complete}]}` |
 
 - `language` 取驱动 `Info.query_language`：`sql:mysql`、`sql:sqlite`、`sql:postgres`、`mongo`、`redis`、`es`（docs/drivers.md）。
 - 词法类型：`keyword`、`function`、`type`、`ident`、`quoted_ident`、`string`、`number`、`comment`、`operator`、`punct`、`variable`、`field`、`command`（Redis 命令名、Mongo 方法名）、`error`。颜色取 `core.palette` 的 `syntax.<类型>`。
@@ -450,23 +519,71 @@ Act：`{"kind": "toggle_series", "index": 2}`、`{"kind": "toggle_node", "id": "
   - 实现细节：缓存键是 服务器 + 连接 + catalog + 库，同一个键同时只取一次；取快照失败时 30 秒内不再重试，补全照样给关键字与函数（`schema` 为 nil）。快照（接口响应体原样，例如 `{"tables": …}`）交给渲染引擎的 `Complete(language, text, pos, schema)`，它的返回值就是 `lang.complete` 的 `r`。`connection_id` 或 `db` 为空时不取快照。`lang.invalidate` 的 `connection_id` 省略时清掉这台服务器的全部缓存；退出登录、改地址、删除服务器时自动清掉。
 - 输入时界面对整个文档做增量节流着色：文本变化后 30 ms 内请求一次 `lang.tokens`（大于 200 KB 的文档只请求可见区域上下各 200 行）；响应回来时若文档已经又变了，丢弃该结果。
 
+补充约定：
+
+- 语言名也接受别名：mysql / mariadb / sql → `sql:mysql`，sqlite → `sql:sqlite`，postgres / postgresql / pg → `sql:postgres`，mongodb → `mongo`，elasticsearch / opensearch → `es`；另有 `json`（只给着色、切分与美化）。未知语言：tokens、split、classify 返回空，statement_at 返回未找到，format 报 `bad_request`。所有返回的数组都不是 null。
+- `lang.tokens`：`text` 总是整个文档，`from`/`to`（UTF-16）只过滤返回的记号（与区间有交集的才返回，小于 0 或缺省表示不限）；词法总是从文本开头算，保证跨区域的块注释与字符串正确（1 MB SQL 约 20 ms）。SQL 里函数名只在紧跟 `(` 时标 `function`；Mongo 的对象键标 `field`、`$` 开头的键标 `keyword`、方法名标 `command`、`db` 标 `variable`；Redis 命令名（两词命令的第二个词也算）标 `command`，以 `#` 开头的行是注释（Lemi 控制台约定，执行时跳过）；ES 的方法标 `keyword`、`_` 开头的端点标 `function`、JSON 键标 `field`。
+- `lang.split` / `lang.statement_at`：注释与空白不算语句。MySQL/SQLite 与服务端 internal/sqlsplit 同一套规则；PostgreSQL 另认美元引号、`E''`、`::`、嵌套块注释与 `BEGIN ATOMIC … END`；Mongo 按顶层 `;` 或换行（下一行以 `.`、`?` 等开头时续行）；Redis 一行一条、行尾单独的 `\` 续行；ES 是「方法 路径」行到下一个方法行之前（第一条方法行之前的内容单独成一条，执行时报错）。`lang.statement_at` 返回 `{start, end, found}`：光标在语句内或其后的分隔符与空白里都算这一条；光标在两条语句之间、与上一条隔了换行、后面到下一条只有空白时取下一条（同网页版 sqlsplit.ts）；没有语句时 `found` 为 false、`start = end = pos`。
+- `lang.format`：`keyword_case` 为 upper（缺省）/ lower / preserve，`indent` 缺省 2（1~8），行宽 80。只改空白与关键字大小写（表名、列名、函数名一律不改大小写），去掉空语句，语句之间空一行，同一行的注释可能挪到行尾；结果幂等；排完重新做词法比对，对不上就退回只改大小写。SQL 完整排版 SELECT / WITH / INSERT / REPLACE / UPDATE / DELETE / VALUES / EXPLAIN / CREATE TABLE / CREATE VIEW / ALTER TABLE，其余语句（过程、触发器、GRANT、SET 等）只改关键字大小写；DELIMITER 指令保留。Mongo 对象与数组放不下才展开；ES 方法行规范成「方法 路径」，请求体是合法 JSON 时美化（NDJSON 与带注释的保持原样）；Redis 每条一行，只改命令名大小写；json 美化。
+- `lang.signature`：不在函数参数里时返回 `{label: "", params: [], active: -1}`。SQL 按方言内置函数表（MySQL 约 230、PostgreSQL 约 200、SQLite 约 100 个），Mongo 按集合 / 游标 / db 方法与构造函数，Redis 按命令参数语法；ES 不提供。
+- 补全（`render.Complete`）：核心传入的 `schema` 格式——关系库为补全快照原样 `{"tables": {"表": ["列", …]}}`；Mongo `{"tables" 或 "collections": {"集合": ["字段", "a.b", …]}}`；ES `{"tables" 或 "indices": {"索引": ["字段", …]}, "aliases": ["别名", …]}`；Redis `{"keys": ["样例键", …], "prefixes": ["user:", …]}`。字段缺失或类型不对一律当空。返回项已过滤（先前缀匹配、再子串匹配，大小写不敏感，最多 200 项）并排好序（匹配程度 → 上下文类别 → 大小写也吻合的优先 → 原顺序；`sort` 为 0..n-1，界面继续输入时按它保持顺序）；关键字一律大写；需要引号的名字在 `insert` 里已加好（MySQL 反引号，PostgreSQL / SQLite 双引号，保留字也加），在引号里补全时替换范围从开引号算起；字符串与注释里不补全。`kind` 取值：alias、table、column、keyword、function、type、collection、field、operator、method、command、key、path、index、value。`explicit=false` 时光标不在词上不给结果；`render.Complete` 总是按 explicit=true 给（界面只在输入标识符字符、点号或手动触发时请求）。
+- `lang.classify`：界面在 workspace_run_sql 执行前、生产库危险语句确认时用（真正的只读保证仍在服务端）。`kind` 为 read / dml / ddl / admin / tx / session / call / other；`read_only` 为只读会话里允许执行；`dangerous` 为需要二次确认（DROP、TRUNCATE、无 WHERE 的 UPDATE/DELETE、FLUSHALL、删除集合或索引、条件为空的 deleteMany 等），`reason` 是原因；`forbidden` 为 docs/drivers.md §6 里一律禁止的（PostgreSQL 的 COPY … PROGRAM、lo_import/lo_export、pg_read_file、dblink、CREATE EXTENSION、ALTER SYSTEM；Mongo 的 eval；Redis 的 DEBUG、SHUTDOWN、MODULE LOAD、MONITOR、SUBSCRIBE、REPLICAOF 等）；`tables` 为引用的表 / 集合 / 键 / 索引（尽力解析）。SQL 复用服务端 internal/sqlclass（PostgreSQL 先去掉美元引号与 E'' 字符串，再按 §6 修正：写 CTE、VACUUM/ANALYZE 等管理语句、COPY 的方向、SET/SHOW、DO）；Mongo 按方法与 runCommand 的只读命令白名单，Redis 按命令的只读表，ES 按方法与端点。
+
 ### 8.9 表格工具
 
 | 方法 | 参数 | 返回 |
 |---|---|---|
-| `grid.copy` | `{format, columns, rows, table?, db?, dialect?, key?}` | `{text}`。`format`：tsv / csv / json / insert / update / markdown / where（spec §9.1） |
+| `grid.copy` | `{format, columns, rows, table?, db?, language?, dialect?, key?, key_rows?, key_columns?}` | `{text}`。`format`：tsv / csv / json / insert / update / markdown / where（spec §9.1） |
 | `grid.parse_paste` | `{text}` | `{rows: [[...]]}`：识别 Excel/表格软件复制出的 TSV（含引号包裹的多行单元格）、CSV |
-| `grid.cell_text` | `{value, kind}` | `{text, display}`：把编码后的单元格（spec §8.5 与 docs/drivers.md 的扩展类型）转成编辑文本与显示文本 |
-| `grid.parse_value` | `{text, kind, nullable}` | `{value}` 或 `e`：编辑完成时把文本转成提交用的值（十六进制 → 二进制、空串与 NULL 区分、JSON 校验） |
-| `grid.changeset` | `{db, table, key, columns, edits}` | 组装 spec §9.2 的变更集（三端的编辑状态只记录 `edits`，提交格式由核心统一生成） |
+| `grid.cell_text` | `{value, kind}` | `{text, display, style}`：把编码后的单元格（spec §8.5 与 docs/drivers.md 的扩展类型）转成编辑文本与显示文本 |
+| `grid.parse_value` | `{text, kind, nullable, orig?}` | `{value}` 或 `e`：编辑完成时把文本转成提交用的值（十六进制 → 二进制、空串与 NULL 区分、JSON 校验） |
+| `grid.changeset` | `{db, table, key, columns, edits}` | `{db, table, key, dry_run: false, changes: [...]}`：spec §9.2 的请求体（三端的编辑状态只记录 `edits`，提交格式由核心统一生成） |
+
+补充约定（规则与网页版 lemi-console/src/modules/grid/model.ts、ValueEditor.vue、src/lib/sql.ts 逐字一致）：
+
+- 单元格值一律是服务端的编码（spec §8.5、docs/drivers.md §4）：数字字符串、null、`$bin`、`$trunc`、`$json`、`$ext`、`$none`，另有编辑中的 `{"$default": true}`（写默认值）与 `{"$hex": "…"}`。参数里的 JSON 数值保留原文，不丢精度。
+- `grid.copy`：`columns` 是结果列对象（name、type、kind、origin、table…，列名用 origin 优先）；`rows` 每行只含这些列的值。`language` 为连接的查询语言，给了就以它为准决定 insert / update / where 的标识符引号与字面量（`sql:mysql` 反引号、字符串转义反斜杠；`sql:sqlite` / `sql:postgres` 双引号、只双写单引号；二进制 MySQL `0x…`、SQLite `X'…'`、PostgreSQL `'\x…'::bytea`）；非 SQL 语言（mongo / redis / es）不能复制为这三种格式（`bad_request`）。没给 `language` 时看 `dialect`（mysql 缺省 / sqlite / postgres，也接受 `sql:*`）。数值类列且是数字文本时不加引号。`db` 不参与生成（与网页版一致，只写表名；没给 `table` 时写 `table_name`）。UPDATE / WHERE 的条件：`key` 为键列名，`key_rows` 为每行的原始键值（与 rows 一一对应）；没给 `key_rows` 时若键列在 columns 里就从 rows 取；都没有时写 `/* 条件 */`。UPDATE 条件里的键值按键列的种类写字面量（数值键不加引号）：`key_columns`（与 `key` 一一对应的列描述，至少带 kind）优先，其次 columns 里的同名列，都没有按字符串；网页版同一规则。
+- `grid.parse_paste`：按网页版 parseTSV（引号包住的多行单元格、`""` 转义、去掉末尾多余空行）；引号外没有制表符、有逗号且多数行的逗号数一致时按 CSV（RFC 4180）解析。
+- `grid.cell_text`：`text` 是编辑用文本（NULL 为空串、二进制为 0x 大写十六进制、`$trunc` 取已有部分、`$json` 为两空格缩进的 JSON、`$ext` 为 `v`）；`display` 是单行显示文本（换行变 ↵、二进制显示前 16 字节与长度、截断加 …、超过 300 字截断；`$ext` 按类型：`ObjectId('…')`、`UUID('…')`、`Timestamp(…)`、`Binary(…)`、`Code(…)`、MinKey/MaxKey，日期与数值直接显示 `v`）；`style`：`null`（NULL，灰色斜体）、`special`（二进制、DEFAULT、`$ext`、`$json` 等非普通文本，紫色）、`none`（`$none`，文档里没有这个字段，显示为空）、空串（普通）。
+- `grid.parse_value`：binary 类列（或 `orig` 是 `$bin` / `$hex`）把十六进制（可带 0x 与空白）转成 `{"$bin", "len"}`，非法报错；json 类列校验并压缩（保留数值原文），空文本为空串；数值类列（int / decimal / float / bit / year / bool）空文本在 `nullable` 时为 null、否则报错，非数字文本报错，bool 另接受 true/false；`orig` 是 `$ext` 时按类型校验并包回 `{"$ext": 类型, "v": 规范化文本}`（ObjectId 24 位十六进制，Date 转 UTC 的 `…Z`，Int32/Int64 整数及范围，Double/Decimal128 数字，UUID 格式）；`orig` 是 `$json` 或 kind 为 document / object 时按 JSON 解析成 `{"$json": 值}`；其余原样返回文本（空文本就是空串，与 NULL 区分；置 NULL 由界面的「置为 NULL」直接给 null）。
+- `grid.changeset` 的 `edits`（三端都用第一种写法，也接受第二种）：
+  - `{"op": "update", "row": [原始行], "set": {"<列序号>": 新值, …}}`（或 `"orig"` + `"set": [[列序号, 新值], …]`）
+  - `{"op": "insert", "values": {"<列序号>": 值, …}}`（没写的列不写，用默认值；或 `"values": [每列的值]`，`{"$default": true}` 表示不写该列）
+  - `{"op": "delete", "row": [原始行]}`（或 `"orig"`）
+  
+  输出先全部 update（按给定顺序）、再 insert、再 delete（与网页版 buildChanges 一致，delete 不按行号重排）；update 的 `key` 取原始行里键列的值，`set` / `old` 只含改了的列；没有 origin 也没有 table 的列（表达式列）跳过（所有列都没有来源信息时——例如文档结果——按列名照常生成）；新值与原值相同的跳过；一行没有可改的列就不出这条；同一行既改又删时只删。键列不在 columns 里、有 update/delete 却没有键列时报 `bad_request`。
 
 ### 8.10 报告导出
 
 | 方法 | 参数 | 返回 |
 |---|---|---|
-| `render.report_html` | `{report, theme}` | `{html}`：单文件 HTML（图表与图为内嵌 SVG、结果表为 HTML 表格），与网页版导出一致；界面用 `file.write_text` 保存 |
+| `render.report_html` | `{report, theme, lang?}` | `{html}`：单文件 HTML（图表与图为内嵌 SVG、结果表为 HTML 表格），与网页版导出一致；界面用 `file.write_text` 保存 |
 
 PDF 由界面调用系统打印（打印到 PDF）输出原生渲染的报告视图。
+
+- `report` 是 `GET /reports/{id}` 返回的 `report` 对象（也接受带 `{"report": …}` 外层的整个响应，或公开链接接口的 report）：用 title、body、snapshot、updated_at。
+- 与网页版 export.ts 一致：正文 Markdown（HTML 当文字）；` ```lemi-chart ``` ` 按快照画成 760×380 的内嵌 SVG（3D 图也是 SVG），下方说明为引用块的说明或图表标题；` ```lemi-diagram ``` ` 与 ` ```mermaid ``` ` 为内嵌 SVG；` ```lemi-table ``` ` 为 HTML 表格（单元格文字同网页版 cellText），截断时加「只列出前 N 行」；引用不到的显示「图表缺失 / 表格缺失 / 图缺失」。不带任何脚本；多张 SVG 的 id 加前缀互不冲突。
+- `lang`（zh-CN 缺省 / en）决定这几句提示与 `<html lang>`；`theme` 为 dark 时页面与图都用深色。更新时间按本机时区显示为 `2006-01-02 15:04:05`。
+
+### 8.11 执行计划
+
+| 方法 | 参数 | 返回 |
+|---|---|---|
+| `explain.parse` | `{language, format, plan}` | `{nodes: [{id, parent, depth, kind, label, access?, detail?, cost?, rows?, actual_rows?, time_ms?, warning?, warnings?, stats?}], raw}` |
+
+- 把 `POST /sessions/{sid}/explain` 的结果统一成计划树，规则对齐网页版 lemi-console/src/lib/explain.ts 与 components/code/ExplainTree.vue。`plan` 可以直接传该接口返回的 `result`（`{columns, rows}`），也可以传计划 JSON 文本、已解析的 JSON 或 SQLite 的行数组；`format` 为该接口返回的 json / table（缺省按内容判断）。
+- 支持：MySQL / MariaDB `EXPLAIN FORMAT=JSON`（含 MySQL 8.3 起 `explain_json_format_version=2` 与 EXPLAIN ANALYZE、MariaDB ANALYZE FORMAT=JSON 的实际行数与耗时）、MySQL 传统表格 EXPLAIN、SQLite `EXPLAIN QUERY PLAN`（id、parent、notused、detail）、PostgreSQL `EXPLAIN (FORMAT JSON)`（含 ANALYZE）。
+- 节点按深度优先先序排列，`id` 从 1 起，`parent` 为父节点 id（根为 0），`depth` 为层级。`label`：MySQL 为表名、「SELECT #n」或操作名（ORDER BY、GROUP BY、DISTINCT、NESTED LOOP、UNION …）；SQLite 为 detail 原文；PostgreSQL 同其文本格式（`Hash Left Join`、`Seq Scan on public.orders o`、`Index Scan on users u using users_pkey`）。`detail` 为附加条件（MySQL attached_condition；PostgreSQL 的 Index Cond、Filter、Hash Cond 等，多条换行）。`cost`、`rows`（估算）、`actual_rows`、`time_ms`（ANALYZE 时有；PostgreSQL 为每次循环的值乘以 loops）是数值，没有时省略。
+- `warnings`：`full_scan`（全表扫描）、`full_index`（全索引扫描）、`temporary`（临时表）、`filesort`（文件排序 / 磁盘排序）、`misestimate`（估算与实际行数相差 10 倍以上），`warning` 为其中第一个；文案键 `explain.warn.<值>`。`stats` 为按显示顺序的 `[键, 值]`，文案键 `explain.stat.<键>`（没有该键时直接显示键名）：key、possible_keys、ref、rows、filtered、cost、using_index、message，PostgreSQL 另有 width、loops、removed、sort_key、group_key、sort_method、relationship、workers、planning_ms、execution_ms，MySQL 传统表格另有 select（id 与 select_type），MySQL json 第 2 版另有 table。
+- `raw` 是原始内容（JSON 美化，或表格每行用两个空格连接，NULL 显示为 NULL），界面「原始」视图用。认不出的计划返回空 `nodes`，不报错。
+
+### 8.12 自测样例
+
+| 方法 | 参数 | 返回 |
+|---|---|---|
+| `selftest.samples` | `{}` | `{charts: [{title, chart}], mermaid: [{title, code}], markdown: "…", erd: [{title, request}]}` |
+
+- 三端 `--selftest`（§10）用同一套样例出图：`charts` 覆盖 §8.5 的 19 种类型（另有环形、玫瑰、双轴、dataset + encode），`chart` 结构同 `GET /charts/{id}` 的 chart 对象，直接传给 `render.chart`；`mermaid` 覆盖七种图；`markdown` 覆盖全部块与行内元素（含代码块、mermaid、lemi 引用块）；`erd` 是一份 `render.erd` 的请求。样例就是核心金样测试的输入（`internal/render/*/testdata`），改样例即改金样。
 
 ## 9. 三端界面
 
@@ -557,16 +674,17 @@ PDF 由界面调用系统打印（打印到 PDF）输出原生渲染的报告视
 
 ## 10. 自测与验证
 
-- 每个界面程序都带 `--selftest <输出目录>` 模式：用临时数据目录启动真实核心，建好示例 SQLite 库（核心方法 `selftest.seed`，内含多种类型的表、外键、视图、触发器、一个示例图表与报告），依次打开各主要页面（对象树、控制台带结果、表格带改动、设计器、ER 图、监控、备份、健康、AI 面板带一段回放的对话、报告、图表 19 种、Mermaid 7 种、设置各页、深色模式），**离屏**渲染成 PNG 写到输出目录，并输出 `report.json`（每页是否成功、报错）。
+- 每个界面程序都带 `--selftest <输出目录>` 模式：用临时数据目录启动真实核心，建好示例 SQLite 库（核心方法 `selftest.seed`，内含多种类型的表、外键、视图、触发器、一个示例图表与报告），依次打开各主要页面（对象树、控制台带结果、表格带改动、设计器、ER 图、监控、备份、健康、AI 面板带一段回放的对话、报告、图表 19 种、Mermaid 7 种、设置各页、深色模式；图表、Mermaid、Markdown、ER 图的样例取 `selftest.samples`，§8.12），**离屏**渲染成 PNG 写到输出目录，并输出 `report.json`（每页是否成功、报错）。
   - macOS：窗口不显示在屏幕上（激活策略 `.prohibited`，窗口不 orderFront），用 `bitmapImageRepForCachingDisplay` 取图。
   - Windows：`RenderTargetBitmap`（CI 的 windows 运行器上跑）。
   - Linux：Docker 里用 Xvfb（或 `GDK_BACKEND=broadway`），`gtk::WidgetPaintable` + `GskRenderer::render_texture` 取图。
 - 自测绝不弹窗、不截取真实屏幕、不操控用户桌面；开发时不要把程序装进 /Applications、不要 `open` 启动给用户看。
-- `selftest.seed {}` → `{workspace_id, connection_id, sqlite_file_id, db: "main", tables, views, triggers, result_id, chart_id, diagram_id, report_id, conversation_id, rows}`：在本机所有者的工作空间「本机」里：
+- `selftest.seed {}` → `{workspace_id, connection_id, sqlite_file_id, db: "main", tables, views, triggers, result_id, chart_id, diagram_id, report_id, conversation_id, rows, provider_id, model_ref}`：在本机所有者的工作空间「本机」里：
   - 示例 SQLite 库（固定种子生成，每次一样，约 1.5 万行）：`categories`（自引用外键）、`customers`（TEXT / BOOLEAN / DECIMAL / DATE / DATETIME / JSON / BLOB、唯一键、NULL）、`products`（CHECK 约束）、`orders`（外键 ON DELETE CASCADE、两个索引，2500 行）、`order_items`（复合主键、WITHOUT ROWID）、`stock_log`、`app_settings`（WITHOUT ROWID 键值表）、`events_raw`（没有主键，按 rowid 编辑）；视图 `order_summary`、`monthly_revenue`；触发器 `order_items_stock`、`orders_touch`。经上传接口存进本机内核，建好连接「示例库」（环境 dev、AI 档位「读写·逐条确认」）。
   - 查询结果（各状态订单，`lemi-table` 引用）、ECharts 图表（月度收入，柱 + 折线双轴，可刷新）、Mermaid ER 图、报告（引用三者并有 Markdown 表格，保存时已做快照）。
   - 一段已结束的智能体对话（不调用模型，直接写进会话存储）：用户提问 → 思考 + 计划清单 → `run_query`（结果表卡片）→ `create_chart` → `create_diagram` → 总结（含 `lemi-table`、`lemi-chart`、`lemi-diagram` 引用块）；会话的计划清单、用量也有值。
-  - 每调用一次建一套新的；文案按当前界面语言。
+  - 自测模型供应商：自定义供应商「自测模型（不会调用）」，地址 `https://llm.invalid`（保留域名，永远解析不到），手填一个模型 `lemi-selftest`、不自动拉取列表，列模型不联网；AI 面板因此显示模型而不是「未配置」。`model_ref` = `<provider_id>/lemi-selftest`；实例还没有默认模型时设为默认，回放对话的模型也是它。真用它发消息只会得到连不上的错误。
+  - 每调用一次建一套新的数据（自测模型供应商已有时复用）；文案按当前界面语言。
 - 核心的公共引擎有 Go 单元测试与「金样」测试：图表/Mermaid/ER 的场景输出转 SVG（`render.*_svg`）存成金样文件，改动时人工核对 PNG。
 
 ## 11. 构建、发布与仓库布局

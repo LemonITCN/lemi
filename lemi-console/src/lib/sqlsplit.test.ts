@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { splitSQL, statementAt } from './sqlsplit'
 
 const casesPath = fileURLToPath(new URL('../../../lemi-service/internal/sqlsplit/testdata/cases.json', import.meta.url))
-const cases: { name: string; dialect: 'mysql' | 'sqlite'; input: string; statements: string[]; noBackslashEscapes?: boolean; startLines?: number[] }[] = JSON.parse(readFileSync(casesPath, 'utf8'))
+const cases: { name: string; dialect: 'mysql' | 'sqlite' | 'postgres'; input: string; statements: string[]; noBackslashEscapes?: boolean; startLines?: number[] }[] = JSON.parse(readFileSync(casesPath, 'utf8'))
 
 describe('与后端共用的切分用例', () => {
   for (const c of cases) {

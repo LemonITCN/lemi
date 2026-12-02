@@ -1,0 +1,16 @@
+---
+title: 系统结构
+---
+flowchart BT
+    subgraph app[应用层]
+        direction LR
+        web[网页版] --> api[API 服务]
+        subgraph core[公共核心]
+            render[渲染引擎] --> scene[绘制指令]
+        end
+        api --> render
+    end
+    db[(数据库)] --> api
+    scene --> ui[三端界面<br/>macOS / Windows / Linux]
+    ui:::hl
+    classDef hl fill:#fff3bf,stroke:#e0a33a
