@@ -82,6 +82,8 @@ type Connection struct {
 	CreatedBy   string `db:"created_by" json:"created_by"`
 	CreatedAt   int64  `db:"created_at" json:"created_at"`
 	UpdatedAt   int64  `db:"updated_at" json:"updated_at"`
+	LocalOnly   bool   `db:"local_only" json:"local_only"` // 本机文件连接，只给本机界面用（localfile.go）
+	Reused      bool   `db:"-" json:"-"`                   // Create 返回的是已有的同文件连接
 }
 
 // AIAllowList AI 库表白名单。
@@ -279,6 +281,10 @@ func (s *Service) prepare(ctx context.Context, id string, in *Input, old *Connec
 	if in.AILevel == AIFull && !s.set.System(ctx).AllowAIFullAccess {
 		return "", "", apperr.Forbidden("实例管理员没有允许「完全放开」档位")
 	}
+	if isLocalPathInput(in) {
+		pb, err := s.localPathParams(ctx, in)
+		return pb, "{}", err
+	}
 	// 只保留表单里声明过的参数，防止塞进驱动不认识的参数
 	allowed := map[string]driver.FormField{}
 	for _, f := range info.Form {
@@ -387,10 +393,19 @@ func (s *Service) Create(ctx context.Context, wsID, userID string, in *Input) (*
 	if err != nil {
 		return nil, err
 	}
+	local := isLocalPathInput(in)
+	if local {
+		var p map[string]any
+		_ = json.Unmarshal([]byte(params), &p)
+		if old := s.findLocalConn(ctx, wsID, fmt.Sprint(p["path"])); old != nil {
+			old.Reused = true // 同一个文件已经有连接：直接用它
+			return old, nil
+		}
+	}
 	allow, _ := json.Marshal(cleanAllow(in.AIAllow))
 	now := store.Now()
 	c := &Connection{ID: id, WorkspaceID: wsID, Name: in.Name, Driver: in.Driver, Params: params, Network: network, Color: in.Color, Folder: strings.TrimSpace(in.Folder),
-		Env: in.Env, ReadOnly: in.ReadOnly, AILevel: in.AILevel, AIAllow: string(allow), Notes: in.Notes, CreatedBy: userID, CreatedAt: now, UpdatedAt: now}
+		Env: in.Env, ReadOnly: in.ReadOnly, AILevel: in.AILevel, AIAllow: string(allow), Notes: in.Notes, CreatedBy: userID, CreatedAt: now, UpdatedAt: now, LocalOnly: local}
 	if err := s.st.Add(ctx, "connections", c); err != nil {
 		return nil, err
 	}
@@ -416,6 +431,7 @@ func (s *Service) Update(ctx context.Context, c *Connection, in *Input) error {
 	allow, _ := json.Marshal(cleanAllow(in.AIAllow))
 	c.Name, c.Driver, c.Params, c.Network = in.Name, in.Driver, params, network
 	c.Color, c.Folder, c.Env, c.ReadOnly, c.AILevel, c.AIAllow, c.Notes = in.Color, strings.TrimSpace(in.Folder), in.Env, in.ReadOnly, in.AILevel, string(allow), in.Notes
+	c.LocalOnly = isLocalPathInput(in)
 	c.UpdatedAt = store.Now()
 	if err := s.st.Put(ctx, "connections", c); err != nil {
 		return err
@@ -478,7 +494,10 @@ func (s *Service) View(c *Connection, level string) map[string]any {
 	out := map[string]any{
 		"id": c.ID, "workspace_id": c.WorkspaceID, "name": c.Name, "driver": c.Driver, "color": c.Color, "folder": c.Folder, "env": c.Env,
 		"read_only": c.ReadOnly, "ai_level": c.AILevel, "ai_allow": c.AIAllowList(), "notes": c.Notes, "created_at": c.CreatedAt, "updated_at": c.UpdatedAt,
-		"access": level,
+		"access": level, "local_only": c.LocalOnly,
+	}
+	if c.Reused {
+		out["reused"] = true
 	}
 	if LevelAtLeast(level, LevelManage) {
 		out["params"] = params
@@ -502,6 +521,9 @@ func (s *Service) View(c *Connection, level string) map[string]any {
 // Access 用户对连接的有效权限：空间角色（查看者=读、成员=写、管理员/所有者=管理）与连接上的个人收紧取最严；
 // 连接设为只读时最多为读（管理配置的权限不受影响，返回 manage 时调用方另看 ReadOnly）。
 func (s *Service) Access(ctx context.Context, u *accounts.User, c *Connection) string {
+	if c.LocalOnly && !s.isLocalOwner(ctx, u) {
+		return LevelNone // 本机文件连接只给本机界面用（localfile.go），对其他任何人与不存在一样
+	}
 	role := s.acc.EffectiveRole(ctx, c.WorkspaceID, u)
 	lvl := LevelNone
 	switch role {
@@ -719,6 +741,9 @@ func (s *Service) OpenTemp(ctx context.Context, c *Connection) (driver.Conn, fun
 }
 
 func wrapOpenErr(err error) error {
+	if le, ok := localFileError(err); ok {
+		return le
+	}
 	var unk *netdial.ErrHostKeyUnknown
 	if errors.As(err, &unk) {
 		return &apperr.Error{Status: 409, Code: "ssh_host_key_unknown", Message: unk.Error(), Extra: map[string]any{"fingerprint": unk.Fingerprint, "key_type": unk.KeyType}}

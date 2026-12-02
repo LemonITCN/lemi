@@ -38,6 +38,9 @@ type Entry struct {
 	OK           bool   `db:"ok" json:"ok"`
 	Error        string `db:"error" json:"error"`
 	DurationMS   int64  `db:"duration_ms" json:"duration_ms"`
+	// LocalOnly 这条记录涉及原生客户端的本机文件连接（docs/desktop.md §5.3）：网络会话的检索与导出看不到它。
+	// 记录时按连接 ID 自动判断；连接先删除后记录的（例如删除连接本身）由调用方直接标上。
+	LocalOnly bool `db:"local_only" json:"-"`
 }
 
 // Log 审计服务。写入走异步队列，不拖慢请求；队列满时同步写。
@@ -85,8 +88,8 @@ func (l *Log) loop() {
 }
 
 func (l *Log) write(e Entry) {
-	_, err := l.st.Exec(context.Background(), `INSERT INTO audit_log (at, user_id, username, workspace_id, connection_id, source, action, target, detail, ip, ok, error, duration_ms)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, e.At, e.UserID, e.Username, e.WorkspaceID, e.ConnectionID, e.Source, e.Action, e.Target, e.Detail, e.IP, e.OK, e.Error, e.DurationMS)
+	_, err := l.st.Exec(context.Background(), `INSERT INTO audit_log (at, user_id, username, workspace_id, connection_id, source, action, target, detail, ip, ok, error, duration_ms, local_only)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, e.At, e.UserID, e.Username, e.WorkspaceID, e.ConnectionID, e.Source, e.Action, e.Target, e.Detail, e.IP, e.OK, e.Error, e.DurationMS, e.LocalOnly)
 	if err != nil {
 		l.log.Error("写审计日志失败", "action", e.Action, "err", err)
 	}
@@ -107,6 +110,13 @@ func (l *Log) Record(e Entry, detail any) {
 	}
 	if len(e.Error) > 2000 {
 		e.Error = e.Error[:2000]
+	}
+	if e.ConnectionID != "" && !e.LocalOnly {
+		// 在记录的这一刻判断（写入是异步的，等写的时候连接可能已经删了）
+		var lo bool
+		if err := l.st.Get(context.Background(), &lo, `SELECT local_only FROM connections WHERE id = ?`, e.ConnectionID); err == nil {
+			e.LocalOnly = lo
+		}
 	}
 	select {
 	case l.ch <- e:
@@ -134,6 +144,8 @@ type Query struct {
 	Before       int64  // 游标：id 小于它
 	Since, Until int64
 	Limit        int
+	// ExcludeLocalOnly 去掉涉及本机文件连接的记录（网络会话的检索与导出都要设；只有进程内的本机所有者能看全部）
+	ExcludeLocalOnly bool
 }
 
 // List 检索审计记录（按 id 倒序）。
@@ -168,6 +180,9 @@ func (l *Log) List(ctx context.Context, q Query) ([]Entry, error) {
 	}
 	if q.Until > 0 {
 		add("at < ?", q.Until)
+	}
+	if q.ExcludeLocalOnly {
+		add("local_only = 0")
 	}
 	if q.Limit <= 0 || q.Limit > 500 {
 		q.Limit = 100

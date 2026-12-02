@@ -284,7 +284,18 @@ Go 的参考客户端：`lemi-service/internal/desktop/rpctest`（发请求、�
 - 界面：「打开 SQLite 文件」菜单、把文件拖进窗口或程序坞/任务栏图标、系统「打开方式」关联 .sqlite/.sqlite3/.db 都直接建（或复用同路径的）本机连接并打开对象树。
 - 服务器版（`lemi serve`）与远程服务器不受影响，仍按 spec §7.4 的白名单目录与上传规则。
 - 三端通用文案（`desktop.<lang>.json`）：菜单与对话框 `client.open_sqlite`、`client.open_sqlite_title`、`client.new_sqlite`、`client.new_sqlite_title`、`client.sqlite_filter`、`client.all_files`；连接表单里的文件来源 `client.local_file`、`client.local_file_desc`、`client.local_file_path`；拖入打开 `client.drop_to_open`、`client.drop_release`、`client.drop_unsupported`；结果提示 `client.sqlite_opened`（`{name}`）、`client.sqlite_reused`；对象树与连接设置里的标记「仅本机」`conn.local_only` 及其说明气泡 `conn.local_only_help`。
-- 错误码（内核实现时沿用，界面按 `errors.<code>` 取文案，文案已在 `desktop.<lang>.json`）：`not_sqlite_file`（文件头不是 SQLite）、`sqlite_path_invalid`（不是普通文件：目录、设备等）、`sqlite_path_forbidden`（内核数据目录里的文件）、`sqlite_file_missing`（文件不存在或已被移动）、`local_only_forbidden`（网络请求提交 `local_path` 参数）。
+- 错误码（界面按 `errors.<code>` 取文案，文案在 `desktop.<lang>.json`）：`local_only_forbidden`（403：网络请求提交 `local_path` 参数，或服务器版遇到这种连接）、`not_sqlite_file`（400：文件头不是 SQLite）、`sqlite_path_invalid`（400：不是绝对路径、不是普通文件（目录、设备等）、无法读取）、`sqlite_path_forbidden`（400：在客户端数据目录（含 `kernel/`）里，包括经符号链接指过去的）、`sqlite_file_missing`（400：文件不存在或已被移动）。建连接、测试连接、打开连接（连接池重开、健康检查、备份）时都可能出现。
+- 界面怎么调（全部走 `api`，`server` 为 `local`）：
+  - 建连接：`POST /api/v1/workspaces/{ws}/connections`，请求体与普通连接相同，只是 `params` 换成 `{file_mode: "local_path", path: "<绝对路径>", readonly?: true}`：`{name, driver: "sqlite", params: {…}, folder?, color?, env?, ai_level?, read_only?, notes?}`。返回连接视图。同一个空间里已有打开同一个文件（真实路径相同，或经符号链接、硬链接是同一个文件）的连接时不新建，直接返回那个连接，视图带 `reused: true`（名称等设置不变）。「打开 SQLite 文件」菜单、拖入、系统「打开方式」都调这个接口，拿到的连接 ID 直接打开对象树。
+  - 新建空库：先 `file.write_text {path, text: ""}` 写一个空文件，再按上面建连接（0 字节的文件当作新库）。
+  - 测试：`POST /api/v1/workspaces/{ws}/connections/test` 接受同样的 `params`。
+  - 修改：`PUT /api/v1/connections/{id}` 照常传完整的输入，`params` 仍写 `{file_mode: "local_path", path, readonly?}`；改成 `{file: "upload:…"}` 等普通参数就变回普通连接（`local_only` 随之取消）。
+  - 视图：所有连接视图都带 `local_only`（true 时显示「仅本机」标记 `conn.local_only`，说明气泡 `conn.local_only_help`）；本机文件连接的 `params` 是 `{file_mode: "local_path", path: <解析符号链接后的真实路径>, readonly?}`，界面显示文件路径即可。
+- 内核实现：
+  - 连接表加 `local_only` 列（迁移 `120_conn_local_only.sql`），建连接或修改时按参数是不是 `local_path` 设置。只有请求来自进程内通道（`web.IsLocalContext`）才接受 `local_path` 参数，其他一律 403。
+  - 可见性：`conns.Access` 对本机所有者以外的任何用户返回 none（按 ID 访问回 404 `not_found`，列表里不出现，连接列表返回的文件夹名也只取看得见的连接）；工具层对 MCP 与定时任务的调用另外过滤（即使授权里硬写了它也看不见）；MCP 可授权的连接（`/me/mcp/choices`、OAuth 确认页）与定时任务的连接设置里都没有它。
+  - 审计：涉及本机文件连接的记录带 `local_only` 标记（审计表一列，迁移 `121_audit_local_only.sql`；记录时按连接 ID 判断，连接先删后记的由调用方直接标上，所以连接删除以后的历史记录也能判断）。网络会话（包括对外服务里的实例管理员）的审计检索（`/admin/audit`、`/workspaces/{ws}/audit`）与 CSV 导出（`/admin/audit/export.csv`、`/workspaces/{ws}/audit/export.csv`）一律不返回这些记录；经进程内通道的本机所有者照常看全部。
+  - 驱动：`internal/driver/sqlite/local.go` 的 `ResolveLocalPath` 做路径检查；只有本机内核（`SQLiteEnv.LocalPaths`）放行，服务器版遇到这种连接一律拒绝。保存的 `path` 是真实路径，每次打开都重新检查。
 
 ## 6. 远程服务器登录
 

@@ -168,6 +168,10 @@ lemi version
 
 所有登录、权限变更、连接与备份配置变更、每一条执行的 SQL（来源：界面 / 表格编辑 / 智能体 / MCP / 定时任务，含连接、库、耗时、影响行数、错误）、导出、下载、还原都记审计。保留期默认 365 天，可在界面按人、空间、连接、来源检索并导出 CSV。
 
+- 检索：`GET /admin/audit`（实例管理员，可带 `workspace_id`）、`GET /workspaces/{ws}/audit`（空间管理员）；条件 `user_id`、`connection_id`、`source`、`action`（前缀）、`q`（在目标与详情里找）、`since`、`until`、`before`（游标）、`limit`（≤ 500）。
+- 导出：`GET /admin/audit/export.csv`、`GET /workspaces/{ws}/audit/export.csv`，条件同检索，按时间倒序最多 10 万行，UTF-8 带 BOM，以 `=` `+` `-` `@` 开头的单元格前面加 `'` 防公式注入；导出本身记审计 `audit.export`。
+- 原生客户端本机文件连接（docs/desktop.md §5.3）的记录对网络会话不可见（检索与导出都去掉），只有本机所有者经进程内通道能看到。
+
 ## 6. 驱动插件架构
 
 ### 6.1 服务端
@@ -239,6 +243,7 @@ type Info struct {
 
 - 实例管理员配置允许的目录（LEMI_SQLITE_DIRS）。用户填相对路径，服务端 `filepath.Clean` 后拼接，再 `EvalSymlinks` 确认真实路径仍在白名单目录内，拒绝 `..`、绝对路径、设备文件。
 - 上传：.db / .sqlite / .sqlite3，校验文件头 `SQLite format 3\0`，存 `<数据目录>/sqlite/<id>.db`，可下载回来（下载前做一次 `VACUUM INTO` 得到一致副本）。
+- 原生客户端的本机内核另有「本机文件连接」（参数 `file_mode: "local_path"` + `path`，就地读写电脑上任意位置的文件，只给本机界面用，网络会话、MCP、定时任务都看不见），见 docs/desktop.md §5.3。服务器版不支持：提交这种参数回 403 `local_only_forbidden`。
 
 ## 8. 查询执行
 
