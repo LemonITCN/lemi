@@ -224,6 +224,13 @@
 
 ## 8. 公共引擎
 
+实现在 `lemi-service/internal/render`（§8.2–§8.12，文案 §8.1 除外），客户端核心这样接线：
+
+- `render.Methods() map[string]func(ctx, params json.RawMessage) (any, error)`：键就是 RPC 方法名（core.icons、core.palette、render.*、md.parse、lang.*（lang.complete 除外）、grid.*、explain.parse、selftest.samples），返回值按 JSON 编码作为 `r`。
+- `render.Complete(language, text string, pos int, schema map[string]any) (any, error)`：lang.complete 的纯函数部分，核心拉取并缓存补全快照后调用（§8.8）。
+- `render.SetEnv(theme string, metrics json.RawMessage)`：core.hello、core.set_theme 时调用；`theme` 为空不改主题，`metrics` 为空或不合法时保留原来的度量（core.set_theme 可以只换主题）。各方法参数里显式给了 `theme`（light / dark）时以参数为准，没给时用 SetEnv 记下的。
+- 错误：参数不对返回 `bad_request`；渲染代码出现意外不会让核心崩溃，返回 `render_failed`（`extra.stack` 带前 4 KB 调用栈，诊断用）；请求已取消返回 `canceled`。所有方法都是纯计算，可以并发调用。
+
 ### 8.1 文案
 
 - 三端界面的全部文案（菜单、按钮、提示、错误）都来自核心：`lemi-service/internal/desktop/strings/zh-CN.json`、`en.json`，用 `core.strings` 下发。键名按模块分组，例如 `grid.commit`、`backup.plan.retention.gfs`。
@@ -242,7 +249,9 @@
 ```
 
 - 命令只有 `M` `L` `C` `Z`（圆、圆角矩形、弧都转成三次贝塞尔）。`stroke: true` 用当前文字色描边，线宽 1.6（24 视窗下，按实际尺寸缩放），圆角端点与连接；`fill: true` 用当前文字色填充。
-- 数据库类型图标（mysql、postgres、mongodb、redis、elasticsearch、sqlite）也在这套里，彩色的另带 `color`。
+- 部件另可带 `opacity`（0~1，乘到颜色上）、`dash`（虚线，24 视窗单位，随尺寸缩放）、`color`（部件自己的颜色）；图标可带 `color`（彩色图标）。颜色优先级：部件 `color` > 图标 `color` > 当前文字色。数值保留两位小数。
+- 数据库类型图标（mysql、postgres、mongodb、redis、elasticsearch、sqlite）也在这套里，彩色的另带 `color`：mysql `#00758f`、postgres `#336791`、mongodb `#47a248`、redis `#dc382d`、elasticsearch `#f0a30a`、sqlite `#0f80cc`。
+- 网页版图标由生成器转换（`internal/render/icons/gen`，`go generate` 重新生成 `icons_gen.go`）；网页版 icons.ts 改了以后重新生成并提交。
 - 应用图标（Dock / 任务栏 / 窗口）是另一套位图资源，放在各端工程里，由 `lemi-desktop/scripts/icons` 从同一份源图生成。
 
 ### 8.3 颜色表
@@ -250,6 +259,10 @@
 `core.palette` 返回语义颜色（`#rrggbb` 或 `#rrggbbaa`），三端界面除系统控件自带颜色外，状态色一律取这里，保证三端一致：
 
 `accent`、`danger`、`warning`、`success`、`info`、`text`、`text_secondary`、`border`、`bg`、`bg_alt`、`selection`、`grid_modified`（改过的单元格，黄）、`grid_inserted`（新行，绿）、`grid_deleted`（待删除行，红）、`grid_null`（NULL 文字色）、`prod_border`（生产连接边框，红）、`env_test`、`env_dev`、`syntax.<词法类型>`（§8.8）、`chart.series`（图表系列色数组）、`health.up/down/partial/none`。
+
+- 返回的是扁平对象：键就是上面的名字（带点号的也是一个键，例如 `"syntax.keyword"`、`"health.up"`），值是颜色字符串，`chart.series` 是数组。
+- 另有：`text_tertiary`（更淡的文字）、`border_strong`、`bg_hover`、`chart.axis`、`chart.grid`、`chart.label`、`chart.tooltip_bg`、`chart.tooltip_text`（界面画图表提示框时用）。
+- 取值与网页版样式令牌一致（`lemi-console/src/styles/tokens.css`、表格与健康检查页的状态色）；`accent` 为品牌柠檬黄绿 `#b59a12`；图表系列色取 ECharts 默认主题（深色取 ECharts dark 主题）。
 
 ### 8.4 绘制指令（Scene）
 
@@ -287,6 +300,14 @@ Act：`{"kind": "toggle_series", "index": 2}`、`{"kind": "toggle_node", "id": "
 
 命中测试：界面按 items 倒序找第一个包含鼠标点的有 `tip`/`act` 的元素（矩形、圆按几何判断，path 按包围盒或系统的点在路径内判断，text 按估算框）。
 
+补充约定（三端照此画，`render.scene_svg` 与金样测试也照此输出）：
+
+- 数值保留两位小数；省略的字段取默认：`sw` 为 1，`cap` 为 butt，`join` 为 miter，`weight` 为 400，`font` 为 sans，`anchor` 为 start，`base` 为 alphabetic。只有描边没有 `fill` 的矩形/圆/路径不填充。
+- 文字：`size` 是字号（逻辑像素）；多行文字的行高 = metrics.line_height × size / metrics.size，`base` 对整块文字生效（top：第一行顶端在 y；middle：整块垂直居中于 y；bottom：最后一行底端在 y；alphabetic：第一行的基线在 y），每行字身（ascent + descent）在行高里居中。`rot` 绕 (x, y) 旋转，正值顺时针。`max_w` 按行截断并加「…」（SVG 导出由核心按度量截好）。
+- group：先按 `clip`（父坐标系里的矩形）裁剪，再平移 `tx`/`ty`，`opacity` 作用于整组（缺省或 0 视为 1）。渐变的坐标与所在元素同一坐标系（含所在 group 的平移）。
+- 命中测试也认带 `id` 的元素（ER 图拖动表格靠它）；group 本身带 tip/act/id 时，命中组内任何元素都算命中这个 group。
+- 不认识的元素类型忽略（新版核心可能增加类型）；`render.scene_svg` 解码时元素总数上限 200 万、嵌套上限 64 层。
+
 ### 8.5 图表
 
 | 方法 | 参数 | 返回 |
@@ -297,6 +318,17 @@ Act：`{"kind": "toggle_series", "index": 2}`、`{"kind": "toggle_node", "id": "
 - 不支持的配置项忽略，不报错；遇到完全不认识的系列类型，在该系列位置画一行「不支持的图表类型：<类型>」。
 - 3D：核心按 `camera` 做正交/透视投影，面片按深度排序后输出 2D path；界面拖动时以每秒不超过 30 次的频率带新 `camera` 重新请求（核心缓存数据，只重算投影）。
 - 导出：`render.chart_svg {chart, width, height, theme}` → `{svg}`（报告导出 HTML 内嵌用）。导出 PNG 由界面把同一份绘制指令画到位图后保存（核心不带字体、不做栅格化）。
+
+补充约定：
+
+- `state`：界面按点击顺序累积的动作数组 `[Act, …]`（也接受 `{"acts": [Act, …]}`），核心依次重放，同一项点两次即恢复。动作：系列图例 `{"kind": "toggle_series", "index": <series 下标>}`（同名系列一起开关）；饼图、漏斗、雷达等按数据项的图例 `{"kind": "toggle_item", "name": "<数据名>"}`。option 里的 `legend.selected` 给出初始关闭的项。
+- 背景：`render.chart` 的 `scene.bg` 为空（透明，界面画在自己的底色上）；`render.chart_svg` 用主题底色。`width`/`height` 缺省 640×360，范围 40~10000。
+- 3D `camera`：`alpha` 为俯仰角（-90~90），`beta` 为方位角，`distance` 为 40~400（只当缩放用，200 为 1 倍）；缺省取 `grid3D.viewControl`（alpha 20、beta 40、distance 200），`projection` 取 `grid3D.viewControl.projection`。返回的 `scene.camera` 是规范化后的当前视角，界面拖动以它为基准。
+- 提示：`tooltip.trigger = 'axis'` 时每个类目一条透明矩形（放在最上层）带该类目全部系列的 tip，没有类目轴（时间轴、数值轴）时退回逐项提示；数据点超过 4000 个时不挂逐项提示（大数据折线按像素列抽稀）。
+- 时间：带日期的文字一律按字面时间显示（带时区也不换算），数值按 UTC 毫秒，结果与运行机器的时区无关。
+- 不认识的系列类型：「不支持的图表类型：<类型>」画在图中央；图里还有别的系列时在底部让出一行再画。`chart.kind` 为 `mermaid` 的对象（图）也可以传给 `render.chart` / `render.chart_svg`，按 §8.6 画。
+- 与 ECharts 默认行为的差别（为了不重叠、不被裁掉）：图例会盖住标题时挪到标题下面；grid 上下边距按标题、图例自动加大，画布低于 300 时默认边距按比例缩小；饼、雷达、仪表盘、旭日没写 center 且会压住标题或图例时挪到剩余区域并缩小；`axisLine.onZero` 只移动轴线、标签留在边上；类目不超过 12 个且放不下时标签旋转 45°，否则隔行显示；数值轴太挤时减少分段（写了 splitNumber 就照办）；时间轴默认不画分隔线。
+- 不支持（忽略）：极坐标、日历、地理坐标、graph/tree/parallel/themeRiver/lines/custom 系列（按「不支持的图表类型」画）；dataZoom 拖条、brush、toolbox、timeline、graphic、axisPointer、emphasis/选中态、动画、富文本样式（只保留文字）、多个 grid（只画第一个）、legend 翻页（改为换行）与 legend.formatter、visualMap 拖动手柄、minorTick、折线按 visualMap 分段着色（只给拐点着色）、饼图扇区圆角与阴影、treemap 面包屑与下钻、sankey 边标签、3D 的光照后期与 autoRotate、equation 曲面、bar3D 堆叠。
 
 ### 8.6 Mermaid 与 ER 图
 
@@ -309,6 +341,15 @@ Act：`{"kind": "toggle_series", "index": 2}`、`{"kind": "toggle_node", "id": "
 - Mermaid 支持：`flowchart`/`graph`（TB/TD/BT/LR/RL，节点形状：矩形、圆角、体育场、圆、菱形、六边形、平行四边形、子图 subgraph、连线样式与文字）、`sequenceDiagram`（参与者、消息、激活、注释、loop/alt/opt/par 块）、`erDiagram`、`classDiagram`、`stateDiagram-v2`、`pie`、`gantt`（按天）。分层布局（Sugiyama：去环、分层、交叉最小化、坐标分配），连线正交或折线。智能体的 `create_diagram`/`er_diagram`、报告里的 ```` ```mermaid ```` 都走这里。
 - ER 图标签页（spec §10）是原生交互：拖动表格、缩放、平移、导出 SVG（`render.erd_svg`）/ PNG（界面画到位图），布局保存在客户端设置里（按服务器 + 连接 + 库）。
 - `render.scene_svg {scene}` → `{svg}`：任意绘制指令转 SVG（导出、金样测试用）。
+
+补充约定：
+
+- `render.mermaid`：`scene.bg` 为空（透明）；`w`/`h` 是自然大小，界面放不下时自己整体缩放。`max_width` 只决定甘特图宽度（缺省 800）与长文字折行宽度（min(200, 0.45 × max_width)）。语法错误时返回 `{scene（画出错误信息）, w, h, error: {line, message}}`，`line` 按传入的 `code` 从 1 数；不支持的图类型（mindmap、timeline、gitGraph、journey、C4、xychart、block 等）也按错误返回「不支持的图类型：xxx」，行号为声明所在行。饼图扇区、甘特图任务条带 tip。
+- Mermaid 不支持的语法（忽略）：flowchart 子图内单独的 `direction`（整张图一个方向）、`@{shape: …}`、连线 ID（`e1@-->`）、`click`、Markdown 粗斜体样式；sequence 的 `destroy`、`links` 菜单；classDiagram 的 `note`、`click`、`cssClass`、`style`（namespace 不画框）；stateDiagram 的 `--` 并发区（画成一个区）、内部 `direction`、`hide empty description`；gantt 不画今天线（结果确定），不支持 `weekday`、`topAxis`、紧凑模式。
+- `render.erd`：`options` 缺省时 `show_types` 为 true；`compact` = 只显示主键与外键列（对应网页版「只显示键列」）。返回另有 `fks`：补齐了 `from_y`、`to_y`（外键列 / 被引用列所在行的中心，相对表的上边；0 = 连表头）、`nullable`（外键列可空，被引用一端画「零或一」）、`label`（提示里的列映射）的外键列表，界面拖动时原样传给 `render.erd_edges`。
+- ER 场景结构：`items[0]` 是 id 为 `__edges` 的 group（所有连线，画在最下面）；之后每张表一个 group，`id` = 表的 `key`，`tx`/`ty` = 表左上角，组内从 (0, 0) 画起；表头与每行也带 `id`（= 表 key）与 tip。拖动时界面平移该表的 group，并用 `render.erd_edges` 返回的 `scene.items` 替换 `__edges` 的内容（tip 下标与 `render.erd` 场景的前 N 个 tip 一一对应，不用替换 tips）。
+- ER 坐标：`nodes` 为 `{key: [x, y, w, h]}`，与 `positions`、group 的 tx/ty 同一坐标系。全部自动布局时从 (40, 40) 起；给了位置的表照用不动，没给位置的自动排在它们右侧 80 处；`scene.w`/`h` 为最右、最下边再加 40。自动布局：被引用的表在左，没有外键关系的表在下方排成网格。`render.erd_svg`（参数同 `render.erd`）→ `{svg}`：整体平移到 24 边距、背景用主题底色。
+- ER 连线：从外键列所在行连到被引用列所在行，按两表相对位置选边，正交两到三段；表重叠时绕开代价小的一侧；自引用从右侧绕回；同一对表多条外键错开 10。引用端画「零或多」（鸟足 + 圆圈），被引用端画「恰好一」（可空外键为「零或一」）；每条连线带 tip（外键名与列映射）。
 
 ### 8.7 Markdown
 
@@ -335,6 +376,13 @@ Act：`{"kind": "toggle_series", "index": 2}`、`{"kind": "toggle_node", "id": "
 - Inline：`{"t": "text", "s": "..."}`、`{"t": "b", "inl": [...]}`、`{"t": "i", "inl": [...]}`、`{"t": "del", "inl": [...]}`、`{"t": "code", "s": "..."}`、`{"t": "a", "href": "https://...", "inl": [...]}`（只允许 http/https/mailto，点击用系统浏览器打开）、`{"t": "br"}`。
 - 智能体对话流式输出时，界面按约 100 ms 节流重新解析当前这条消息；半截的 `lemi` 引用块（还没写完 ID）不渲染（同网页版）。
 
+补充约定：
+
+- `lang_tokens` 缺省为 true。代码块按 fence 语言名着色：sql / mysql / mariadb → `sql:mysql`，sqlite → `sql:sqlite`，postgres / postgresql / pg / pgsql / psql / plpgsql → `sql:postgres`，mongo / mongodb / mongosh / js / javascript → `mongo`，redis → `redis`，es / elasticsearch / opensearch / kibana → `es`，json → `json`；其他语言不带 `tokens`（字段省略）。fence 语言名转小写后放在 `lang`。
+- 引用块与 mermaid 代码块按网页版 splitBlocks 的规则先按行切出（只在顶层；列表、引用里的 ```mermaid 仍是代码块），`lemi` 的 id 转小写。
+- 不支持 HTML（同 markdown-it `html: false`）：HTML 块与行内 HTML 原样当文字（`<div>**x**</div>` 里的 `**x**` 仍是粗体）。图片降级为替代文字；不允许的链接协议、相对路径与 `#` 锚点降级为链接文字（保留格式）。软换行转空格，硬换行转 `br`。裸网址与邮箱紧跟中文或全角标点时也识别为链接（同 linkify-it），网址到第一个中日韩或全角字符为止。
+- 列表项的 `checked` 总是有（非任务项为 null）；松散与紧凑列表的项内文字都是 `p` 块（界面按紧凑列表摆）。`table.align` 补齐到每列一个，未指定为 `"l"`。链接的 title 丢弃。
+
 ### 8.8 语言服务
 
 | 方法 | 参数 | 返回 |
@@ -343,31 +391,80 @@ Act：`{"kind": "toggle_series", "index": 2}`、`{"kind": "toggle_node", "id": "
 | `lang.split` | `{language, text}` | `{statements: [{start, end, text}]}`（spec §8.4 同一套规则；非 SQL 语言见 docs/drivers.md） |
 | `lang.statement_at` | `{language, text, pos}` | `{start, end}`：光标所在语句（「执行当前语句」用） |
 | `lang.complete` | `{server, connection_id, catalog?, db, language, text, pos, explicit}` | `{from, to, items: [{label, kind, detail, insert, sort}]}` |
-| `lang.format` | `{language, text}` | `{text}` |
+| `lang.format` | `{language, text, keyword_case?, indent?}` | `{text}` |
 | `lang.signature` | `{language, text, pos}` | `{label, params, active}`（函数参数提示，可选） |
+| `lang.classify` | `{language, text}` | `{statements: [{start, end, read_only, kind, keyword, dangerous, forbidden?, reason?, returns_rows, tables?, tables_complete}]}` |
 
 - `language` 取驱动 `Info.query_language`：`sql:mysql`、`sql:sqlite`、`sql:postgres`、`mongo`、`redis`、`es`（docs/drivers.md）。
 - 词法类型：`keyword`、`function`、`type`、`ident`、`quoted_ident`、`string`、`number`、`comment`、`operator`、`punct`、`variable`、`field`、`command`（Redis 命令名、Mongo 方法名）、`error`。颜色取 `core.palette` 的 `syntax.<类型>`。
 - 补全：核心按连接缓存结构快照（`GET /connections/{cid}/databases/{db}/completion` 及非关系库的对应接口），5 分钟过期，DDL 执行成功后界面调用 `lang.invalidate {server, connection_id}`。补全项按别名、表、列、关键字、函数排序，规则与网页版一致。
 - 输入时界面对整个文档做增量节流着色：文本变化后 30 ms 内请求一次 `lang.tokens`（大于 200 KB 的文档只请求可见区域上下各 200 行）；响应回来时若文档已经又变了，丢弃该结果。
 
+补充约定：
+
+- 语言名也接受别名：mysql / mariadb / sql → `sql:mysql`，sqlite → `sql:sqlite`，postgres / postgresql / pg → `sql:postgres`，mongodb → `mongo`，elasticsearch / opensearch → `es`；另有 `json`（只给着色、切分与美化）。未知语言：tokens、split、classify 返回空，statement_at 返回未找到，format 报 `bad_request`。所有返回的数组都不是 null。
+- `lang.tokens`：`text` 总是整个文档，`from`/`to`（UTF-16）只过滤返回的记号（与区间有交集的才返回，小于 0 或缺省表示不限）；词法总是从文本开头算，保证跨区域的块注释与字符串正确（1 MB SQL 约 20 ms）。SQL 里函数名只在紧跟 `(` 时标 `function`；Mongo 的对象键标 `field`、`$` 开头的键标 `keyword`、方法名标 `command`、`db` 标 `variable`；Redis 命令名（两词命令的第二个词也算）标 `command`，以 `#` 开头的行是注释（Lemi 控制台约定，执行时跳过）；ES 的方法标 `keyword`、`_` 开头的端点标 `function`、JSON 键标 `field`。
+- `lang.split` / `lang.statement_at`：注释与空白不算语句。MySQL/SQLite 与服务端 internal/sqlsplit 同一套规则；PostgreSQL 另认美元引号、`E''`、`::`、嵌套块注释与 `BEGIN ATOMIC … END`；Mongo 按顶层 `;` 或换行（下一行以 `.`、`?` 等开头时续行）；Redis 一行一条、行尾单独的 `\` 续行；ES 是「方法 路径」行到下一个方法行之前（第一条方法行之前的内容单独成一条，执行时报错）。`lang.statement_at` 返回 `{start, end, found}`：光标在语句内或其后的分隔符与空白里都算这一条；光标在两条语句之间、与上一条隔了换行、后面到下一条只有空白时取下一条（同网页版 sqlsplit.ts）；没有语句时 `found` 为 false、`start = end = pos`。
+- `lang.format`：`keyword_case` 为 upper（缺省）/ lower / preserve，`indent` 缺省 2（1~8），行宽 80。只改空白与关键字大小写（表名、列名、函数名一律不改大小写），去掉空语句，语句之间空一行，同一行的注释可能挪到行尾；结果幂等；排完重新做词法比对，对不上就退回只改大小写。SQL 完整排版 SELECT / WITH / INSERT / REPLACE / UPDATE / DELETE / VALUES / EXPLAIN / CREATE TABLE / CREATE VIEW / ALTER TABLE，其余语句（过程、触发器、GRANT、SET 等）只改关键字大小写；DELIMITER 指令保留。Mongo 对象与数组放不下才展开；ES 方法行规范成「方法 路径」，请求体是合法 JSON 时美化（NDJSON 与带注释的保持原样）；Redis 每条一行，只改命令名大小写；json 美化。
+- `lang.signature`：不在函数参数里时返回 `{label: "", params: [], active: -1}`。SQL 按方言内置函数表（MySQL 约 230、PostgreSQL 约 200、SQLite 约 100 个），Mongo 按集合 / 游标 / db 方法与构造函数，Redis 按命令参数语法；ES 不提供。
+- 补全（`render.Complete`）：核心传入的 `schema` 格式——关系库为补全快照原样 `{"tables": {"表": ["列", …]}}`；Mongo `{"tables" 或 "collections": {"集合": ["字段", "a.b", …]}}`；ES `{"tables" 或 "indices": {"索引": ["字段", …]}, "aliases": ["别名", …]}`；Redis `{"keys": ["样例键", …], "prefixes": ["user:", …]}`。字段缺失或类型不对一律当空。返回项已过滤（先前缀匹配、再子串匹配，大小写不敏感，最多 200 项）并排好序（匹配程度 → 上下文类别 → 大小写也吻合的优先 → 原顺序；`sort` 为 0..n-1，界面继续输入时按它保持顺序）；关键字一律大写；需要引号的名字在 `insert` 里已加好（MySQL 反引号，PostgreSQL / SQLite 双引号，保留字也加），在引号里补全时替换范围从开引号算起；字符串与注释里不补全。`kind` 取值：alias、table、column、keyword、function、type、collection、field、operator、method、command、key、path、index、value。`explicit=false` 时光标不在词上不给结果；`render.Complete` 总是按 explicit=true 给（界面只在输入标识符字符、点号或手动触发时请求）。
+- `lang.classify`：界面在 workspace_run_sql 执行前、生产库危险语句确认时用（真正的只读保证仍在服务端）。`kind` 为 read / dml / ddl / admin / tx / session / call / other；`read_only` 为只读会话里允许执行；`dangerous` 为需要二次确认（DROP、TRUNCATE、无 WHERE 的 UPDATE/DELETE、FLUSHALL、删除集合或索引、条件为空的 deleteMany 等），`reason` 是原因；`forbidden` 为 docs/drivers.md §6 里一律禁止的（PostgreSQL 的 COPY … PROGRAM、lo_import/lo_export、pg_read_file、dblink、CREATE EXTENSION、ALTER SYSTEM；Mongo 的 eval；Redis 的 DEBUG、SHUTDOWN、MODULE LOAD、MONITOR、SUBSCRIBE、REPLICAOF 等）；`tables` 为引用的表 / 集合 / 键 / 索引（尽力解析）。SQL 复用服务端 internal/sqlclass（PostgreSQL 先去掉美元引号与 E'' 字符串，再按 §6 修正：写 CTE、VACUUM/ANALYZE 等管理语句、COPY 的方向、SET/SHOW、DO）；Mongo 按方法与 runCommand 的只读命令白名单，Redis 按命令的只读表，ES 按方法与端点。
+
 ### 8.9 表格工具
 
 | 方法 | 参数 | 返回 |
 |---|---|---|
-| `grid.copy` | `{format, columns, rows, table?, db?, dialect?, key?}` | `{text}`。`format`：tsv / csv / json / insert / update / markdown / where（spec §9.1） |
+| `grid.copy` | `{format, columns, rows, table?, db?, language?, dialect?, key?, key_rows?}` | `{text}`。`format`：tsv / csv / json / insert / update / markdown / where（spec §9.1） |
 | `grid.parse_paste` | `{text}` | `{rows: [[...]]}`：识别 Excel/表格软件复制出的 TSV（含引号包裹的多行单元格）、CSV |
-| `grid.cell_text` | `{value, kind}` | `{text, display}`：把编码后的单元格（spec §8.5 与 docs/drivers.md 的扩展类型）转成编辑文本与显示文本 |
-| `grid.parse_value` | `{text, kind, nullable}` | `{value}` 或 `e`：编辑完成时把文本转成提交用的值（十六进制 → 二进制、空串与 NULL 区分、JSON 校验） |
-| `grid.changeset` | `{db, table, key, columns, edits}` | 组装 spec §9.2 的变更集（三端的编辑状态只记录 `edits`，提交格式由核心统一生成） |
+| `grid.cell_text` | `{value, kind}` | `{text, display, style}`：把编码后的单元格（spec §8.5 与 docs/drivers.md 的扩展类型）转成编辑文本与显示文本 |
+| `grid.parse_value` | `{text, kind, nullable, orig?}` | `{value}` 或 `e`：编辑完成时把文本转成提交用的值（十六进制 → 二进制、空串与 NULL 区分、JSON 校验） |
+| `grid.changeset` | `{db, table, key, columns, edits}` | `{db, table, key, dry_run: false, changes: [...]}`：spec §9.2 的请求体（三端的编辑状态只记录 `edits`，提交格式由核心统一生成） |
+
+补充约定（规则与网页版 lemi-console/src/modules/grid/model.ts、ValueEditor.vue、src/lib/sql.ts 逐字一致）：
+
+- 单元格值一律是服务端的编码（spec §8.5、docs/drivers.md §4）：数字字符串、null、`$bin`、`$trunc`、`$json`、`$ext`、`$none`，另有编辑中的 `{"$default": true}`（写默认值）与 `{"$hex": "…"}`。参数里的 JSON 数值保留原文，不丢精度。
+- `grid.copy`：`columns` 是结果列对象（name、type、kind、origin、table…，列名用 origin 优先）；`rows` 每行只含这些列的值。`language` 为连接的查询语言，给了就以它为准决定 insert / update / where 的标识符引号与字面量（`sql:mysql` 反引号、字符串转义反斜杠；`sql:sqlite` / `sql:postgres` 双引号、只双写单引号；二进制 MySQL `0x…`、SQLite `X'…'`、PostgreSQL `'\x…'::bytea`）；非 SQL 语言（mongo / redis / es）不能复制为这三种格式（`bad_request`）。没给 `language` 时看 `dialect`（mysql 缺省 / sqlite / postgres，也接受 `sql:*`）。数值类列且是数字文本时不加引号。`db` 不参与生成（与网页版一致，只写表名；没给 `table` 时写 `table_name`）。UPDATE / WHERE 的条件：`key` 为键列名，`key_rows` 为每行的原始键值（与 rows 一一对应）；没给 `key_rows` 时若键列在 columns 里就从 rows 取；都没有时写 `/* 条件 */`。
+- `grid.parse_paste`：按网页版 parseTSV（引号包住的多行单元格、`""` 转义、去掉末尾多余空行）；引号外没有制表符、有逗号且多数行的逗号数一致时按 CSV（RFC 4180）解析。
+- `grid.cell_text`：`text` 是编辑用文本（NULL 为空串、二进制为 0x 大写十六进制、`$trunc` 取已有部分、`$json` 为两空格缩进的 JSON、`$ext` 为 `v`）；`display` 是单行显示文本（换行变 ↵、二进制显示前 16 字节与长度、截断加 …、超过 300 字截断；`$ext` 按类型：`ObjectId('…')`、`UUID('…')`、`Timestamp(…)`、`Binary(…)`、`Code(…)`、MinKey/MaxKey，日期与数值直接显示 `v`）；`style`：`null`（NULL，灰色斜体）、`special`（二进制、DEFAULT、`$ext`、`$json` 等非普通文本，紫色）、`none`（`$none`，文档里没有这个字段，显示为空）、空串（普通）。
+- `grid.parse_value`：binary 类列（或 `orig` 是 `$bin` / `$hex`）把十六进制（可带 0x 与空白）转成 `{"$bin", "len"}`，非法报错；json 类列校验并压缩（保留数值原文），空文本为空串；数值类列（int / decimal / float / bit / year / bool）空文本在 `nullable` 时为 null、否则报错，非数字文本报错，bool 另接受 true/false；`orig` 是 `$ext` 时按类型校验并包回 `{"$ext": 类型, "v": 规范化文本}`（ObjectId 24 位十六进制，Date 转 UTC 的 `…Z`，Int32/Int64 整数及范围，Double/Decimal128 数字，UUID 格式）；`orig` 是 `$json` 或 kind 为 document / object 时按 JSON 解析成 `{"$json": 值}`；其余原样返回文本（空文本就是空串，与 NULL 区分；置 NULL 由界面的「置为 NULL」直接给 null）。
+- `grid.changeset` 的 `edits`（三端都用第一种写法，也接受第二种）：
+  - `{"op": "update", "row": [原始行], "set": {"<列序号>": 新值, …}}`（或 `"orig"` + `"set": [[列序号, 新值], …]`）
+  - `{"op": "insert", "values": {"<列序号>": 值, …}}`（没写的列不写，用默认值；或 `"values": [每列的值]`，`{"$default": true}` 表示不写该列）
+  - `{"op": "delete", "row": [原始行]}`（或 `"orig"`）
+  
+  输出先全部 update（按给定顺序）、再 insert、再 delete（与网页版 buildChanges 一致，delete 不按行号重排）；update 的 `key` 取原始行里键列的值，`set` / `old` 只含改了的列；没有 origin 也没有 table 的列（表达式列）跳过（所有列都没有来源信息时——例如文档结果——按列名照常生成）；新值与原值相同的跳过；一行没有可改的列就不出这条；同一行既改又删时只删。键列不在 columns 里、有 update/delete 却没有键列时报 `bad_request`。
 
 ### 8.10 报告导出
 
 | 方法 | 参数 | 返回 |
 |---|---|---|
-| `render.report_html` | `{report, theme}` | `{html}`：单文件 HTML（图表与图为内嵌 SVG、结果表为 HTML 表格），与网页版导出一致；界面用 `file.write_text` 保存 |
+| `render.report_html` | `{report, theme, lang?}` | `{html}`：单文件 HTML（图表与图为内嵌 SVG、结果表为 HTML 表格），与网页版导出一致；界面用 `file.write_text` 保存 |
 
 PDF 由界面调用系统打印（打印到 PDF）输出原生渲染的报告视图。
+
+- `report` 是 `GET /reports/{id}` 返回的 `report` 对象（也接受带 `{"report": …}` 外层的整个响应，或公开链接接口的 report）：用 title、body、snapshot、updated_at。
+- 与网页版 export.ts 一致：正文 Markdown（HTML 当文字）；` ```lemi-chart ``` ` 按快照画成 760×380 的内嵌 SVG（3D 图也是 SVG），下方说明为引用块的说明或图表标题；` ```lemi-diagram ``` ` 与 ` ```mermaid ``` ` 为内嵌 SVG；` ```lemi-table ``` ` 为 HTML 表格（单元格文字同网页版 cellText），截断时加「只列出前 N 行」；引用不到的显示「图表缺失 / 表格缺失 / 图缺失」。不带任何脚本；多张 SVG 的 id 加前缀互不冲突。
+- `lang`（zh-CN 缺省 / en）决定这几句提示与 `<html lang>`；`theme` 为 dark 时页面与图都用深色。更新时间按本机时区显示为 `2006-01-02 15:04:05`。
+
+### 8.11 执行计划
+
+| 方法 | 参数 | 返回 |
+|---|---|---|
+| `explain.parse` | `{language, format, plan}` | `{nodes: [{id, parent, depth, kind, label, access?, detail?, cost?, rows?, actual_rows?, time_ms?, warning?, warnings?, stats?}], raw}` |
+
+- 把 `POST /sessions/{sid}/explain` 的结果统一成计划树，规则对齐网页版 lemi-console/src/lib/explain.ts 与 components/code/ExplainTree.vue。`plan` 可以直接传该接口返回的 `result`（`{columns, rows}`），也可以传计划 JSON 文本、已解析的 JSON 或 SQLite 的行数组；`format` 为该接口返回的 json / table（缺省按内容判断）。
+- 支持：MySQL / MariaDB `EXPLAIN FORMAT=JSON`（含 MySQL 8.3 起 `explain_json_format_version=2` 与 EXPLAIN ANALYZE、MariaDB ANALYZE FORMAT=JSON 的实际行数与耗时）、MySQL 传统表格 EXPLAIN、SQLite `EXPLAIN QUERY PLAN`（id、parent、notused、detail）、PostgreSQL `EXPLAIN (FORMAT JSON)`（含 ANALYZE）。
+- 节点按深度优先先序排列，`id` 从 1 起，`parent` 为父节点 id（根为 0），`depth` 为层级。`label`：MySQL 为表名、「SELECT #n」或操作名（ORDER BY、GROUP BY、DISTINCT、NESTED LOOP、UNION …）；SQLite 为 detail 原文；PostgreSQL 同其文本格式（`Hash Left Join`、`Seq Scan on public.orders o`、`Index Scan on users u using users_pkey`）。`detail` 为附加条件（MySQL attached_condition；PostgreSQL 的 Index Cond、Filter、Hash Cond 等，多条换行）。`cost`、`rows`（估算）、`actual_rows`、`time_ms`（ANALYZE 时有；PostgreSQL 为每次循环的值乘以 loops）是数值，没有时省略。
+- `warnings`：`full_scan`（全表扫描）、`full_index`（全索引扫描）、`temporary`（临时表）、`filesort`（文件排序 / 磁盘排序）、`misestimate`（估算与实际行数相差 10 倍以上），`warning` 为其中第一个；文案键 `explain.warn.<值>`。`stats` 为按显示顺序的 `[键, 值]`，文案键 `explain.stat.<键>`（没有该键时直接显示键名）：key、possible_keys、ref、rows、filtered、cost、using_index、message，PostgreSQL 另有 width、loops、removed、sort_key、group_key、sort_method、relationship、workers、planning_ms、execution_ms，MySQL 传统表格另有 select（id 与 select_type），MySQL json 第 2 版另有 table。
+- `raw` 是原始内容（JSON 美化，或表格每行用两个空格连接，NULL 显示为 NULL），界面「原始」视图用。认不出的计划返回空 `nodes`，不报错。
+
+### 8.12 自测样例
+
+| 方法 | 参数 | 返回 |
+|---|---|---|
+| `selftest.samples` | `{}` | `{charts: [{title, chart}], mermaid: [{title, code}], markdown: "…", erd: [{title, request}]}` |
+
+- 三端 `--selftest`（§10）用同一套样例出图：`charts` 覆盖 §8.5 的 19 种类型（另有环形、玫瑰、双轴、dataset + encode），`chart` 结构同 `GET /charts/{id}` 的 chart 对象，直接传给 `render.chart`；`mermaid` 覆盖七种图；`markdown` 覆盖全部块与行内元素（含代码块、mermaid、lemi 引用块）；`erd` 是一份 `render.erd` 的请求。样例就是核心金样测试的输入（`internal/render/*/testdata`），改样例即改金样。
 
 ## 9. 三端界面
 
@@ -452,7 +549,7 @@ PDF 由界面调用系统打印（打印到 PDF）输出原生渲染的报告视
 
 ## 10. 自测与验证
 
-- 每个界面程序都带 `--selftest <输出目录>` 模式：用临时数据目录启动真实核心，建好示例 SQLite 库（核心方法 `selftest.seed`，内含多种类型的表、外键、视图、触发器、一个示例图表与报告），依次打开各主要页面（对象树、控制台带结果、表格带改动、设计器、ER 图、监控、备份、健康、AI 面板带一段回放的对话、报告、图表 19 种、Mermaid 7 种、设置各页、深色模式），**离屏**渲染成 PNG 写到输出目录，并输出 `report.json`（每页是否成功、报错）。
+- 每个界面程序都带 `--selftest <输出目录>` 模式：用临时数据目录启动真实核心，建好示例 SQLite 库（核心方法 `selftest.seed`，内含多种类型的表、外键、视图、触发器、一个示例图表与报告），依次打开各主要页面（对象树、控制台带结果、表格带改动、设计器、ER 图、监控、备份、健康、AI 面板带一段回放的对话、报告、图表 19 种、Mermaid 7 种、设置各页、深色模式；图表、Mermaid、Markdown、ER 图的样例取 `selftest.samples`，§8.12），**离屏**渲染成 PNG 写到输出目录，并输出 `report.json`（每页是否成功、报错）。
   - macOS：窗口不显示在屏幕上（激活策略 `.prohibited`，窗口不 orderFront），用 `bitmapImageRepForCachingDisplay` 取图。
   - Windows：`RenderTargetBitmap`（CI 的 windows 运行器上跑）。
   - Linux：Docker 里用 Xvfb（或 `GDK_BACKEND=broadway`），`gtk::WidgetPaintable` + `GskRenderer::render_texture` 取图。
