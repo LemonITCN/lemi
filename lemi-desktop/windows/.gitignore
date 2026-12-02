@@ -1,0 +1,8 @@
+# dotnet 还原与编译产物
+bin/
+obj/
+*.user
+.vs/
+# 打包输出与自测截图（scripts/build-windows.sh）
+dist/
+selftest/

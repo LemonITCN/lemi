@@ -1,0 +1,60 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Lemi Windows 客户端界面（WPF，.NET Framework 4.8，Windows 10 1809 起，x64 与 ARM64 原生运行）。
+    界面全部用 C# 代码构建，不含需要编译的 XAML（控件模板在运行时由 XamlReader 解析），所以 macOS / Linux 上的 .NET SDK 也能编译检查。
+    全部业务逻辑在 Go 公共核心（同目录的 lemi-core.exe，docs/desktop.md）；界面经标准输入输出上的 NDJSON RPC 调用它。
+    第三方库只有 AvalonEdit（SQL 编辑器，MIT）。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <!-- AnyCPU 且不偏好 32 位：x64 与 ARM64 系统上都以原生 64 位运行 -->
+    <PlatformTarget>AnyCPU</PlatformTarget>
+    <Prefer32Bit>false</Prefer32Bit>
+    <LangVersion>12</LangVersion>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Lemi</RootNamespace>
+    <AssemblyName>Lemi</AssemblyName>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version Condition="'$(Version)' == ''">0.1.0</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <Product>Lemi</Product>
+    <Company>LemonIT.CN</Company>
+    <Copyright>Copyright © 2026 LemonIT.CN · MIT License</Copyright>
+    <Description>Lemi 数据库管理客户端</Description>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <Deterministic>true</Deterministic>
+    <DebugType>portable</DebugType>
+    <AppendTargetFrameworkToOutputPath>true</AppendTargetFrameworkToOutputPath>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <!-- 应用图标由 lemi-desktop/scripts/icons 从同一份源图生成；还没生成时不嵌图标（窗口与托盘图标在运行时绘制） -->
+  <PropertyGroup Condition="Exists('Resources\Lemi.ico')">
+    <ApplicationIcon>Resources\Lemi.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3" PrivateAssets="all" />
+    <PackageReference Include="PolySharp" Version="1.15.0" PrivateAssets="all" />
+    <PackageReference Include="AvalonEdit" Version="6.3.1.120" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="Microsoft.CSharp" />
+    <Reference Include="PresentationCore" />
+    <Reference Include="PresentationFramework" />
+    <Reference Include="WindowsBase" />
+    <Reference Include="System.Xaml" />
+    <Reference Include="System.Drawing" />
+    <Reference Include="System.Windows.Forms" />
+    <Reference Include="System.Core" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="Resources\**\*" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
