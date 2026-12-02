@@ -65,7 +65,8 @@ func TestGeneratedUpToDate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !bytes.Equal(got, old) {
+		// Windows 上检出时可能把换行转成了 CRLF，比较内容时不计较行尾
+		if !bytes.Equal(got, bytes.ReplaceAll(old, []byte("\r\n"), []byte("\n"))) {
 			t.Errorf("web.%s.json 不是最新的：在 lemi-service 目录运行 go run ./internal/desktop/strings/gen", lang)
 		}
 	}
