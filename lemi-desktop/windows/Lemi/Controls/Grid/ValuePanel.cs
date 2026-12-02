@@ -249,7 +249,7 @@ internal sealed class ValuePanel : Dialog
         {
             try
             {
-                var r = await Core.Obj("grid.parse_value", Json.O("text", t, "kind", kind, "nullable", col.Nullable));
+                var r = await Core.Obj("grid.parse_value", Json.O("text", t, "kind", kind, "nullable", col.Nullable, "orig", value is JObj ? value : null));
                 Result = (r["value"], true);
                 Accept();
             }

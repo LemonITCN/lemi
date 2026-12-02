@@ -121,7 +121,6 @@ internal static class SelfTest
         AppState.InvalidateConns("local", ws);
         var conn = Ui.Wait(AppState.FindConn("local", cid), 30000) ?? throw new InvalidOperationException("seed 建的连接找不到：" + cid);
         ProbeNav(cid);
-        AddDemoProvider();
 
         var w = new MainWindow();
         var root = w.RootElement;
@@ -207,29 +206,41 @@ internal static class SelfTest
             ShotMain("08-agent", new Size(1440, 900));
         }, "md.parse", "render.chart", "render.mermaid", "lang.tokens");
 
-        // ---------- 图表 19 种、Mermaid 7 种、Markdown ----------
-        var n = 0;
-        foreach (var (name, chart) in Samples.Charts())
+        // ---------- 图表、Mermaid、Markdown、ER 图：三端共用核心的 selftest.samples（§8.12） ----------
+        var samples = Ui.Wait(Core.Obj("selftest.samples", new JObj()), 30000);
+        var charts = samples.ArrOrEmpty("charts").Objs().ToList();
+        var mermaid = samples.ArrOrEmpty("mermaid").Objs().ToList();
+        for (var i = 0; i < charts.Count; i++)
         {
-            var file = $"10-chart-{++n:00}-{name}";
-            Page(file, () =>
-            {
-                var cb = new ChartBlock("local", "", chart) { ChartHeight = 360 };
-                ShotBlock(file, cb, 760, 460);
-            }, "render.chart");
+            var chart = charts[i].ObjOrEmpty("chart");
+            var file = $"10-chart-{i + 1:00}-{Slug(chart.ObjOrEmpty("option").ArrOrEmpty("series").Objs().FirstOrDefault()?.Str("type") ?? "chart")}";
+            Page(file, () => ShotBlock(file, new ChartBlock("local", "", chart) { ChartHeight = 360 }, 760, 460), "render.chart");
         }
-        n = 0;
-        foreach (var (name, code) in Samples.Mermaid())
+        for (var i = 0; i < mermaid.Count; i++)
         {
-            var file = $"11-mermaid-{++n:00}-{name}";
+            var code = mermaid[i].Str("code");
+            var file = $"11-mermaid-{i + 1:00}-{Slug(code.TrimStart().Split(new[] { ' ', '\n', '\r' }, 2)[0])}";
             Page(file, () => ShotBlock(file, new DiagramBlock("local", null, code), 760, 0), "render.mermaid");
         }
         Page("12-markdown", () =>
         {
             var md = new MarkdownView { Server = "local", LemiBlock = LemiBlock };
-            md.SetMarkdown(Samples.Markdown(seed.Str("chart_id"), seed.Str("result_id"), seed.Str("diagram_id")));
+            md.SetMarkdown(samples.Str("markdown"));
             ShotBlock("12-markdown", K.Pad(md, 16), 760, 0);
         }, "md.parse", "render.chart", "render.mermaid");
+        var erds = samples.ArrOrEmpty("erd").Objs().ToList();
+        for (var i = 0; i < erds.Count; i++)
+        {
+            var request = erds[i].ObjOrEmpty("request");
+            var file = $"13-erd-{i + 1:00}";
+            Page(file, () =>
+            {
+                var r = Ui.Wait(Core.Obj("render.erd", request), 30000);
+                var scene = r.ObjOrEmpty("scene");
+                var view = new SceneView { Scene = scene, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+                ShotBlock(file, view, Math.Min(1600, Math.Max(400, scene.Num("w") + 24)), Math.Min(1600, Math.Max(200, scene.Num("h") + 24)));
+            }, "render.erd");
+        }
 
         // ---------- 对话框 ----------
         var local = AppState.Local!;
@@ -282,8 +293,10 @@ internal static class SelfTest
             w.ToggleAgent(true);
             ShotMain("52-dark-agent", new Size(1440, 900));
         }, "md.parse", "render.chart", "render.mermaid");
-        Page("53-dark-chart", () => ShotBlock("53-dark-chart", new ChartBlock("local", "", Samples.Charts()[0].Chart) { ChartHeight = 360 }, 760, 460), "render.chart");
-        Page("54-dark-mermaid", () => ShotBlock("54-dark-mermaid", new DiagramBlock("local", null, Samples.Mermaid()[0].Code), 760, 0), "render.mermaid");
+        if (charts.Count > 0)
+            Page("53-dark-chart", () => ShotBlock("53-dark-chart", new ChartBlock("local", "", charts[0].ObjOrEmpty("chart")) { ChartHeight = 360 }, 760, 460), "render.chart");
+        if (mermaid.Count > 0)
+            Page("54-dark-mermaid", () => ShotBlock("54-dark-mermaid", new DiagramBlock("local", null, mermaid[0].Str("code")), 760, 0), "render.mermaid");
         Page("55-dark-dialog-connection", () => ExpectDialog("55-dark-dialog-connection", () => ConnectionDialog.Open(local, ws, conn)));
         Page("56-dark-settings-general", () =>
         {
@@ -483,20 +496,15 @@ internal static class SelfTest
         lock (Core.NotImplemented) Missing.UnionWith(Core.NotImplemented);
     }
 
-    /// <summary>
-    /// 没有模型供应商时 AI 面板只显示「未配置」（同网页版）。临时实例里加一个只有静态模型清单的自定义供应商
-    /// （地址用保留域名 .invalid，回放对话不会请求它），面板才会显示 seed 写好的那段对话。
-    /// </summary>
-    private static void AddDemoProvider()
+    /// <summary>文件名里用的短名：只留字母数字与连字符</summary>
+    private static string Slug(string s)
     {
-        try
-        {
-            Ui.Wait(Core.Post("local", "/admin/ai/providers", Json.O(
-                "kind", "custom", "name", "Selftest", "base_url", "https://llm.invalid/v1",
-                "protocol", "chat-completions", "auto_models", false, "enabled", true,
-                "models", Json.A(Json.O("id", "demo", "name", "Demo", "context", 128000, "max_output", 16000, "vision", false)))), 30000);
-        }
-        catch (Exception e) { Log.Info("自测：加示例模型供应商失败（AI 面板会显示未配置）：" + e.Message); }
+        var sb = new StringBuilder();
+        foreach (var c in s.ToLowerInvariant())
+            if (c is >= 'a' and <= 'z' or >= '0' and <= '9') sb.Append(c);
+            else if (sb.Length > 0 && sb[sb.Length - 1] != '-') sb.Append('-');
+        var r = sb.ToString().Trim('-');
+        return r.Length == 0 ? "x" : r.Length > 24 ? r.Substring(0, 24) : r;
     }
 
     private static void ProbeNav(string cid)

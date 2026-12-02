@@ -15,11 +15,17 @@ internal static class IconSet
         public bool Stroke;
         public bool Fill;
         public Color? Color;
+        /// <summary>0~1，乘到颜色上</summary>
+        public double Opacity = 1;
+        /// <summary>虚线（24 视窗单位，随尺寸缩放）</summary>
+        public double[]? Dash;
     }
 
     internal sealed class Icon
     {
         public double W = 24, H = 24;
+        /// <summary>彩色图标的颜色（部件没写颜色时用）</summary>
+        public Color? Color;
         public readonly List<Part> Parts = new();
     }
 
@@ -53,12 +59,14 @@ internal static class IconSet
     private static Icon Parse(JObj o)
     {
         var icon = new Icon { W = o.Num("w", 24), H = o.Num("h", 24) };
+        if (o.Str("color").Length > 0) icon.Color = Colors2.Parse(o.Str("color"));
         foreach (var p in o.ArrOrEmpty("parts").Objs())
         {
-            var part = new Part { Stroke = p.Bool("stroke"), Fill = p.Bool("fill") };
+            var part = new Part { Stroke = p.Bool("stroke"), Fill = p.Bool("fill"), Opacity = p.Has("opacity") ? Math.Max(0, Math.Min(1, p.Num("opacity", 1))) : 1 };
             if (!part.Stroke && !part.Fill) part.Stroke = true;
             var color = p.Str("color");
             if (color.Length > 0) part.Color = Colors2.Parse(color);
+            if (p.Arr("dash") is { Count: > 0 } dash) part.Dash = dash.Select(x => Json.AsNumber(x)).ToArray();
             part.Geometry = PathCommands(p.ArrOrEmpty("d"), part.Fill);
             icon.Parts.Add(part);
         }
@@ -118,9 +126,23 @@ internal static class IconSet
         dc.PushTransform(new MatrixTransform(s, 0, 0, s, ox, oy));
         foreach (var p in icon.Parts)
         {
-            var b = p.Color is { } c ? Theme.BrushOf(c) : brush;
+            // 颜色优先级：部件 color > 图标 color > 当前文字色（§8.2）
+            var b = p.Color is { } c ? Theme.BrushOf(c) : icon.Color is { } ic ? Theme.BrushOf(ic) : brush;
+            if (p.Opacity < 1) dc.PushOpacity(p.Opacity);
             if (p.Fill) dc.DrawGeometry(b, null, p.Geometry);
-            if (p.Stroke) dc.DrawGeometry(null, Theme.IconPen(b, strokeWidth), p.Geometry);
+            if (p.Stroke)
+            {
+                var pen = Theme.IconPen(b, strokeWidth);
+                if (p.Dash != null)
+                {
+                    pen = pen.Clone();
+                    pen.DashStyle = new DashStyle(p.Dash.Select(d => d / Math.Max(0.1, strokeWidth)), 0);
+                    pen.DashCap = PenLineCap.Flat;
+                    pen.Freeze();
+                }
+                dc.DrawGeometry(null, pen, p.Geometry);
+            }
+            if (p.Opacity < 1) dc.Pop();
         }
         dc.Pop();
     }
@@ -160,6 +182,14 @@ internal static class Colors2
     }
 
     public static Color WithAlpha(Color c, double a) => Color.FromArgb((byte)Math.Round(255 * Math.Max(0, Math.Min(1, a)) * c.A / 255.0), c.R, c.G, c.B);
+
+    /// <summary>带透明度的颜色叠在不透明底色上的结果（颜色表里的边框、悬停等是半透明色）</summary>
+    public static Color Over(Color c, Color under)
+    {
+        if (c.A == 255) return c;
+        var a = c.A / 255.0;
+        return Color.FromRgb((byte)Math.Round(c.R * a + under.R * (1 - a)), (byte)Math.Round(c.G * a + under.G * (1 - a)), (byte)Math.Round(c.B * a + under.B * (1 - a)));
+    }
 
     public static Color Mix(Color a, Color b, double t) => Color.FromArgb(
         (byte)Math.Round(a.A + (b.A - a.A) * t), (byte)Math.Round(a.R + (b.R - a.R) * t), (byte)Math.Round(a.G + (b.G - a.G) * t), (byte)Math.Round(a.B + (b.B - a.B) * t));

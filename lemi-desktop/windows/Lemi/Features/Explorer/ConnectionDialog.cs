@@ -188,7 +188,7 @@ internal sealed class ConnectionDialog : Dialog
             : Json.AsString(values[f.Key]) is { Length: > 0 } cur && !cur.StartsWith("upload:", StringComparison.Ordinal) ? "server"
             : server.IsLocal && conn == null ? "local" : "upload";
         var modes = new List<(string, string)>();
-        if (server.IsLocal) modes.Add(("local", L.T("win.conn.sqliteLocal")));
+        if (server.IsLocal) modes.Add(("local", L.T("client.local_file")));
         modes.Add(("upload", L.T("conn.sqliteUploaded")));
         modes.Add(("server", L.T("conn.sqliteServer")));
         var seg = new Segmented(modes, mode);
@@ -213,15 +213,15 @@ internal sealed class ConnectionDialog : Dialog
             list.Children.Clear();
             if (seg.Value == "local")
             {
-                var path = new Field(Json.AsString(values["path"]), @"C:\data\app.db", mono: true);
+                var path = new Field(Json.AsString(values["path"]), L.T("client.local_file_path"), mono: true);
                 path.Changed += v => SetLocal(v.Trim());
                 if (path.Text.Length > 0) SetLocal(path.Text.Trim());
                 var browse = K.Button(L.T("win.form.browse"), () =>
                 {
-                    var dlg = new OpenFileDialog { Filter = "SQLite|*.db;*.sqlite;*.sqlite3;*.db3|*.*|*.*", CheckFileExists = false };
+                    var dlg = new OpenFileDialog { Title = L.T("client.open_sqlite_title"), Filter = L.T("client.sqlite_filter") + "|*.sqlite;*.sqlite3;*.db;*.db3|" + L.T("client.all_files") + "|*.*", CheckFileExists = false };
                     if (dlg.ShowDialog() == true) path.Text = dlg.FileName;
                 });
-                list.Children.Add(K.Row(6, K.Grow(path), browse, K.Info(L.T("win.conn.sqliteLocalHelp"))));
+                list.Children.Add(K.Row(6, K.Grow(path), browse, K.Info(L.T("client.local_file_desc") + "\n\n" + L.T("conn.local_only_help"))));
                 return;
             }
             ClearLocal();

@@ -540,7 +540,7 @@ internal sealed class DataGridView : Grid
                 committing = true;
                 try
                 {
-                    var pv = await Core.Obj("grid.parse_value", Json.O("text", text, "kind", col.Kind, "nullable", col.Nullable));
+                    var pv = await Core.Obj("grid.parse_value", Json.O("text", text, "kind", col.Kind, "nullable", col.Nullable, "orig", cur is JObj ? cur : null));
                     value = pv["value"];
                 }
                 catch (Exception ex)

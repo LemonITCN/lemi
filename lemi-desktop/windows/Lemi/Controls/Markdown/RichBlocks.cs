@@ -230,13 +230,15 @@ internal sealed class DiagramBlock : Border
         lastWidth = ActualWidth;
         try
         {
+            // 返回自然大小（w/h），放不下时整体缩小（§8.6）；max_width 只影响甘特图宽度与长文字折行
             var r = await Core.Obj("render.mermaid", Json.O("code", code, "theme", Theme.ThemeName, "max_width", Math.Max(300, ActualWidth - 22)));
             view.Scene = r.Obj("scene");
-            var sv = new ScrollViewer { Content = view, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
+            view.FitWidth = true;
+            view.HorizontalAlignment = HorizontalAlignment.Left;
             Region.Detach(view);
             if (r.Obj("error") is { } err)
-                SetBody(K.Col(6, sv, K.Error(L.T("win.mermaid.error", "line", err.Int("line"), "message", err.Str("message")))));
-            else SetBody(sv);
+                SetBody(K.Col(6, view, K.Error(L.T("win.mermaid.error", "line", err.Int("line"), "message", err.Str("message")))));
+            else SetBody(view);
         }
         catch (Exception e) { SetBody(K.Error(Errors.Text(e))); }
     }

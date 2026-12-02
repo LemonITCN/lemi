@@ -238,28 +238,7 @@ internal static class AppHost
         if (local == null || ws == null) return;
         Ui.Run(async () =>
         {
-            if (IsSqliteFile(path))
-            {
-                var full = IOPath.GetFullPath(path);
-                var conns = await AppState.Connections(local.Id, ws.Id);
-                var conn = conns.List.FirstOrDefault(c => c.Driver == "sqlite" && c.Params.Str("file_mode") == "local_path"
-                    && string.Equals(c.Params.Str("path"), full, StringComparison.OrdinalIgnoreCase));
-                var id = conn?.Id;
-                if (id == null)
-                {
-                    var body = Json.O("name", IOPath.GetFileNameWithoutExtension(full), "driver", "sqlite", "params", Json.O("file_mode", "local_path", "path", full),
-                        "color", "", "folder", "", "env", "", "read_only", false, "ai_level", "read", "ai_allow", new JArr(), "notes", "");
-                    id = (await Core.Post(local.Id, $"/workspaces/{ws.Id}/connections", body)).Str("id");
-                    AppState.InvalidateConns(local.Id, ws.Id);
-                    Toast.Success(L.T("win.file.sqliteAdded", "name", IOPath.GetFileName(full)));
-                }
-                var w = MainWindow.Instance;
-                if (w != null && id.Length > 0)
-                {
-                    w.ShowExplorer();
-                    await w.Explorer.RevealConnection(local.Id, ws.Id, id);
-                }
-            }
+            if (IsSqliteFile(path)) await OpenSqlite(path);
             else if (ext is ".sql" or ".txt")
             {
                 var conn = (await AppState.Connections(local.Id, ws.Id)).List.FirstOrDefault();
@@ -268,6 +247,50 @@ internal static class AppHost
                 MainWindow.OpenConsole(conn, conn.DefaultDb, "", r.Str("text"), title: IOPath.GetFileName(path), filePath: path, fileBom: r.Bool("bom"));
             }
         });
+    }
+
+    /// <summary>
+    /// 就地打开 SQLite 文件（desktop.md §5.3）：建本机文件连接；同一空间里已有打开同一个文件的连接时核心直接返回它（reused），
+    /// 然后在对象树里展开。路径检查（不是 SQLite、文件不见了、在数据目录里……）由核心做，错误按 errors.&lt;code&gt; 提示。
+    /// </summary>
+    public static async Task OpenSqlite(string path)
+    {
+        var local = AppState.Local;
+        var ws = local?.Workspaces.FirstOrDefault();
+        if (local == null || ws == null) return;
+        var full = IOPath.GetFullPath(path);
+        JObj conn;
+        try
+        {
+            conn = await Core.Post(local.Id, $"/workspaces/{ws.Id}/connections", Json.O(
+                "name", IOPath.GetFileNameWithoutExtension(full), "driver", "sqlite", "params", Json.O("file_mode", "local_path", "path", full)));
+        }
+        catch (Exception e)
+        {
+            Toast.Error(Errors.Text(e));
+            return;
+        }
+        var id = conn.Str("id");
+        AppState.InvalidateConns(local.Id, ws.Id);
+        Toast.Success(conn.Bool("reused") ? L.T("client.sqlite_reused") : L.T("client.sqlite_opened", "name", IOPath.GetFileName(full)));
+        var w = MainWindow.Instance;
+        if (w != null && id.Length > 0)
+        {
+            w.ShowExplorer();
+            await w.Explorer.RevealConnection(local.Id, ws.Id, id);
+        }
+    }
+
+    /// <summary>新建空的 SQLite 库：先写一个空文件（0 字节当作新库），再按本机文件建连接（§5.3）</summary>
+    public static async Task NewSqlite(string path)
+    {
+        try { await Core.Call("file.write_text", Json.O("path", path, "text", "")); }
+        catch (Exception e)
+        {
+            Toast.Error(Errors.Text(e));
+            return;
+        }
+        await OpenSqlite(path);
     }
 
     // ================= 关闭窗口（§9.5） =================

@@ -163,6 +163,8 @@ internal sealed class ConnInfo
     public JObj Params = new(), Network = new(), Raw = new();
 
     public bool IsProd => Env == "prod";
+    /// <summary>本机文件连接（desktop.md §5.3）：只在本机界面可用，对象树与连接设置里显示「仅本机」</summary>
+    public bool LocalOnly => Raw.Bool("local_only");
     public bool CanWrite => !ReadOnly && Access != "read";
     public bool CanManage => Access == "manage";
     public DriverInfo? DriverInfo => AppState.Driver(Server.Id, Driver);
