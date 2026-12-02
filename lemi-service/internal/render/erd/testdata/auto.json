@@ -1,0 +1,47 @@
+{
+  "tables": [
+    {"key": "users", "name": "users", "columns": [
+      {"name": "id", "type": "BIGINT UNSIGNED", "pk": true},
+      {"name": "email", "type": "VARCHAR(255)"},
+      {"name": "org_id", "type": "INT", "fk": true, "nullable": true},
+      {"name": "created_at", "type": "DATETIME"}
+    ]},
+    {"key": "orgs", "name": "orgs", "columns": [
+      {"name": "id", "type": "INT", "pk": true},
+      {"name": "name", "type": "VARCHAR(64)"}
+    ]},
+    {"key": "orders", "name": "orders", "columns": [
+      {"name": "id", "type": "BIGINT", "pk": true},
+      {"name": "user_id", "type": "BIGINT UNSIGNED", "fk": true},
+      {"name": "amount", "type": "DECIMAL(10,2)"},
+      {"name": "status", "type": "ENUM('new','paid')"},
+      {"name": "note", "type": "TEXT", "nullable": true}
+    ]},
+    {"key": "order_items", "name": "order_items", "columns": [
+      {"name": "order_id", "type": "BIGINT", "pk": true, "fk": true},
+      {"name": "product_id", "type": "INT", "pk": true, "fk": true},
+      {"name": "qty", "type": "INT"}
+    ]},
+    {"key": "products", "name": "products", "columns": [
+      {"name": "id", "type": "INT", "pk": true},
+      {"name": "title", "type": "VARCHAR(200)"},
+      {"name": "price", "type": "DECIMAL(10,2)"}
+    ]},
+    {"key": "audit_log", "name": "audit_log", "columns": [
+      {"name": "id", "type": "BIGINT", "pk": true},
+      {"name": "action", "type": "VARCHAR(32)"},
+      {"name": "detail", "type": "JSON", "nullable": true}
+    ]},
+    {"key": "settings", "name": "settings", "columns": [
+      {"name": "k", "type": "VARCHAR(64)", "pk": true},
+      {"name": "v", "type": "TEXT"}
+    ]}
+  ],
+  "fks": [
+    {"from": "users", "from_cols": ["org_id"], "to": "orgs", "to_cols": ["id"], "name": "fk_users_org"},
+    {"from": "orders", "from_cols": ["user_id"], "to": "users", "to_cols": ["id"], "name": "fk_orders_user"},
+    {"from": "order_items", "from_cols": ["order_id"], "to": "orders", "to_cols": ["id"], "name": "fk_items_order"},
+    {"from": "order_items", "from_cols": ["product_id"], "to": "products", "to_cols": ["id"], "name": "fk_items_product"}
+  ],
+  "options": {"show_types": true, "compact": false}
+}

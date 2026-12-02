@@ -1,0 +1,62 @@
+[
+  {
+    "t": "code",
+    "lang": "sql",
+    "text": "SELECT 1;\n-- 注释 \u003cb\u003e\u0026amp;",
+    "tokens": [
+      [
+        0,
+        6,
+        "keyword"
+      ]
+    ]
+  },
+  {
+    "t": "code",
+    "lang": "js",
+    "text": "db.users.find({})"
+  },
+  {
+    "t": "code",
+    "lang": "",
+    "text": "缩进代码块\n  第二行"
+  },
+  {
+    "t": "code",
+    "lang": "",
+    "text": "没有语言"
+  },
+  {
+    "t": "mermaid",
+    "code": "graph TD\nA--\u003eB"
+  },
+  {
+    "t": "ul",
+    "items": [
+      {
+        "blocks": [
+          {
+            "t": "p",
+            "inl": [
+              {
+                "t": "text",
+                "s": "列表里的 mermaid 保持代码块（与网页版一致）"
+              }
+            ]
+          },
+          {
+            "t": "code",
+            "lang": "mermaid",
+            "text": "graph LR\nX--\u003eY"
+          }
+        ],
+        "checked": null
+      }
+    ]
+  },
+  {
+    "t": "code",
+    "lang": "md",
+    "text": "```inner```"
+  }
+]

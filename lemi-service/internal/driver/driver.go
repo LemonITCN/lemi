@@ -98,6 +98,11 @@ func (i Info) SecretKeys() []string {
 type SQLiteEnv struct {
 	AllowedDirs []string // 管理员配置的服务器目录
 	UploadDir   string   // <数据目录>/sqlite
+	// LocalPaths 允许本机文件连接（file_mode=local_path，就地打开任意位置的文件）：只有原生客户端的本机内核为真
+	// （docs/desktop.md §5.3），服务器版（lemi serve）一律拒绝这种连接。
+	LocalPaths bool
+	// ProtectedDirs 本机文件连接不能打开的目录（Lemi 自己的数据目录）
+	ProtectedDirs []string
 }
 
 // ConnConfig 是打开一个连接所需的全部参数（密钥已解密）。

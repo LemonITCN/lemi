@@ -1,0 +1,67 @@
+SELECT id
+FROM a
+UNION ALL
+SELECT id
+FROM b
+UNION
+SELECT id
+FROM c
+ORDER BY 1;
+
+WITH x AS (SELECT user_id, count(*) n FROM orders GROUP BY user_id),
+y AS (SELECT id, name FROM users WHERE status = 1)
+SELECT y.name, x.n
+FROM y
+JOIN x ON x.user_id = y.id;
+
+SELECT *
+FROM t
+WHERE id IN (1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009, 1010, 1011,
+             1012, 1013, 1014, 1015, 1016, 1017, 1018, 1019, 1020);
+
+SELECT concat(first_name, ' ', last_name, ' <', email, '>', ' (',
+              department_name, ')', ' joined ',
+              date_format(created_at, '%Y-%m-%d')) AS label
+FROM employees;
+
+INSERT INTO archive (id, payload)
+SELECT id, payload
+FROM events
+WHERE created_at < '2026-01-01' AND processed = 1;
+
+UPDATE products
+SET price = price * 1.1
+WHERE category_id IN (SELECT id FROM categories WHERE name LIKE 'book%');
+
+DELETE o
+FROM orders o
+LEFT JOIN users u ON u.id = o.user_id
+WHERE u.id IS NULL;
+
+SELECT a, -- 第一列
+       b, /* 第二列 */
+       c
+FROM t
+WHERE a > 0 -- 条件
+  AND b < 10;
+
+SELECT sum(CASE WHEN status = 'paid' THEN amount ELSE 0 END) AS paid,
+       sum(CASE WHEN status = 'refund' THEN amount ELSE 0 END) AS refunded
+FROM payments
+WHERE created_at BETWEEN '2026-01-01' AND '2026-12-31';
+
+SELECT count(DISTINCT user_id)
+FROM visits
+GROUP BY date(created_at) WITH ROLLUP;
+
+SELECT *
+FROM t
+LIMIT 10, 20;
+
+SELECT *
+FROM t
+FOR UPDATE;
+
+SELECT @rank := @rank + 1 AS r, name
+FROM users, (SELECT @rank := 0) init
+ORDER BY score DESC;

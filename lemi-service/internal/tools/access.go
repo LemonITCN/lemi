@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/LemonITCN/lemi/lemi-service/internal/audit"
 	"github.com/LemonITCN/lemi/lemi-service/internal/conns"
 	"github.com/LemonITCN/lemi/lemi-service/internal/driver"
 	"github.com/LemonITCN/lemi/lemi-service/internal/sqlclass"
@@ -90,6 +91,9 @@ func (env *Env) access(c *conns.Connection) *ConnAccess {
 	ul := env.Svc.Conns.Access(env.Ctx, env.User, c)
 	if c.WorkspaceID != env.WorkspaceID {
 		ul = conns.LevelNone
+	}
+	if c.LocalOnly && (env.Source == audit.SrcMCP || env.Source == audit.SrcTask) {
+		ul = conns.LevelNone // 本机文件连接只给本机界面里的智能体用（docs/desktop.md §5.3），MCP 与定时任务看不见
 	}
 	allowFull := env.Svc.Settings.System(env.Ctx).AllowAIFullAccess
 	a := &ConnAccess{Conn: c, UserLevel: ul, AI: EffectiveAI(c, ul, env.Grant, env.Plan, allowFull), Allow: c.AIAllowList(), Rules: env.Svc.Conns.AllowOf(c)}

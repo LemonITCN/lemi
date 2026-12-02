@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"github.com/LemonITCN/lemi/lemi-service/internal/desktop"
+	"github.com/LemonITCN/lemi/lemi-service/internal/render"
 )
 
 func init() {
@@ -33,7 +34,12 @@ func runDesktop(args []string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	opts := desktop.Options{DataDir: *data, Lang: *lang, In: os.Stdin, Out: proto, Stderr: os.Stderr}
-	// 合并 internal/render 后：opts.Methods = render.Methods()
-	// 同上，补全与主题：opts.Complete = render.Complete；opts.SetEnv = render.SetEnv
+	// 公共引擎（docs/desktop.md §8）：排版、解析、语言服务、表格工具、图标与颜色表
+	opts.Methods = map[string]desktop.Handler{}
+	for name, m := range render.Methods() {
+		opts.Methods[name] = m
+	}
+	opts.Complete = render.Complete
+	opts.SetEnv = render.SetEnv
 	return desktop.Run(ctx, opts)
 }

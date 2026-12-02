@@ -1,0 +1,29 @@
+{
+  "tables": [
+    {"key": "users", "name": "users", "columns": [
+      {"name": "id", "type": "BIGINT", "pk": true},
+      {"name": "name", "type": "VARCHAR(64)"}
+    ]},
+    {"key": "orders", "name": "orders", "columns": [
+      {"name": "id", "type": "BIGINT", "pk": true},
+      {"name": "user_id", "type": "BIGINT", "fk": true},
+      {"name": "total", "type": "DECIMAL(10,2)"}
+    ]},
+    {"key": "payments", "name": "payments", "columns": [
+      {"name": "id", "type": "BIGINT", "pk": true},
+      {"name": "order_id", "type": "BIGINT", "fk": true},
+      {"name": "paid_at", "type": "DATETIME", "nullable": true}
+    ]},
+    {"key": "refunds", "name": "refunds", "columns": [
+      {"name": "id", "type": "BIGINT", "pk": true},
+      {"name": "payment_id", "type": "BIGINT", "fk": true, "nullable": true}
+    ]}
+  ],
+  "fks": [
+    {"from": "orders", "from_cols": ["user_id"], "to": "users", "to_cols": ["id"], "name": "fk_orders_user"},
+    {"from": "payments", "from_cols": ["order_id"], "to": "orders", "to_cols": ["id"], "name": "fk_payments_order"},
+    {"from": "refunds", "from_cols": ["payment_id"], "to": "payments", "to_cols": ["id"], "name": "fk_refunds_payment"}
+  ],
+  "positions": {"users": [60, 300], "orders": [60, 60], "payments": [420, 120]},
+  "options": {"show_types": false, "compact": false}
+}

@@ -146,12 +146,20 @@ type Conn struct {
 
 // Open 打开文件。
 func (d *Driver) Open(ctx context.Context, cfg *driver.ConnConfig) (driver.Conn, error) {
-	path, err := ResolvePath(cfg.SQLite, cfg.Str("file"))
-	if err != nil {
-		return nil, err
-	}
-	if err := CheckHeader(path); err != nil {
-		return nil, err
+	var path string
+	var err error
+	if IsLocalPath(cfg.Params) {
+		// 本机文件连接（local.go）：就地打开，只有原生客户端的本机内核允许
+		if path, err = ResolveLocalPath(cfg.SQLite, cfg.Str("path")); err != nil {
+			return nil, err
+		}
+	} else {
+		if path, err = ResolvePath(cfg.SQLite, cfg.Str("file")); err != nil {
+			return nil, err
+		}
+		if err := CheckHeader(path); err != nil {
+			return nil, err
+		}
 	}
 	readOnly := cfg.ReadOnly || cfg.Bool("readonly")
 	ro, err := sql.Open("sqlite", dsn(path, true))

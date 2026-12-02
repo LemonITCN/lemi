@@ -1,0 +1,60 @@
+{
+ "id": "01testchart0000000000000000",
+ "kind": "echarts",
+ "title": "",
+ "option": {
+  "title": {
+   "text": "CPU 使用率"
+  },
+  "series": [
+   {
+    "type": "gauge",
+    "name": "CPU",
+    "min": 0,
+    "max": 100,
+    "splitNumber": 10,
+    "axisLine": {
+     "lineStyle": {
+      "width": 18,
+      "color": [
+       [
+        0.3,
+        "#67e0e3"
+       ],
+       [
+        0.7,
+        "#37a2da"
+       ],
+       [
+        1,
+        "#fd666d"
+       ]
+      ]
+     }
+    },
+    "pointer": {
+     "itemStyle": {
+      "color": "auto"
+     }
+    },
+    "axisLabel": {
+     "color": "inherit",
+     "distance": 26
+    },
+    "detail": {
+     "formatter": "{value}%",
+     "color": "inherit",
+     "fontSize": 26
+    },
+    "data": [
+     {
+      "value": 72.5,
+      "name": "当前"
+     }
+    ]
+   }
+  ]
+ },
+ "gl": false,
+ "rows": 0
+}

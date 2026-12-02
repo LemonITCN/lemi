@@ -24,7 +24,13 @@ func init() {
 		a.Web.AddMount(dl.Routes)
 		conns.Downloads = dl
 		conns.TmpDir = a.Cfg.Path("tmp", "imports")
-		s := conns.New(a.Store, a.Accounts, a.Settings, a.Box, a.Audit, a.Log, driver.SQLiteEnv{AllowedDirs: a.Cfg.SQLite.AllowedDirs, UploadDir: a.Cfg.Path("sqlite")})
+		// 原生客户端的本机内核允许本机文件连接（就地打开电脑上的 SQLite 文件，docs/desktop.md §5.3），但不能打开 Lemi 自己的数据目录；
+		// 服务器版只能用白名单目录与上传的文件（spec §7.4）
+		env := driver.SQLiteEnv{AllowedDirs: a.Cfg.SQLite.AllowedDirs, UploadDir: a.Cfg.Path("sqlite"), LocalPaths: a.desktop}
+		if a.desktop {
+			env.ProtectedDirs = append([]string{a.Cfg.DataDir}, a.protected...)
+		}
+		s := conns.New(a.Store, a.Accounts, a.Settings, a.Box, a.Audit, a.Log, env)
 		a.Set("conns", s)
 		a.Web.AddMount(s.Routes)
 		a.Web.AddMount(s.DumpRoutes)

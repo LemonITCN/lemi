@@ -189,7 +189,7 @@ func (s *Service) validate(ctx context.Context, wsID string, in *Input, owner *a
 			return "", "", errors.New("任务里的连接档位只能是 hidden、read、write_auto 或 full（无人值守，不能逐条确认）")
 		}
 		c, err := s.conns.Get(ctx, id)
-		if err != nil || c.WorkspaceID != wsID {
+		if err != nil || c.WorkspaceID != wsID || c.LocalOnly { // 本机文件连接不能给定时任务用（docs/desktop.md §5.3）
 			return "", "", fmt.Errorf("连接 %s 不存在", id)
 		}
 		eff := tools.EffectiveAI(c, s.conns.Access(ctx, owner, c), nil, false, allowFull)

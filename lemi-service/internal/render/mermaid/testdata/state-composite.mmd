@@ -1,0 +1,26 @@
+stateDiagram-v2
+    state "等待支付" as Pending
+    [*] --> Pending
+    Pending --> Paid : 支付成功
+    Pending --> Cancelled : 超时
+    state Paid {
+        [*] --> Packing
+        Packing --> Shipping : 出库
+        Shipping --> [*]
+    }
+    Paid --> Done
+    state check <<choice>>
+    Done --> check
+    check --> Review : 有差评
+    check --> [*] : 无差评
+    state fork_state <<fork>>
+    Review --> fork_state
+    fork_state --> Refund
+    fork_state --> Reply
+    state join_state <<join>>
+    Refund --> join_state
+    Reply --> join_state
+    join_state --> [*]
+    note right of Pending : 15 分钟内未支付自动取消
+    Cancelled : 订单关闭
+    Cancelled : 释放库存

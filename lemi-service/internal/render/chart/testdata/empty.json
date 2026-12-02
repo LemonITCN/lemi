@@ -1,0 +1,38 @@
+{
+ "id": "01testchart0000000000000000",
+ "kind": "echarts",
+ "title": "",
+ "option": {
+  "title": {
+   "text": "没有数据"
+  },
+  "legend": {},
+  "tooltip": {
+   "trigger": "axis"
+  },
+  "dataset": {
+   "source": [
+    [
+     "month",
+     "sales"
+    ]
+   ]
+  },
+  "xAxis": {
+   "type": "category"
+  },
+  "yAxis": {},
+  "series": [
+   {
+    "type": "line",
+    "name": "sales",
+    "encode": {
+     "x": "month",
+     "y": "sales"
+    }
+   }
+  ]
+ },
+ "gl": false,
+ "rows": 0
+}
