@@ -18,6 +18,7 @@ use crate::core::api;
 use crate::core::ctx::ctx;
 use crate::core::rpc::{call, rpc};
 use crate::core::strings;
+use crate::core::tr;
 use crate::widgets::lemi_block::ChartBox;
 use crate::widgets::markdown::MarkdownView;
 use crate::widgets::util;
@@ -204,7 +205,6 @@ fn test_window(title: &str, width: i32, height: i32, child: &impl IsA<gtk::Widge
 pub async fn run(main: Rc<MainWindow>, out: PathBuf, data: PathBuf) {
     let started = Instant::now();
     let _ = std::fs::create_dir_all(&out);
-    crate::features::agent::set_selftest(true);
     let mut rep = Report::new(out.clone());
     main.window.set_default_size(1280, 800);
     main.window.unmaximize();
@@ -345,8 +345,31 @@ pub async fn run(main: Rc<MainWindow>, out: PathBuf, data: PathBuf) {
     // 文件操作（§7）
     file_checks(&mut rep, &main, &seed, &conn, &db).await;
 
+    // 连接表单（按驱动 Info.form 通用渲染）：编辑示例库
+    crate::features::connection::open_dialog(SERVER, &ws, Some(conn.clone()), "");
+    let prefix = format!("{} · ", tr("conn.editTitle"));
+    let p2 = prefix.clone();
+    let found = wait_until(8, move || {
+        gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<gtk::Window>().ok()).any(|w| w.is_visible() && w.title().map(|t| t.starts_with(&p2)).unwrap_or(false))
+    })
+    .await;
+    match gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<gtk::Window>().ok()).find(|w| w.is_visible() && w.title().map(|t| t.starts_with(&prefix)).unwrap_or(false)) {
+        Some(win) if found => {
+            settle(win.upcast_ref(), 600).await;
+            rep.shot("connection-dialog", &win, None).await;
+            win.close();
+        }
+        _ => rep.shot("connection-dialog", &main.window, Some("connection dialog did not open".into())).await,
+    }
+
+    // 本机 SQLite 文件（§5.3）：就地新建一个空库并在对象树里展开
+    local_sqlite_check(&mut rep, &main, &ws).await;
+
     // 远程服务器：本机打开对外服务、建管理员，再把它当远程服务器添加并走完整的登录界面（含绑定两步验证）
     remote_phase(&mut rep, &main).await;
+
+    // 核心崩溃：显示提示条，点「重新启动」后重新握手（§2.1）
+    core_crash_check(&mut rep, &main).await;
 
     // 设置各页
     if let Some((win, stack)) = crate::features::settings::window_for_selftest() {
@@ -479,6 +502,66 @@ async fn file_checks(rep: &mut Report, main: &Rc<MainWindow>, seed: &Value, conn
         }),
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// §5.3：用 file_mode = local_path 就地新建一个 SQLite 库（文件不存在时内核建空库），能列出对象即算通过。
+async fn local_sqlite_check(rep: &mut Report, main: &Rc<MainWindow>, ws: &str) {
+    let dir = std::env::temp_dir().join(format!("lemi-selftest-sqlite-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("local.sqlite");
+    let body = json!({"name": "local.sqlite", "driver": "sqlite", "params": {"file_mode": "local_path", "path": path}, "network": {}, "ai_level": "read", "ai_allow": [], "env": "", "folder": "", "color": "", "read_only": false, "notes": ""});
+    let r = match api::post(SERVER, &format!("/workspaces/{}/connections", api::enc(ws)), body).await {
+        Ok(v) => {
+            let id = api::s(v.get("connection").unwrap_or(&v), "id").to_string();
+            ctx().invalidate_conns(SERVER);
+            match api::get(SERVER, &format!("/connections/{}/nav", api::enc(&id))).await {
+                Ok(n) if path.exists() => {
+                    main.sidebar.explorer.reload_workspace(SERVER, ws);
+                    main.sidebar.explorer.reveal_connection(SERVER, ws, &id);
+                    Ok(format!("{} nodes", api::arr(&n, "nodes").len()))
+                }
+                Ok(_) => Err("connection created but the file was not created on disk".to_string()),
+                Err(e) => Err(format!("nav: {}", err_text(e))),
+            }
+        }
+        Err(e) => Err(err_text(e)),
+    };
+    rep.check("sqlite.local_path", r);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 杀掉核心进程，等界面显示「核心已退出」，再点提示条上的「重新启动」。
+async fn core_crash_check(rep: &mut Report, main: &Rc<MainWindow>) {
+    let Some(pid) = rpc().child_pid() else {
+        rep.check("core.restart", Err("no core process".into()));
+        return;
+    };
+    unsafe {
+        libc::kill(pid as libc::pid_t, libc::SIGKILL);
+    }
+    let m2 = main.clone();
+    if !wait_until(10, move || m2.banner_shown()).await {
+        rep.check("core.restart", Err("no banner after the core was killed".into()));
+        return;
+    }
+    settle(main.window.upcast_ref(), 400).await;
+    rep.shot("core-exited", &main.window, None).await;
+    let label = tr("client.core.restart");
+    let Some(btn) = find_all::<gtk::Button>(main.window.upcast_ref()).into_iter().find(|b| b.label().as_deref() == Some(label.as_str())) else {
+        rep.check("core.restart", Err("restart button not found".into()));
+        return;
+    };
+    btn.emit_clicked();
+    let m2 = main.clone();
+    let ok = wait_until(30, move || !m2.banner_shown() && ctx().server(SERVER).map(|s| s.state == "connected").unwrap_or(false)).await;
+    let api_ok = api::get(SERVER, "/me").await.is_ok();
+    rep.check(
+        "core.restart",
+        if ok && api_ok { Ok(format!("pid {} -> {}", pid, rpc().child_pid().unwrap_or(0))) } else { Err(format!("banner {} api {}", main.banner_shown(), api_ok)) },
+    );
+    settle(main.window.upcast_ref(), 1500).await;
+    main.sidebar.explorer.expand_for_selftest().await;
+    rep.shot("core-restarted", &main.window, None).await;
 }
 
 /// 找某种控件（深度优先，按出现顺序）。
@@ -626,6 +709,10 @@ async fn remote_phase(rep: &mut Report, main: &Rc<MainWindow>) {
     );
     settle(main.window.upcast_ref(), 800).await;
     rep.shot("remote-logged-out", &main.window, None).await;
+    // 移除服务器（之后核心重启时对外服务换了端口，留着它只会一直连不上）
+    let r = call("servers.remove", json!({"id": id})).await;
+    let _ = ctx().reload_servers().await;
+    rep.check("servers.remove", r.map_err(err_text).and_then(|_| if ctx().server(&id).is_none() { Ok("removed".into()) } else { Err("still listed".into()) }));
 }
 
 // ---------- 两步验证码（RFC 6238，自测里给自己算验证码用） ----------

@@ -15,7 +15,7 @@ use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, StructureBuilder, Type, Value};
 
 use crate::core::ctx::ctx;
-use crate::core::{icons, palette, tr};
+use crate::core::{icons, tr};
 
 static AVAILABLE: AtomicBool = AtomicBool::new(false);
 
@@ -87,7 +87,8 @@ impl Item {
     }
     #[zbus(property)]
     fn icon_name(&self) -> String {
-        String::new()
+        // 装了 deb / rpm 时托盘可以直接用主题里的程序图标；同时给出位图，解压版也有图标
+        crate::app::APP_ID.to_string()
     }
     #[zbus(property)]
     fn icon_pixmap(&self) -> Vec<(i32, i32, Vec<u8>)> {
@@ -262,12 +263,7 @@ fn snapshot(rev: u32) -> TrayState {
     let on = svc.get("enabled").and_then(Json::as_bool).unwrap_or(false);
     let url = svc.get("urls").and_then(Json::as_array).and_then(|a| a.first()).and_then(Json::as_str).unwrap_or("").to_string();
     let running = crate::app::main().map(|m| if m.ai.is_running() { 1 } else { 0 }).unwrap_or(0);
-    let accent = palette::color("accent");
-    let white = gtk::gdk::RGBA::new(1.0, 1.0, 1.0, 1.0);
-    let pixmaps = [16, 22, 24, 32, 48]
-        .iter()
-        .filter_map(|&s| icons::render_argb(if icons::has("logo") { "logo" } else { "database" }, s, &white, Some(&accent)).map(|d| (s, s, d)))
-        .collect();
+    let pixmaps = [16, 22, 24, 32, 48, 64].iter().filter_map(|&s| icons::brand_argb(s).map(|d| (s, s, d))).collect();
     TrayState {
         title: "Lemi".into(),
         tooltip: if on { format!("{}\n{url}", tr("service.enabled")) } else { tr("service.disabled") },

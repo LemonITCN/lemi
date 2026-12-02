@@ -234,6 +234,8 @@ pub struct Conn {
     pub params: Value,
     pub network: Value,
     pub secrets_set: Vec<String>,
+    /// 本机文件连接（desktop.md §5.3）：只在本机界面可用
+    pub local_only: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }

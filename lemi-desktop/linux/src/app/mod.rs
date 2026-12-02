@@ -49,5 +49,9 @@ pub fn refresh_tabs() {
     }
 }
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// 版本号：打包时由构建脚本经环境变量 LEMI_VERSION 传入，开发构建用 Cargo.toml 里的。
+pub const VERSION: &str = match option_env!("LEMI_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
 pub const APP_ID: &str = "cn.lemonit.Lemi";

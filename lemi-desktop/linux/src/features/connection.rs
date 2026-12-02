@@ -35,7 +35,7 @@ impl SqlitePicker {
         let is_local = ctx().server(server).map(|s| s.is_local()).unwrap_or(false);
         let mut opts: Vec<(&str, String)> = vec![("upload", tr("conn.sqliteUploaded")), ("server", tr("conn.sqliteServer"))];
         if is_local {
-            opts.insert(0, ("local", tr("linux.conn.sqliteLocal")));
+            opts.insert(0, ("local", tr("client.local_file")));
         }
         let initial = if !local_path.is_empty() {
             "local"
@@ -56,12 +56,15 @@ impl SqlitePicker {
         stack.set_vhomogeneous(false);
         let uploads = util::vbox(4);
         let server_files = util::vbox(4);
-        let local_box = util::hbox(6);
-        let local_path_e = util::entry(local_path, "/home/…/data.sqlite");
+        let local_box = util::vbox(4);
+        let local_row = util::hbox(6);
+        let local_path_e = util::entry(local_path, &tr("client.local_file_path"));
         local_path_e.set_hexpand(true);
         let browse = util::button(Some("folder"), &tr("linux.form.chooseFile"));
-        local_box.append(&local_path_e);
-        local_box.append(&browse);
+        local_row.append(&local_path_e);
+        local_row.append(&browse);
+        local_box.append(&local_row);
+        local_box.append(&util::muted(&tr("client.local_file_desc")));
         let up_sw = gtk::ScrolledWindow::new();
         up_sw.set_child(Some(&uploads));
         up_sw.set_max_content_height(200);
@@ -91,7 +94,8 @@ impl SqlitePicker {
                 let e = e.clone();
                 let parent = util::root_window(b);
                 glib::spawn_future_local(async move {
-                    if let Some(path) = dialogs::open_file(parent.as_ref(), &tr("linux.conn.sqliteLocal"), &[("SQLite", &["*.sqlite", "*.sqlite3", "*.db", "*.db3"])]).await {
+                    let (fs, fa) = sqlite_filter_names();
+                    if let Some(path) = dialogs::open_file(parent.as_ref(), &tr("client.open_sqlite_title"), &[(&fs, SQLITE_GLOBS), (&fa, &["*"])]).await {
                         e.set_text(&path.to_string_lossy());
                     }
                 });
@@ -748,11 +752,36 @@ async fn test(st: &Rc<DialogState>, msg: &gtk::Label, stack: &gtk::Stack) {
 }
 
 /// 打开电脑上的 SQLite 文件（§5.3）：在本机建（或复用同路径的）连接并在对象树里展开。
+const SQLITE_GLOBS: &[&str] = &["*.sqlite", "*.sqlite3", "*.db", "*.db3"];
+
+/// SQLite 文件对话框的两个过滤器名称（SQLite 数据库、所有文件）。
+fn sqlite_filter_names() -> (String, String) {
+    (tr("client.sqlite_filter"), tr("client.all_files"))
+}
+
+/// 「打开 / 新建 SQLite 文件」菜单：选好路径后就地建（或复用）本机连接（§5.3）。
+pub fn open_sqlite_dialog(create: bool) {
+    glib::spawn_future_local(async move {
+        let parent = crate::app::main_window();
+        let (fs, fa) = sqlite_filter_names();
+        let filters: [(&str, &[&str]); 2] = [(&fs, SQLITE_GLOBS), (&fa, &["*"])];
+        let path = if create {
+            dialogs::save_file(parent.as_ref(), &tr("client.new_sqlite_title"), "data.sqlite", &filters).await
+        } else {
+            dialogs::open_file(parent.as_ref(), &tr("client.open_sqlite_title"), &filters).await
+        };
+        if let Some(p) = path {
+            open_sqlite_file(p);
+        }
+    });
+}
+
+/// 就地打开本机的 SQLite 文件：同一路径已有本机连接就复用，否则新建（file_mode = local_path），然后在对象树里展开它。
 pub fn open_sqlite_file(path: PathBuf) {
     glib::spawn_future_local(async move {
         let Some(s) = ctx().server("local") else { return };
         let Some(ws) = s.workspaces().into_iter().find(|w| w.my_role == "owner").or_else(|| s.workspaces().into_iter().next()) else { return };
-        let p = path.to_string_lossy().to_string();
+        let p = std::fs::canonicalize(&path).unwrap_or(path.clone()).to_string_lossy().to_string();
         let list = match ctx().load_conns("local", &ws.id).await {
             Ok(l) => l,
             Err(e) => {
@@ -760,22 +789,25 @@ pub fn open_sqlite_file(path: PathBuf) {
                 return;
             }
         };
-        if let Some(c) = list.conns.iter().find(|c| c.driver == "sqlite" && c.params.get("path").and_then(Value::as_str) == Some(p.as_str())) {
-            crate::features::console::open("local", c, "main", "", false);
+        let reveal = |conn_id: &str| {
+            if let Some(m) = crate::app::main() {
+                m.sidebar.explorer.reload_workspace("local", &ws.id);
+                m.sidebar.explorer.reveal_connection("local", &ws.id, conn_id);
+            }
+        };
+        if let Some(c) = list.conns.iter().find(|c| c.driver == "sqlite" && api::s(&c.params, "file_mode") == "local_path" && api::s(&c.params, "path") == p) {
+            util::toast_info(&tr("client.sqlite_reused"));
+            reveal(&c.id);
             return;
         }
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "SQLite".into());
-        let body = json!({"name": name, "driver": "sqlite", "params": {"file_mode": "local_path", "path": p, "file": ""}, "network": {}, "ai_level": "read", "ai_allow": [], "env": "", "folder": "", "color": "", "read_only": false, "notes": ""});
+        let body = json!({"name": name, "driver": "sqlite", "params": {"file_mode": "local_path", "path": p}, "network": {}, "ai_level": "read", "ai_allow": [], "env": "", "folder": "", "color": "", "read_only": false, "notes": ""});
         match api::post("local", &format!("/workspaces/{}/connections", api::enc(&ws.id)), body).await {
             Ok(v) => {
-                if let Some(m) = crate::app::main() {
-                    m.sidebar.explorer.reload_workspace("local", &ws.id);
-                }
-                if let Ok(c) = serde_json::from_value::<Conn>(v.get("connection").cloned().unwrap_or(v)) {
-                    if !c.id.is_empty() {
-                        crate::features::console::open("local", &c, "main", "", false);
-                    }
-                }
+                ctx().invalidate_conns("local");
+                let id = api::s(v.get("connection").unwrap_or(&v), "id").to_string();
+                util::toast_ok(&crate::trf!("client.sqlite_opened", name = name));
+                reveal(&id);
             }
             Err(e) => util::toast_error(&e.text()),
         }

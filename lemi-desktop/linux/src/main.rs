@@ -7,6 +7,7 @@
 //! 用法：
 //!   Lemi [文件…]                打开 .sql 或 SQLite 数据库文件（已运行时交给运行中的实例）
 //!   Lemi --selftest <输出目录>   离屏把各主要页面渲染成 PNG 并写 report.json（§10）
+//!   Lemi --lang zh-CN|en        这次启动用的界面语言（不改客户端设置；自测用）
 //!   Lemi --version
 
 #![allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -35,6 +36,12 @@ fn main() -> gtk::glib::ExitCode {
                 }
             },
             s if s.starts_with("--selftest=") => opts.selftest = Some(PathBuf::from(&s["--selftest=".len()..])),
+            "--lang" => {
+                if let Some(l) = args.next() {
+                    core::strings::set_lang_override(&l);
+                }
+            }
+            s if s.starts_with("--lang=") => core::strings::set_lang_override(&s["--lang=".len()..]),
             s if s.starts_with('-') => {}
             file => opts.files.push(file.to_string()),
         }

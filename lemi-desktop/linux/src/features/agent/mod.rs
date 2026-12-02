@@ -27,12 +27,6 @@ use crate::widgets::{dialogs, lemi_block, util};
 
 thread_local! {
     static PANEL: RefCell<Weak<AgentPanel>> = const { RefCell::new(Weak::new()) };
-    static SELFTEST: Cell<bool> = const { Cell::new(false) };
-}
-
-/// 自测：没有配置模型供应商时也显示会话（回放的对话不需要模型）。
-pub fn set_selftest(on: bool) {
-    SELFTEST.with(|s| s.set(on));
 }
 
 /// 运行事件（由应用的事件分派调用）。
@@ -477,7 +471,7 @@ impl AgentPanel {
             Ok(v) => {
                 self.models.replace(api::arr(&v, "models").to_vec());
                 self.default_model.replace(api::s(&v, "default").to_string());
-                let configured = v.get("configured").and_then(Value::as_bool).unwrap_or(true) || SELFTEST.with(|s| s.get());
+                let configured = v.get("configured").and_then(Value::as_bool).unwrap_or(true);
                 self.configured.set(configured);
                 if !configured {
                     self.block("plug", &tr("agent.notConfigured"));

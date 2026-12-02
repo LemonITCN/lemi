@@ -116,6 +116,10 @@ impl ErdPage {
         view.area.set_hexpand(true);
         paned.set_end_child(Some(&view.area));
         paned.set_position(240);
+        // 侧栏保持宽度、不被压到最小宽度以下（否则左边被裁掉），变窄时缩画布
+        paned.set_resize_start_child(false);
+        paned.set_shrink_start_child(false);
+        paned.set_shrink_end_child(true);
         paned.set_vexpand(true);
         root.append(&paned);
         let page = Rc::new(ErdPage {

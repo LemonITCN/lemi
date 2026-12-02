@@ -300,6 +300,11 @@ impl Rpc {
     }
 
     /// 最近的核心标准错误输出（崩溃提示、诊断用）。
+    /// 核心进程号（自测模拟崩溃用）。
+    pub fn child_pid(&self) -> Option<u32> {
+        self.child.borrow().as_ref().map(|c| c.id())
+    }
+
     pub fn stderr_tail(&self) -> String {
         self.stderr_tail.lock().map(|t| t.iter().cloned().collect::<Vec<_>>().join("\n")).unwrap_or_default()
     }

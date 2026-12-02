@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk::prelude::*;
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
 use serde_json::{json, Value};
 
 use super::sidebar::Sidebar;
@@ -123,6 +123,40 @@ impl MainWindow {
         toasts.set_can_target(false);
         overlay.add_overlay(&toasts);
         util::set_toast_area(&toasts);
+        // 把 SQLite / .sql 文件拖进窗口即可打开（§5.3）
+        let drop_hint = gtk::Label::new(Some(&tr("client.drop_release")));
+        drop_hint.add_css_class("lemi-drop-hint");
+        drop_hint.set_halign(gtk::Align::Center);
+        drop_hint.set_valign(gtk::Align::Center);
+        drop_hint.set_can_target(false);
+        drop_hint.set_visible(false);
+        overlay.add_overlay(&drop_hint);
+        let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
+        {
+            let h = drop_hint.clone();
+            drop.connect_enter(move |_, _, _| {
+                h.set_visible(true);
+                gdk::DragAction::COPY
+            });
+            let h = drop_hint.clone();
+            drop.connect_leave(move |_| h.set_visible(false));
+            let h = drop_hint.clone();
+            drop.connect_drop(move |_, v, _, _| {
+                h.set_visible(false);
+                let Ok(list) = v.get::<gdk::FileList>() else { return false };
+                let mut any = false;
+                for f in list.files() {
+                    if let Some(p) = f.path() {
+                        any |= super::application::open_dropped(p);
+                    }
+                }
+                if !any {
+                    util::toast_error(&tr("client.drop_unsupported"));
+                }
+                any
+            });
+        }
+        overlay.add_controller(drop);
         window.set_child(Some(&overlay));
 
         let mw = Rc::new(MainWindow {
@@ -252,6 +286,8 @@ impl MainWindow {
         };
         add("new-console", Box::new(|m| m.sidebar.explorer.new_console_for_selection()));
         add("open-sql", Box::new(|_| crate::features::console::open_sql_dialog()));
+        add("open-sqlite", Box::new(|_| crate::features::connection::open_sqlite_dialog(false)));
+        add("new-sqlite", Box::new(|_| crate::features::connection::open_sqlite_dialog(true)));
         add("add-server", Box::new(|_| crate::features::servers::add_server_dialog()));
         add("new-connection", Box::new(|m| m.sidebar.explorer.new_connection_for_selection()));
         add("settings", Box::new(|_| crate::features::settings::open(None)));
@@ -321,6 +357,11 @@ impl MainWindow {
         self.subtitle.set_text(&parts.join(" / "));
         self.subtitle.set_visible(!parts.is_empty());
         self.window.set_title(Some(&if parts.is_empty() { "Lemi".to_string() } else { format!("{title} — {}", parts.join(" / ")) }));
+    }
+
+    /// 顶部提示条是否显示着（自测用）。
+    pub fn banner_shown(&self) -> bool {
+        self.banner.reveals_child()
     }
 
     /// 核心意外退出：顶部提示，可重启。
@@ -421,6 +462,8 @@ fn main_menu() -> gio::Menu {
     let s1 = gio::Menu::new();
     s1.append(Some(&tr("explorer.newConsole")), Some("app.new-console"));
     s1.append(Some(&tr("menu.open_file")), Some("app.open-sql"));
+    s1.append(Some(&tr("client.open_sqlite")), Some("app.open-sqlite"));
+    s1.append(Some(&tr("client.new_sqlite")), Some("app.new-sqlite"));
     menu.append_section(None, &s1);
     let s2 = gio::Menu::new();
     s2.append(Some(&tr("server.add")), Some("app.add-server"));

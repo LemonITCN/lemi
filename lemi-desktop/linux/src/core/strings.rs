@@ -16,8 +16,23 @@ thread_local! {
     static MISSING: RefCell<BTreeSet<String>> = const { RefCell::new(BTreeSet::new()) };
 }
 
-/// 系统语言：中文环境用 zh-CN，其余 en（§8.1）。
+static LANG_OVERRIDE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// 命令行 `--lang` 指定的界面语言（只影响这次启动）。
+pub fn set_lang_override(lang: &str) {
+    let l = if lang.to_ascii_lowercase().starts_with("zh") { "zh-CN" } else { "en" };
+    let _ = LANG_OVERRIDE.set(l.to_string());
+}
+
+pub fn lang_override() -> Option<String> {
+    LANG_OVERRIDE.get().cloned()
+}
+
+/// 系统语言：中文环境用 zh-CN，其余 en（§8.1）。命令行指定了 `--lang` 时以它为准。
 pub fn system_lang() -> String {
+    if let Some(l) = lang_override() {
+        return l;
+    }
     for var in ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(v) = std::env::var(var) {
             let v = v.trim();

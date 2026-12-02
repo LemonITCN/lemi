@@ -44,6 +44,8 @@ fn os_version() -> String {
 }
 
 pub fn run(opts: Options) -> glib::ExitCode {
+    glib::set_prgname(Some(APP_ID));
+    glib::set_application_name("Lemi");
     let mut flags = gio::ApplicationFlags::HANDLES_OPEN;
     if opts.selftest.is_some() {
         flags |= gio::ApplicationFlags::NON_UNIQUE;
@@ -52,6 +54,16 @@ pub fn run(opts: Options) -> glib::ExitCode {
     app.connect_startup(|_| {
         theme::init();
         theme::reload_css();
+        // 解压版（tar.gz）的图标在程序旁边的 share/icons 里；系统安装版在 hicolor 主题里
+        if let (Some(display), Ok(exe)) = (gtk::gdk::Display::default(), std::env::current_exe()) {
+            if let Some(dir) = exe.parent() {
+                let icons = dir.join("share/icons");
+                if icons.is_dir() {
+                    gtk::IconTheme::for_display(&display).add_search_path(icons);
+                }
+            }
+        }
+        gtk::Window::set_default_icon_name(APP_ID);
     });
     {
         let opts = opts.clone();
@@ -178,8 +190,14 @@ fn show_boot_error(win: &gtk::ApplicationWindow, bx: &gtk::Box, err: &str, app: 
     win.present();
 }
 
+thread_local! {
+    /// 这次运行用的数据目录（自测用临时目录）；核心崩溃后按同一个目录重启。
+    static BOOT_DATA: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
 /// 拉起核心并完成握手；成功后文案、图标、颜色表、设置、服务器清单都已就绪。
 pub async fn boot(data: Option<PathBuf>) -> Result<(), String> {
+    BOOT_DATA.with(|d| *d.borrow_mut() = data.clone());
     let lang = strings::system_lang();
     // 核心起不来时（例如数据目录被另一个核心占用）会先发 core.fatal 再退出
     let fatal: Rc<std::cell::RefCell<Option<String>>> = Rc::new(std::cell::RefCell::new(None));
@@ -216,7 +234,8 @@ pub async fn boot(data: Option<PathBuf>) -> Result<(), String> {
     c.set_servers(hello.get("servers").unwrap_or(&Value::Null));
     apply_appearance(&settings);
     // 生效的界面语言以 hello 返回的为准（客户端设置 > 系统语言）
-    let lang = hello.get("lang").and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from).unwrap_or(lang);
+    // 命令行的 --lang 只管这次启动，优先于客户端设置
+    let lang = strings::lang_override().or_else(|| hello.get("lang").and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from)).unwrap_or(lang);
     // 三个请求同时发出再依次等待
     let (_, fs) = rpc().call_with_id("core.strings", json!({"lang": lang}));
     let (_, fi) = rpc().call_with_id("core.icons", json!({}));
@@ -333,19 +352,30 @@ fn wire_events(main: &Rc<MainWindow>) {
 
 /// 重启核心（崩溃后）：重新握手，刷新服务器与对象树。
 pub async fn restart_core() -> Result<(), String> {
-    let data = data_dir();
+    let data = BOOT_DATA.with(|d| d.borrow().clone()).unwrap_or_else(data_dir);
     boot(Some(data)).await?;
     ctx().notify(Topic::Servers);
     Ok(())
 }
 
-/// 命令行或第二个实例交来的文件：.sql 在控制台打开，SQLite 数据库文件上传到本机后建连接。
+/// 命令行、第二个实例或「打开方式」交来的文件：.sql 在控制台打开，SQLite 数据库文件就地建（或复用）本机连接（§5.3）。
 pub fn open_path(p: PathBuf) {
+    if !open_dropped(p.clone()) {
+        crate::widgets::util::toast_error(&tr("client.drop_unsupported"));
+    }
+}
+
+/// 按扩展名打开一个文件；认不出的返回 false。
+pub fn open_dropped(p: PathBuf) -> bool {
     let name = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     let lower = name.to_lowercase();
-    if lower.ends_with(".sql") || lower.ends_with(".txt") {
+    if lower.ends_with(".sql") {
         crate::features::console::open_sql_file(p);
+        true
     } else if lower.ends_with(".db") || lower.ends_with(".sqlite") || lower.ends_with(".sqlite3") || lower.ends_with(".db3") {
         crate::features::connection::open_sqlite_file(p);
+        true
+    } else {
+        false
     }
 }

@@ -296,6 +296,7 @@ fn build_css() -> String {
 menubutton.lemi-info-tip > button {{ min-width: 18px; min-height: 18px; padding: 0; margin: 0 2px; border-radius: 9px; color: {text2}; }}
 menubutton.lemi-info-tip > button:hover {{ color: {accent}; }}
 .lemi-placeholder {{ color: alpha({text2}, 0.8); }}
+.lemi-drop-hint {{ background: {soft}; color: {accent}; border: 2px dashed {accent}; border-radius: 12px; padding: 18px 28px; font-weight: bold; }}
 "#,
         up = palette::css("health.up"),
         down = palette::css("health.down"),

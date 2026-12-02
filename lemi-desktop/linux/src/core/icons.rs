@@ -237,35 +237,54 @@ impl IconPaintable {
     }
 }
 
-/// 图标渲染成 ARGB32 位图（托盘 StatusNotifierItem 的 IconPixmap 用）。返回网络字节序的 ARGB。
-pub fn render_argb(name: &str, size: i32, fg: &gdk::RGBA, bg: Option<&gdk::RGBA>) -> Option<Vec<u8>> {
-    let mut surf = cairo::ImageSurface::create(cairo::Format::ARgb32, size, size).ok()?;
-    {
-        let cr = cairo::Context::new(&surf).ok()?;
-        if let Some(bg) = bg {
-            cr.set_source_rgba(bg.red() as f64, bg.green() as f64, bg.blue() as f64, bg.alpha() as f64);
-            let r = size as f64 * 0.22;
-            rounded_rect(&cr, 0.0, 0.0, size as f64, size as f64, r);
-            let _ = cr.fill();
-            let pad = size as f64 * 0.16;
-            draw(&cr, name, pad, pad, size as f64 - pad * 2.0, fg);
-        } else {
-            draw(&cr, name, 0.0, 0.0, size as f64, fg);
-        }
-    }
+/// cairo 的 ARGB32（本机字节序的 32 位整数，小端即 B G R A）转成网络字节序的 A R G B（StatusNotifierItem 用）。
+fn surface_argb(mut surf: cairo::ImageSurface, size: i32) -> Option<Vec<u8>> {
     surf.flush();
     let stride = surf.stride() as usize;
     let data = surf.data().ok()?;
     let mut out = Vec::with_capacity((size * size * 4) as usize);
     for y in 0..size as usize {
         for x in 0..size as usize {
-            // cairo ARGB32 是本机字节序的 32 位整数（小端：B G R A），转成网络字节序 A R G B
             let i = y * stride + x * 4;
-            let (b, g, r, a) = (data[i], data[i + 1], data[i + 2], data[i + 3]);
-            out.extend_from_slice(&[a, r, g, b]);
+            let px = u32::from_ne_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
+            out.extend_from_slice(&px.to_be_bytes());
         }
     }
     Some(out)
+}
+
+/// 程序标志（与网页版 favicon 同一个图形：深色圆角底 + 柠檬黄绿的数据库圆柱），托盘图标用。
+pub fn brand_argb(size: i32) -> Option<Vec<u8>> {
+    let surf = cairo::ImageSurface::create(cairo::Format::ARgb32, size, size).ok()?;
+    {
+        let cr = cairo::Context::new(&surf).ok()?;
+        cr.scale(size as f64 / 64.0, size as f64 / 64.0);
+        cr.set_source_rgb(0x1b as f64 / 255.0, 0x1f as f64 / 255.0, 0x24 as f64 / 255.0);
+        rounded_rect(&cr, 0.0, 0.0, 64.0, 64.0, 14.0);
+        let _ = cr.fill();
+        cr.set_source_rgb(0xc6 as f64 / 255.0, 0xe0 as f64 / 255.0, 0x4a as f64 / 255.0);
+        cr.set_line_width(4.0);
+        // 顶面椭圆
+        let _ = cr.save();
+        cr.translate(32.0, 18.0);
+        cr.scale(16.0, 6.0);
+        cr.arc(0.0, 0.0, 1.0, 0.0, std::f64::consts::TAU);
+        let _ = cr.restore();
+        let _ = cr.stroke();
+        // 侧面与底：M16 18 v28 c0 3.3 7.2 6 16 6 s16-2.7 16-6 V18
+        cr.move_to(16.0, 18.0);
+        cr.line_to(16.0, 46.0);
+        cr.curve_to(16.0, 49.3, 23.2, 52.0, 32.0, 52.0);
+        cr.curve_to(40.8, 52.0, 48.0, 49.3, 48.0, 46.0);
+        cr.line_to(48.0, 18.0);
+        let _ = cr.stroke();
+        // 中间的弧：M16 32 c0 3.3 7.2 6 16 6 s16-2.7 16-6
+        cr.move_to(16.0, 32.0);
+        cr.curve_to(16.0, 35.3, 23.2, 38.0, 32.0, 38.0);
+        cr.curve_to(40.8, 38.0, 48.0, 35.3, 48.0, 32.0);
+        let _ = cr.stroke();
+    }
+    surface_argb(surf, size)
 }
 
 pub fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
