@@ -61,38 +61,46 @@
   `client_encoding=UTF8`，以及表单里的 `search_path`、`TimeZone`；连接设为只读时另加 `default_transaction_read_only=on`。
   `search_path` 与时区先做字符白名单检查再放进启动参数。
 
-## 3. 层级映射
+## 3. 层级映射与对象树
 
 | Lemi | PostgreSQL |
 |---|---|
-| catalog | 数据库（`pg_database`）。不同数据库不能跨库查询，每个 catalog 一组独立连接池（池的键由主干决定） |
+| catalog | 数据库（`pg_database`）。不同数据库不能跨库查询，每个 catalog 一组独立连接池（主干按 `PoolKey{连接, catalog, 只读池}`） |
 | db | 模式（schema） |
 | table | 表 / 分区表 / 外部表 / 视图 / 物化视图 等对象名 |
 
+- 驱动描述：`levels = {catalog: 数据库, db: 模式, table: 表}`（英文 Database / Schema / Table）；`Driver.DefaultCatalog(params)`
+  实现 `driver.CatalogDriver`，返回连接设置里的默认数据库（没填为 `postgres`），主干据此把「空 catalog」与「默认库的名字」
+  归为同一组连接池。驱动 `Open` 读 `ConnConfig.Catalog`，空时连默认库。
 - `Databases()`：当前 catalog 里的模式，排除 `pg_toast*`、`pg_temp_*`；`pg_catalog`、`information_schema` 标为系统。
-  带表数量与总大小。
-- 全部数据库：驱动的 `*postgres.Conn` 实现 `CatalogLister`（供 /nav 适配器用，接口由主干定义，签名如下）：
-
-  ```go
-  // CatalogLister 列出服务器上的全部数据库（PostgreSQL 的 catalog）。
-  type CatalogLister interface {
-      Catalogs(ctx context.Context) ([]driver.DatabaseInfo, error)
-  }
-  ```
-
-  返回 `datallowconn` 且非模板库，`Charset` = 编码，`Collation` = `datcollate`，有 CONNECT 权限时带 `SizeBytes`。
-  另有 `ShowAllDatabases() bool`（表单开关）与 `Catalog() string`（本连接实际连的库）。
+  带表数量与总大小。`Catalogs()`：服务器上 `datallowconn` 且非模板的数据库（编码、`datcollate`、有 CONNECT 权限时的大小）。
 - `Objects(db)`：`tables`（普通表、分区表的父表、外部表；分区子表不平铺，父表 `detail` 写「分区表 · N 个分区」）、
   `views`、`matviews`、`functions`（含聚合与窗口函数，`detail` 为参数列表）、`procedures`、`sequences`、`types`
   （枚举、组合、域、范围）、`extensions`（对象装在这个模式里的扩展）、`triggers`（不含内部触发器与分区继承来的触发器）；
   `events` 恒为空。新增的分组字段加在 `driver.ObjectList` 上（`omitempty`）。
-- 分区子表：`(*postgres.Conn).Partitions(ctx, schema, table)` 返回子分区（名称、`detail` = 分区边界），供 /nav 在表节点下展开。
-- 函数重名（重载）：对象名是函数名，`detail` 是参数列表；`DDL(kind=function, name)` 的 name 可以是 `函数名`（返回全部
-  重载）或 `函数名(参数类型列表)`（与 `pg_get_function_identity_arguments` 一致，只返回这一个）。触发器同理按
-  `表名.触发器名` 或只写触发器名。
+- 函数重名（重载）：`DDL(kind=function, name)` 的 name 可以是 `函数名`（返回全部重载）或 `函数名(参数类型列表)`
+  （`oidvectortypes`，只返回这一个）。触发器按 `表名.触发器名` 或只写触发器名。
 
-/nav 映射建议（由适配器实现）：根层按 `show_all_databases` 返回 catalog 节点或当前库的模式；模式下分组文件夹「表、视图、
-物化视图、函数、过程、序列、类型、触发器、扩展」；表节点可展开出分区；节点 `ref.catalog` 带库名。
+对象树（`(*postgres.Conn).Navigate`，实现 `driver.Navigator`）：
+
+| 请求 | 返回 |
+|---|---|
+| 根层（path 为空、不带 catalog） | 连接设置了「显示全部数据库」时是 catalog 节点（`kind=catalog`，`path` 为空、`ref.catalog` 为库名，展开时带着这个 catalog 再请求根层）；否则是默认库里的模式 |
+| 根层（带 catalog） | 那个数据库里的模式（`kind=database`，图标 `schema`），节点的 `ref.catalog` 与键都带上库名 |
+| `[模式]` | 分组文件夹：表、视图、物化视图、函数、过程、序列、类型、触发器、扩展（`group` 为 tables / views / matviews / functions / procedures / sequences / types / triggers / extensions），只列有对象的分组，带 `children` 与 `count`，一次取完一个模式 |
+| `[模式, 分组]` | 这个分组里的对象；分组不存在返回 404，模式不存在也返回 404 |
+| `[模式, "tables", 表]` | 分区表的子分区（`kind=partition`，`detail` 为分区边界，子分区本身也是分区表时可展开）；更深一级用 `[子分区的模式, "partitions", 子分区]` |
+
+- 节点键：带 catalog 时以库名开头（`库/模式/分组/对象`），否则为 `模式/分组/对象`，同一棵树里不会重复。函数与过程的键与
+  `ref.table` 是 `名字(参数类型)`（DDL 接口按它取单个重载），触发器的键是 `表.触发器`，触发器名在模式里重名时 `ref.table`
+  也写成 `表.触发器`。
+- 双击（`open`）：表、视图、物化视图、分区打开数据；其余打开定义（`ddl`）。动作（`actions`）：catalog 为 console、refresh；
+  模式为 console、refresh、erd、dump、run_sql_file、new_table；表为 data、console、design、ddl、export、dump、import、
+  copy_name、truncate、drop；视图为 data、console、ddl、export、dump、copy_name；物化视图与分区为 data、console、ddl、export、
+  copy_name；函数、过程、序列、类型、触发器、扩展为 ddl、copy_name。没有实现 `ObjectAdmin`（决定：物化视图、序列等的删除与
+  改名在控制台里做，对象树不给 `/actions` 的管理动作，免得为每种对象拼 DROP 语句）。
+- 网页版：关系库原有的节点（库、分组、表、视图、例程、触发器）沿用各模块登记的菜单，PostgreSQL 另有的节点（catalog、物化视图、
+  分区、序列、类型、扩展）按动作词表出菜单，`ddl` 动作打开定义标签。各模块的菜单把节点的 catalog 带进标签参数。
 
 ## 4. 类型 → kind 与单元格编码
 
@@ -259,42 +267,43 @@ DDL（`DDL(db, kind, name)`，kind：table、view、matview、function、procedu
 - 没有引擎、字符集；排序规则按列（`COLLATE`），只对字符串类型有效。`next.Checks == nil` 表示设计器没有改检查约束（不删除）。
 - 外键动作：NO ACTION / RESTRICT / CASCADE / SET NULL / SET DEFAULT。
 
-## 11. 服务器监控（`monitor`）
+## 11. 服务器监控（通用 `MonitorProvider`）
 
-| what | 内容 |
-|---|---|
-| processes | `pg_stat_activity`：`id`=pid、`user`、`host`（`地址:端口`，本地套接字为 `local`）、`db`、`command`（客户端为 `state`，后台进程为 `backend_type`）、`time`（活动中从 `query_start` 起、否则从 `state_change` 起的秒数）、`state`（`wait_event_type:wait_event`）、`info`（语句前 2000 字）、`application_name`、`backend_type`、`xact_start`、`backend_start`、`blocked_by`（`pg_blocking_pids`） |
-| kill | `query_only=true` → `pg_cancel_backend(pid)`，否则 `pg_terminate_backend(pid)`；返回 false 时报「没有权限或进程已结束」 |
-| status | 指标（全部为累计值或当前值的文本，界面按相邻两次差值算速率）：`uptime`（秒）、`connections`、`active`、`idle_in_transaction`、`waiting`（等锁）、`max_connections`、`xact_commit`、`xact_rollback`、`blks_read`、`blks_hit`、`tup_returned`、`tup_fetched`、`tup_inserted`、`tup_updated`、`tup_deleted`、`deadlocks`、`temp_files`、`temp_bytes`、`conflicts`、`db_size`（当前库字节）、`wal_bytes`（主库 WAL 位置，备库为空）、`in_recovery`（t/f）、`server_version_num`；曲线：TPS = Δ(xact_commit+xact_rollback)/Δt、缓存命中率 = Δblks_hit/(Δblks_hit+Δblks_read)、读行数/写行数每秒、连接数与活动连接数 |
-| variables | `pg_settings`：名称 → `setting` + 单位（例如 `128MB`） |
-| tables | 当前库按 `pg_total_relation_size` 排行：`db`（模式）、`name`、`engine`（访问方法）、`rows_est`（`reltuples`）、`data_bytes`（`pg_table_size`）、`index_bytes`、`total_bytes`、`dead_rows`（`n_dead_tup`）、`last_vacuum`、`last_analyze` |
-| slow | `pg_stat_statements`（当前库装了该扩展时；12 用 `total_time` 列，13+ 用 `total_exec_time`）：`db`、`query`、`calls`、`total_ms`、`avg_ms`、`max_ms`、`rows_sent`（rows）、`rows_examined`（shared_blks_hit+read）；没装时报「需要在 shared_preload_libraries 里加载并在当前库 CREATE EXTENSION pg_stat_statements」 |
+不实现 MySQL 专用的 `driver.Monitor`（`GET /monitor` 因此返回 `generic: true`），界面按分区元数据通用渲染（GenericMonitor）。
 
-## 12. 账号与权限（`users`）
-
-- 列表：`pg_roles`（不含 `pg_` 开头的内置角色）：`user`=角色名、`host` 为空、`locked` = 不能登录（NOLOGIN）、
-  `attrs`（SUPERUSER、CREATEDB、CREATEROLE、REPLICATION、BYPASSRLS、INHERIT、LOGIN、连接数上限）、`member_of`、`valid_until`。
-  `DBUser` 上新增这三个字段（`omitempty`）。
-- 权限（`Grants(user, "")`）：拼成可执行的 GRANT 语句列表：角色成员关系、库（CONNECT/CREATE/TEMPORARY）、模式（USAGE/CREATE）、
-  表/视图/序列（`aclexplode(relacl)`）、列级、函数 EXECUTE、默认权限（`pg_default_acl`）。只看当前库。
-- 生成语句（`UserSQL`，先预览再执行）：
-
-| op | 参数 | 语句 |
+| 分区 ID | 类型 | 内容 |
 |---|---|---|
-| create | user、password、attrs[]（LOGIN 默认有）、valid_until、conn_limit | `CREATE ROLE "x" WITH LOGIN … PASSWORD 'SCRAM-SHA-256$4096:…'` |
-| drop | user | `DROP ROLE "x"` |
-| password | user、password | `ALTER ROLE "x" WITH PASSWORD 'SCRAM-SHA-256$…'` |
-| lock / unlock | user | `ALTER ROLE "x" NOLOGIN` / `LOGIN` |
-| attrs | user、attrs[]（可带 NO 前缀） | `ALTER ROLE "x" WITH CREATEDB NOSUPERUSER …` |
-| grant / revoke | user、privileges[]、object（database / schema / table / all_tables / sequence / all_sequences / function / all_functions）、database（= 模式）、table、with_grant | `GRANT SELECT, INSERT ON TABLE "s"."t" TO "x" [WITH GRANT OPTION]` 等 |
-| member / unmember | user、role | `GRANT "role" TO "x"` / `REVOKE "role" FROM "x"` |
-| readonly | user、password、database（模式；`*` = 全部模式，需要 PG 14+ 的 `pg_read_all_data`） | `CREATE ROLE … LOGIN PASSWORD …`、`GRANT CONNECT ON DATABASE 当前库`、`GRANT USAGE ON SCHEMA`、`GRANT SELECT ON ALL TABLES IN SCHEMA`、`GRANT SELECT ON ALL SEQUENCES IN SCHEMA`、`ALTER DEFAULT PRIVILEGES IN SCHEMA … GRANT SELECT ON TABLES` |
+| processes（会话，只给连接管理者） | table，5 秒刷新，行键 `id` | `pg_stat_activity`：`id`=pid、`user`、`host`（`地址:端口`，本地套接字为 `local`）、`db`、`command`（客户端为 `state`，后台进程为 `backend_type`）、`time`（活动中从 `query_start` 起、否则从 `state_change` 起的秒数）、`state`（`wait_event_type:wait_event`）、`info`（语句前 2000 字）、`application_name`、`backend_type`、`blocked_by`（`pg_blocking_pids`）、`xact_start`。行动作：`cancel`（`pg_cancel_backend`）、`terminate`（`pg_terminate_backend`，危险），返回 false 时报「没有权限或进程已结束」 |
+| status（状态） | metrics，5 秒取样 | 曲线：提交/秒与回滚/秒（`xact_commit`、`xact_rollback`，计数器）、读取行/秒（`tup_read` = returned + fetched）与写入行/秒（`tup_written` = inserted + updated + deleted）、连接数与活动连接、缓存命中率（`cache_hit_pct`，统计重置以来的 blks_hit / (hit + read)）、临时文件写入（`temp_bytes`，每秒字节）、死锁/秒、WAL 写入（`wal_bytes`，只在主库有）。「全部值」里另有 `uptime`、`max_connections`、`idle_in_transaction`、`waiting`（等锁）、`db_size`（当前库）、`in_recovery`、`server_version_num` 等 |
+| variables（设置） | kv | `pg_settings`：名称 → `setting` + 单位（例如 `128MB`） |
+| sizes（表大小） | table | 当前库按 `pg_total_relation_size` 排行：`db`（模式）、`name`、`engine`（访问方法）、`rows_est`、`data_bytes`、`index_bytes`、`total_bytes`、`dead_rows`、`last_vacuum`、`last_analyze` |
+| slow（慢查询，只给连接管理者） | table | `pg_stat_statements`（当前库装了该扩展时；12 用 `total_time`，13+ 用 `total_exec_time`）：`db`、`query`、`calls`、`total_ms`、`avg_ms`、`max_ms`、`rows_sent`、`rows_examined`（读取块数）；没装时报「需要在 shared_preload_libraries 里加载并在当前库 CREATE EXTENSION pg_stat_statements」 |
+
+## 12. 账号与权限（通用 `AccountAdmin`）
+
+不实现 MySQL 专用的 `driver.UserAdmin`（`/users` 接口对 PG 返回「不支持」），界面按 `GET /accounts` 的元数据通用渲染（GenericAccounts）。
+
+- `AccountsInfo`：标题「角色」；列为角色、可以登录、超级用户、建库、建角色、复制、绕过行级安全、连接数上限、口令有效期至、所属角色；
+  键为 `user`（`pg_roles` 里不以 `pg_` 开头的角色）。
+- `AccountDetail`：`language=sql:postgres` 的只读文本：一行角色属性、一行所属角色，以及在当前数据库里的授权（可执行的 GRANT 语句：
+  成员关系、库、模式、表/视图/序列、列级、函数、默认权限）。
+- 操作（`PlanAccount`，先预览后执行，预览与审计里 `PASSWORD '…'` 一律打码为 `'******'`）：
+
+| op | 范围 | 表单字段 | 语句 |
+|---|---|---|---|
+| create | 列表 | 角色名、口令、可以登录（默认是）、超级用户、建库、建角色、复制、绕过行级安全、继承（默认是）、连接数上限、口令有效期至 | `CREATE ROLE "x" WITH LOGIN … PASSWORD 'SCRAM-SHA-256$4096:…'` |
+| readonly | 列表 | 角色名、口令（至少 12 位）、模式（空或 `*` 为全部，需要 14+ 的 `pg_read_all_data`） | `CREATE ROLE … LOGIN PASSWORD …`、`GRANT CONNECT ON DATABASE 当前库`、`GRANT USAGE ON SCHEMA`、`GRANT SELECT ON ALL TABLES / SEQUENCES IN SCHEMA`、`ALTER DEFAULT PRIVILEGES … GRANT SELECT` |
+| grant / revoke | 行 | 权限（逗号分隔，白名单）、对象（当前数据库 / 模式 / 一张表 / 模式里的全部表 / 序列 / 函数 …）、模式、对象名、允许转授 | `GRANT SELECT, INSERT ON TABLE "s"."t" TO "x" [WITH GRANT OPTION]` 等 |
+| member / unmember | 行 | 角色、允许管理成员 | `GRANT "r" TO "x" [WITH ADMIN OPTION]` / `REVOKE "r" FROM "x"` |
+| attrs | 行 | 每个属性一个「不变 / 是 / 否」三态下拉（决定：通用表单不能预填当前值，两态开关会把没动的属性改掉）、连接数上限、口令有效期至 | `ALTER ROLE "x" WITH CREATEDB NOSUPERUSER …` |
+| password | 行 | 新口令 | `ALTER ROLE "x" WITH PASSWORD 'SCRAM-SHA-256$…'` |
+| lock / unlock | 行 | — | `ALTER ROLE "x" NOLOGIN` / `LOGIN` |
+| drop | 行（危险） | — | `DROP ROLE "x"`（预览提醒先 REASSIGN / DROP OWNED） |
 
 - 口令（决定）：在 Lemi 里算好 SCRAM-SHA-256 校验值（随机 16 字节盐、4096 次迭代，与 psql `\password` 相同）再写进语句，
-  明文口令不进 SQL 文本、预览、审计与服务器日志（`log_statement`）。只接受 ASCII 口令（服务器对非 ASCII 口令做 SASLprep 规范化，
-  客户端各自实现容易不一致），至少 8 位，只读账号至少 12 位。PostgreSQL 10 以下与不认 SCRAM 的兼容库不支持此功能。
+  明文口令不进 SQL 文本、预览、审计与服务器日志（`log_statement`）。只接受 ASCII 口令，至少 8 位，只读账号至少 12 位。
 - 权限名白名单：SELECT、INSERT、UPDATE、DELETE、TRUNCATE、REFERENCES、TRIGGER、USAGE、CREATE、CONNECT、TEMPORARY、EXECUTE、
-  MAINTAIN（17+）、ALL PRIVILEGES。
+  MAINTAIN（17+）、ALL PRIVILEGES。主干的 `maskPassword`（MySQL 账号页用）也会遮住 `PASSWORD '…'`。
 
 ## 13. 自研导出导入（`internal/sqldump`，Navicat PG 转储风格）
 
@@ -407,6 +416,11 @@ ALTER TABLE "users" ADD CONSTRAINT "users_pkey" PRIMARY KEY ("id");
   - Lemi 文件检查结束标记（截断报 `ErrIncomplete`）；pg_dump 文件检查 `-- PostgreSQL database dump complete`。
   - `ImportOptions.TargetDatabase` 对 PG 表示目标模式：文件里没有 `SET search_path`/`CREATE SCHEMA` 时，在导入会话里先
     `SET search_path` 到它。
+  - `ImportOptions.CreateExtensions`（只给备份的还原校验用）：目标库没有文件里的扩展时，按名字与 `WITH SCHEMA` 重新拼出
+    `CREATE EXTENSION IF NOT EXISTS` 在原始连接上执行（绕过驱动的禁止项）；界面上的导入与真正的还原不开。
+- `sqldump.PGDumpObserver`：边写边读 plain 转储（pg_dump 的输出或 Lemi 的 COPY 格式文件），统计每张表 COPY 段的行数与内容哈希，
+  算法与 `TableChecksum` 相同；COPY 目标没写模式时取最近的 `SET search_path`。pg_dump 备份用它写清单。
+- 整库导出接口（`POST /connections/{cid}/dump/export`）对 PG 默认 COPY 格式，`pg_copy: false` 时写 INSERT；数据库外的大对象写进警告。
 
 ## 14. pg_dump / psql / pg_restore（`internal/dumptools/postgres.go`）
 
@@ -414,18 +428,18 @@ ALTER TABLE "users" ADD CONSTRAINT "users_pkey" PRIMARY KEY ("id");
 
 - 工具族 `postgres`：13、14、15、16、17、18 各一份客户端（`pg_dump`、`pg_restore`、`psql` 与依赖库），Release 标签
   `tools-postgres-<主版本>`（每个主版本一个 Release，小版本更新时往里加文件），文件 `postgres-client-<完整版本>-<平台>.tar.gz|zip`。
-  清单单独放在 `internal/dumptools/manifest_postgres.json`（`{"postgres": {"versions": [{version, series, tag, files: {平台: {name, sha256}}}]}}`，
-  与主干把 manifest.json 分节后的形状一致，合并时挪进分节后的 manifest.json）。**当前清单是空的占位：需要先手动运行
-  `.github/workflows/postgres-tools.yml`，再把工作流摘要里的清单替换进去**；清单为空时 `Available()` 返回不可用及原因，
-  界面与备份应改用自研导出器。
-- 版本选择（`PickPG`）：`pg_dump` 不能导出比自己新的服务器，所以用「不低于服务器主版本的最老主版本」，同一主版本里取最新的小版本：
+  清单在 `internal/dumptools/manifest.json` 的 `families.postgres.versions`（每项 version、series、tag、files{平台: {name, sha256}}），
+  下载、校验、安全解压、预装目录用 `family.go` 的通用实现。**当前 `families.postgres` 是空的：需要先手动运行
+  `.github/workflows/postgres-tools.yml`，再用工作流摘要里的 manifest.json 替换**（只改 families.postgres）；清单为空时
+  pg_dump 方式不可用并给出原因，自研导出器是默认方式。
+- 版本选择（`PickPG`，在 `dumptools` 的 init 里用 `RegisterFamily` 换掉内置的 `PickMinAtLeastMajor`）：`pg_dump` 不能导出比自己新的服务器，所以用「不低于服务器主版本的最老主版本」，同一主版本里取最新的小版本：
   12 及以下用 13（低于 12 另给警告）；清单里缺某个主版本时用更高的下一个主版本（警告）；服务器比清单里最新的客户端还新时报错
-  「请改用 Lemi 自研导出器」，不硬导。`psql`、`pg_restore` 用同一套。管理员在系统设置里指定了服务器上已安装的客户端时用它，
-  主版本低于服务器时报错。
-- 安装（`PGManager.Install`）：下载 → 校验 SHA-256 → 安全解压（与 mysql 工具包同一套：拒绝绝对路径、`..`、符号链接与设备文件，
-  限制文件数与大小）→ **在本机运行一次 `pg_dump --version` 自检，版本与清单一致才标记安装完成**（决定：Linux 包对 glibc 有最低
+  「请改用 Lemi 自研导出器」，不硬导。`psql`、`pg_restore` 用同一套。实例管理员的工具页（`/admin/dumptools`）目前只管 mysql 族，
+  还不能指定服务器上已安装的 PG 客户端。
+- 安装（`Manager.InstallFamily("postgres", …)`）：下载 → 校验 SHA-256 → 安全解压（与 mysql 工具包同一套：拒绝绝对路径、`..`、
+  符号链接与设备文件，限制文件数与大小）→ **在本机运行一次 `pg_dump --version` 自检（`Family.Verify` 钩子），版本与清单一致才标记安装完成**（决定：Linux 包对 glibc 有最低
   要求，系统太旧、数据目录挂载为 noexec 等情况在安装时就给出带程序原始输出的错误，而不是等到备份时）。预装目录（Docker 镜像）布局
-  `<预装目录>/postgres-<版本>/<平台>/bin/…`，不需要完成标记。
+  `$LEMI_TOOLS_PREINSTALLED/postgres-<版本>/<平台>/bin/…`，不需要完成标记。运行用 `dumptools.PGToolFrom(FamilyTool)` 得到 `PGTool`。
 
 ### 14.2 调用
 
@@ -435,11 +449,13 @@ ALTER TABLE "users" ADD CONSTRAINT "users_pkey" PRIMARY KEY ("id");
   免得 libpq 去读 `~/.postgresql/`。子进程环境去掉全部 `PG*` 变量，再设 `PGPASSFILE`、`PGSYSCONFDIR`、`PGSERVICEFILE`
   （都指向临时目录，避免读系统的 `pg_service.conf`），工作目录也是临时目录。
 - `verify-ca`/`verify-full` 没填 CA 时：16 及以上的客户端用 `sslrootcert=system`（系统根证书），13–15 报错要求填写 CA。
-- `PGConn.Dial` 非空时客户端连本机 127.0.0.1 随机端口上的临时转发（SSH 隧道、代理、网络策略都在 Dial 里），这时 `verify-full`
-  降为 `verify-ca` 并给出警告（主机名必然不符）。调用方的规则与 mysqldump 相同（`backup.clientConn`）：经 SSH/代理或需要执行
-  网络策略时传 Dial；直连且 `verify-full` 时不传，先按网络策略检查主机名解析出的全部地址。
+- 经本机转发：`PGConn.Forwarded`（备份引擎 `Env.Forward` 开好的 127.0.0.1 端口）或 `PGConn.Dial`（自己开转发）。这时连接串里
+  `hostaddr` 是转发地址、`host` 仍是真实主机名（决定：libpq 按 host 校验证书，`verify-full` 不再降级）。备份方式一律经
+  `Env.Forward`（SSH 隧道、代理、网络策略都在转发的拨号里）。
 - pg_dump：`--dbname=<连接串> --no-password --no-owner --no-privileges --encoding=UTF8`，plain 加 `--format=plain`，custom 加
-  `--format=custom --compress=0`（压缩由备份流水线做）；选模式时每个模式一个 `--schema="模式"`（双引号精确匹配，不当作通配）。
+  `--format=custom --compress=0`（压缩由备份流水线做）；选模式时每个模式一个 `--schema="模式"`（双引号精确匹配，不当作通配）；
+  `Clean` 加 `--clean --if-exists`；`FixedSession` 时子进程环境另设 `PGTZ=UTC`、`PGOPTIONS=-c bytea_output=hex`，COPY 数据的文本
+  与 `TableChecksum` 的会话一致（pg_dump 自己设 DateStyle=ISO、IntervalStyle=postgres、extra_float_digits=3）。
   没有加 `--serializable-deferrable`（决定：在繁忙主库上可能长时间等待；pg_dump 本身已在一个 REPEATABLE READ 快照里导出）。
 - 还原：plain 用 `psql --no-psqlrc --no-password --quiet --set=ON_ERROR_STOP=1 --single-transaction --dbname=… --file=-`（整个文件
   一个事务，出错即停并整体回滚）；custom 用 `pg_restore --no-password --no-owner --no-privileges --exit-on-error --single-transaction --dbname=…`。
@@ -454,7 +470,7 @@ ALTER TABLE "users" ADD CONSTRAINT "users_pkey" PRIMARY KEY ("id");
   也在 `bin/`），`lib/<依赖库>`（Linux、macOS），`LICENSE`（PostgreSQL License），`licenses/`（打包进来的其他库的许可证），
   `README-lemi.txt`（来源、校验方式、对应源码地址、提取了哪些文件、做了哪些改动、系统需要提供什么）。
 - `scripts/extract-postgres-tools.sh <官方包> <平台> <版本> <输出目录>`，自检通过才输出包与清单片段
-  `manifest-<版本>-<平台>.json`；退出码 3 表示官方包里没有该平台的程序（工作流记为缺失，不算失败）。
+  `manifest-<版本>-<平台>.json`（工作流汇总进 manifest.json 的 families.postgres）；退出码 3 表示官方包里没有该平台的程序（工作流记为缺失，不算失败）。
   - Linux（amd64/arm64）：PGDG 的 `postgresql-client-<主版本>` 与 `libpq5` 两个 deb（apt 按 PGDG 仓库签名校验）。`ldd` 给出的
     传递依赖里除 glibc 基础库外全部打包（libpq 用 deb 里那份，OpenSSL、Kerberos、OpenLDAP、SASL、GnuTLS、readline、zstd、lz4、zlib
     等取自提取所在的发行版），程序 RUNPATH 改为 `$ORIGIN/../lib`、库改为 `$ORIGIN`，去掉调试符号。每个库所属软件包的 copyright
@@ -476,7 +492,7 @@ ALTER TABLE "users" ADD CONSTRAINT "users_pkey" PRIMARY KEY ("id");
   （Linux 在容器里、arm64 用 arm runner；macOS 用 arm64 与 Intel 两种 runner；Windows 用 Git Bash）→ `publish` 发布到
   `tools-postgres-<主版本>` Release（`--latest=false`，不干扰 Lemi 在线升级判断最新正式版），说明里列出每个文件的 SHA-256、
   官方包与校验方式、许可证与源码地址 `https://ftp.postgresql.org/pub/source/v<版本>/postgresql-<版本>.tar.bz2`，并在工作流摘要里
-  输出合并后的 `manifest_postgres.json`（同一主版本只留最新小版本）。已发布的同名文件默认沿用、不覆盖（旧版 Lemi 的清单钉住了
+  输出以仓库里现有 manifest.json 为底、只改 `families.postgres` 的清单（同一主版本只留最新小版本，并检查 mysql 族没被改动）。已发布的同名文件默认沿用、不覆盖（旧版 Lemi 的清单钉住了
   SHA-256）。任何一个平台失败时不发布（与 mysql-tools 相同），在 Actions 页面重跑失败的任务即可。
 - 本机验证（2026-12-02）：
   - Linux：在 `ubuntu:24.04`（arm64）容器里从 PGDG 装 `postgresql-client-13/17/18`（13.23、17.12、18.7）跑提取脚本，`env -i` 换目录
@@ -491,36 +507,40 @@ ALTER TABLE "users" ADD CONSTRAINT "users_pkey" PRIMARY KEY ("id");
 
 - 健康检查：通用流程（建立连接 + `SELECT 1`），经 SSH/代理。
 - AI：工具名不变；`explain_query` 用 `EXPLAIN (FORMAT JSON)`；白名单写法 `库.模式.表` 或 `模式.表`（drivers.md §2），表引用解析见 §7；
-  补全快照由 `(*postgres.Conn).Completion(ctx, 模式)` 给出（表与视图 → 列）。
+  补全快照由 `(*postgres.Conn).Completion(ctx, catalog, 模式)`（`driver.Completer`，catalog 由连接池决定）给出（表、视图、物化视图 → 列）。
 
-## 16. 主干接线（合并 kgen 后由主控完成）
+## 16. 备份（`internal/driver/postgres/pgbackup`）
 
-本轮没有改 conns、backup 引擎主体、/nav 等主干代码，下面这些需要在合并 kgen 的通用化之后接上：
+`backup.RegisterKit` 放在驱动包外的 `pgbackup` 包（决定：`driver/postgres` → `backup` → `sqldump` → `driver/postgres` 会循环引用），
+装配在 `internal/app/mod_backup.go`。一份备份是连接默认数据库（catalog）里的若干模式（决定：其他数据库请另建连接）。
 
-- `Info` 新字段：`model=relational`、`levels={catalog:数据库, db:模式, table:表}`、`levels_en={Database, Schema, Table}`、
-  `console={language:"sql:postgres", split:true, explain:true, transactions:true, example:"SELECT 1;"}`、
-  `edit_key_hint="主键 / 唯一键"`、`methods=["pg_dump","lemi"]`。
-- `ConnConfig.Catalog`：已按约定加在 driver.go（以 kgen 的为准），驱动 `Open` 读它，空表示表单里的默认库。主干按 catalog 分连接池
-  （池的键带上 catalog），查询会话、表格、导入导出、备份都要把 catalog 传下来。
-- /nav：根层用 `CatalogLister`（`Catalogs(ctx) ([]driver.DatabaseInfo, error)`）与 `ShowAllDatabases()` 决定显示 catalog 节点还是
-  当前库的模式；表节点用 `(*postgres.Conn).Partitions(ctx, 模式, 表)` 展开分区；分组用 `ObjectList` 的新字段
-  （`matviews`、`sequences`、`types`、`extensions`）。
-- 补全：`conns.Completion` 对非 MySQL 走了 SQLite 的 `pragma_table_info`，PG 要改成调用驱动的 `(*postgres.Conn).Completion(ctx, 模式)`。
-- `conns.maskPassword` 只遮 `IDENTIFIED BY`：PG 语句里只有 SCRAM 校验值（不是明文），仍建议把 `PASSWORD '…'` 也遮住。
-- `conns` 的展示用字面量（变更预览、导出为 SQL INSERT）对二进制写 `0x..`，PG 应写 `'\x..'::bytea`（前端 `hexLiteral` 已按方言处理）。
-- 导出接口（`hDumpExport` 一类）：PG 连接默认 `PGCopy=true`，界面上可选 INSERT / 合并 INSERT。
-- 备份方式注册（本轮只实现并测试了调用层）：
-  - `pg_dump`：`dumptools.PGManager.Resolve(ctx, server_version_num, 自动安装, 进度)` 选客户端；连接参数仿照
-    `backup.clientConn` 拼 `dumptools.PGConn`（`SSLMode` 取表单 `tls_mode`，`Database` 取 catalog 或表单 `database`，证书取
-    `tls_ca`/`tls_cert`/`tls_key`）；格式 plain（`.sql`，可整体压缩）与 custom（`.pgdump`）；还原用 `PGTool.Restore`。
-  - `lemi`：`sqldump.Export(…, ExportOptions{Dialect: sqldump.Postgres, PGCopy: true})`，还原 `sqldump.Import`。
-  - 还原校验：`sqldump.TableChecksum(ctx, conn, sqldump.Postgres, 模式, 表)` 与导出时记下的哈希比较；临时校验库
-    `lemi_verify_<随机>` 是一个新的**数据库**（catalog）：在校验连接上 `CREATE DATABASE … TEMPLATE template0 ENCODING 'UTF8'`，
-    再按 catalog 打开连接池还原，校验完 `DROP DATABASE … WITH (FORCE)`（13+）。
-  - 清单合并进分节后的 `manifest.json`；Docker 镜像预装 13–18 的 Linux 包（预装目录布局见 §14.1）。
-- 前端备份模块现在只认 MySQL/SQLite 的备份方式，要按 `Info.methods` 显示 PG 的两种方式。
+| 项 | 内容 |
+|---|---|
+| 方式 | `pg_dump`（Ext `.sql`，默认；清单里没有本平台或这个服务器版本的客户端时不可用，PG 协议兼容的其他数据库不作为默认）与 `lemi`（自研导出器 COPY 格式，pg_dump 不作为默认时它是默认） |
+| 范围 | 能选模式；没选时为全部用户模式；选了不存在的模式时备份报错 |
+| pg_dump 备份 | plain、`--clean --if-exists`（还原时覆盖同名对象）。计划包含全部用户模式时整库导出（含扩展，public 不会被删除重建）；只选部分模式时按 `--schema` 导出（不含扩展，并去掉 `DROP SCHEMA IF EXISTS public;` 与 `CREATE SCHEMA public;` 两行：public 里有扩展时会删除失败，而且任何库都自带 public）。边写边用 `PGDumpObserver` 从 COPY 段算每表行数与内容哈希写进清单（`hash_algorithm = lemi-sqldump v1`） |
+| lemi 备份 | `sqldump.Export`（PGCopy、CreateDatabase：每个模式写 `CREATE SCHEMA IF NOT EXISTS`），一个 REPEATABLE READ 快照，每表带内容哈希 |
+| 映射 | 模式名映射（目标不能重复、不能以 `pg_` 开头）。只有自研导入器能改名；psql 还原 pg_dump 的备份时有改名就拒绝 |
+| 预检 | 目标模式是否存在、里面有多少对象（扩展自带的对象不算），有对象时要输入模式名确认覆盖 |
+| 还原 | pg_dump 的备份：psql（单事务、出错即停）优先，没有客户端时用自研导入器；lemi 的备份：自研导入器。还原 pg_dump 备份时把 `ALTER TABLE IF EXISTS ONLY 表 DROP CONSTRAINT IF EXISTS 约束` 改成只在约束不是继承来的时候才删（分区子表挂在父表上的主键单独删会报 cannot drop inherited constraint，整个还原失败；父表的约束删掉时子表的会一起删） |
+| 还原校验 | 空间备份设置的 `verify_connections.postgres`（同空间、非只读的 PostgreSQL 连接，角色要有 CREATEDB）。在它上面 `CREATE DATABASE lemi_verify_<随机> TEMPLATE template0 ENCODING 'UTF8'`，pg_dump 的备份用 psql（或自研导入器）、lemi 的备份用自研导入器（`CreateExtensions`）还原进去，按清单逐表 `TableChecksum` 比对行数与哈希，清单外多出的表也算不一致；结束时一定 `DROP DATABASE … WITH (FORCE)`（12 先断开会话再删），结果写进 `temp_db_dropped` |
 
-## 17. 决定一览
+- 校验库里需要的扩展：psql 还原整库导出的 pg_dump 备份时由 psql 建；自研导入器在校验时自己建；只选部分模式的 pg_dump 备份不含扩展，
+  依赖扩展的对象在校验时会失败（建议备份整个数据库）。真正的还原不建扩展，目标库要由管理员事先建好。
+- money 的文本依赖 `lc_monetary`，校验服务器与源服务器设置不同时含 money 列的表会报不一致。
+
+## 17. 主干接线状态（第二轮）
+
+- 已接：`Info` 新字段（model、levels、console、edit_key_hint、methods、backup 能力）；`CatalogDriver.DefaultCatalog`；对象树
+  `Navigator`；通用监控 `MonitorProvider` 与通用账号 `AccountAdmin`；补全走驱动的 `Completer`（`conns.Completion` 先看驱动有没有实现）；
+  `maskPassword` 遮 `PASSWORD '…'`；变更预览与导出 SQL 的二进制写 `'\x..'`；整库导出默认 COPY；备份方式注册（pg_dump、lemi、
+  还原、还原校验、校验连接）；工具清单并入 `families.postgres`；前端：控制台语言、对象树的 PG 节点与 ddl 动作、按 catalog 打开
+  设计器 / DDL / ER / 导入导出 / 运行 SQL 文件 / 表操作、控制台切换数据库、备份计划与还原的 PG 方式与校验连接。
+- 留给主控：合并后运行 `go run ./internal/desktop/strings/gen`（网页版新增了 PG 相关文案，`internal/desktop` 不在本驱动的改动范围）；
+  Docker 镜像预装 PG 客户端（清单有内容之后）；实例管理员的工具页（`/admin/dumptools`）目前只管 mysql 族；运行一次
+  postgres-tools 工作流填 `families.postgres`。
+
+## 18. 决定一览
 
 契约没写清、按「最安全、最易回退」自行决定的地方：
 
@@ -536,3 +556,9 @@ ALTER TABLE "users" ADD CONSTRAINT "users_pkey" PRIMARY KEY ("id");
 10. 导入出错即停时保留出错前已执行的语句（与逐条自动提交一致）（§13）。
 11. pg_dump 不加 `--serializable-deferrable`；安装后先自检再标记完成（§14）。
 12. Linux 工具包在 `ubuntu:22.04` 提取（glibc 要求见 README），依赖库全部打包并附各自的许可证（§14.3）。
+13. 对象树不实现 `ObjectAdmin`：PG 另有的对象只给查看与复制，删除改名在控制台做（§3）。
+14. 监控与账号走通用接口，不实现 MySQL 专用的 `Monitor` / `UserAdmin`；改角色属性用「不变 / 是 / 否」三态（§11、§12）。
+15. 客户端工具经本机转发时用 `hostaddr`，`verify-full` 不降级（§14.2）。
+16. 备份是默认数据库里的模式；`pgbackup` 放在驱动包外；pg_dump 用 `--clean --if-exists`，全部模式时整库导出、部分模式时按模式导出并去掉
+    public 的删除重建；还原 pg_dump 备份时跳过继承来的约束；校验时自研导入器可以建扩展（§16）。
+17. 控制台切换数据库要换会话：有未提交事务先确认；只有连接设置了「显示全部数据库」时出现数据库下拉。

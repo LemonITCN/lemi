@@ -542,6 +542,35 @@ func TestPostgresBackupHTTP(t *testing.T) {
 	}
 }
 
+// 注册的备份方式与驱动描述里的 methods 一致（界面按 Info.methods 显示方式），需要校验连接、能选模式。
+func TestKitMatchesInfo(t *testing.T) {
+	k, ok := backup.KitFor("postgres")
+	d, ok2 := driver.Get("postgres")
+	if !ok || !ok2 {
+		t.Fatal("没有注册 PostgreSQL 的驱动或备份方式")
+	}
+	if got, want := strings.Join(k.MethodIDs(), ","), strings.Join(driver.Describe(d).Methods, ","); got != want {
+		t.Fatalf("Info.Methods（%s）应与注册表（%s）一致", want, got)
+	}
+	if !k.VerifyConnection || !k.SelectDatabases || k.Scope == nil || k.Mapping == nil || k.Precheck == nil {
+		t.Fatalf("Kit：%+v", k)
+	}
+	for _, m := range k.Methods {
+		if m.Info().Ext != ".sql" || m.Info().PlainContentType == "" || len(m.Restorers()) == 0 {
+			t.Fatalf("方式 %s：%+v", m.Info().ID, m.Info())
+		}
+	}
+	if _, err := mapping([]string{"app", "public"}, map[string]string{"app": "public"}); err == nil {
+		t.Fatal("两个模式还原到同一个目标应报错")
+	}
+	if _, err := mapping([]string{"app"}, map[string]string{"app": "pg_x"}); err == nil {
+		t.Fatal("pg_ 开头的模式名应报错")
+	}
+	if m, err := mapping([]string{"app", "x"}, map[string]string{"app": " app2 "}); err != nil || m["app"] != "app2" || m["x"] != "x" {
+		t.Fatalf("映射：%v %v", m, err)
+	}
+}
+
 // lineFilter 只改 SQL 行，不改 COPY 数据。
 func TestLineFilter(t *testing.T) {
 	in := "DROP SCHEMA IF EXISTS public;\nCREATE SCHEMA public;\nCOPY public.t (a) FROM stdin;\nCREATE SCHEMA public;\n\\.\nCREATE SCHEMA app;\nCREATE SCHEMA public;"
