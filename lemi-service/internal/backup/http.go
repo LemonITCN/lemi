@@ -77,7 +77,7 @@ func (s *Service) hKinds(srv *web.Server, w http.ResponseWriter, r *http.Request
 	return web.OK(w, map[string]any{"kinds": target.Kinds(), "is_instance_admin": web.UserOf(r).IsAdmin()})
 }
 
-// hMethods 某连接可用的备份方式（mysqldump 在本平台是否可用、MariaDB 警告等）。
+// hMethods 某连接可用的备份方式（按驱动注册的 Kit：mysqldump 在本平台是否可用、MariaDB 警告等）。
 func (s *Service) hMethods(srv *web.Server, w http.ResponseWriter, r *http.Request) error {
 	if _, err := srv.RequireWS(r, wsOf(r), accounts.WSViewer); err != nil {
 		return err
@@ -89,47 +89,12 @@ func (s *Service) hMethods(srv *web.Server, w http.ResponseWriter, r *http.Reque
 	if c.WorkspaceID != wsOf(r) {
 		return apperr.NotFound("连接")
 	}
-	type method struct {
-		ID        string   `json:"id"`
-		Available bool     `json:"available"`
-		Default   bool     `json:"default,omitempty"`
-		Reason    string   `json:"reason,omitempty"`
-		Warnings  []string `json:"warnings,omitempty"`
-	}
-	var out []method
-	switch c.Driver {
-	case "mysql":
-		md := method{ID: MethodMysqldump, Available: true}
-		if s.Tools == nil {
-			md.Available, md.Reason = false, "mysqldump 不可用"
-		} else if ok, why := s.Tools.Available(); !ok {
-			md.Available, md.Reason = false, why
-		}
-		lm := method{ID: MethodLemi, Available: true}
-		mariadb := false
-		if sc, err := s.Conns.SQL(r.Context(), c); err == nil {
-			if info, err := sc.Server(r.Context()); err == nil {
-				mariadb = info.Product == "MariaDB"
-				if s.Tools != nil && md.Available && (s.Tools.Custom == nil || s.Tools.Custom().Mysqldump == "") {
-					platform, _ := dumptools.Platform()
-					if _, warns, err := s.Tools.Manifest.Pick(info.Product, info.Version, platform); err != nil {
-						md.Available, md.Reason = false, err.Error()
-					} else {
-						md.Warnings = warns
-					}
-				}
-			}
-		}
-		// MariaDB 默认用自研导出器（docs/spec.md §13）；mysqldump 不可用时也是
-		md.Default = md.Available && !mariadb
-		lm.Default = !md.Default
-		out = append(out, md, lm)
-	case "sqlite":
-		out = append(out, method{ID: MethodSQLiteFile, Available: true, Default: true}, method{ID: MethodLemi, Available: true})
-	default:
+	kit, ok := KitFor(c.Driver)
+	if !ok {
 		return apperr.Bad("该数据库类型不支持备份")
 	}
-	return web.OK(w, map[string]any{"methods": out})
+	return web.OK(w, map[string]any{"methods": s.availability(r.Context(), kit, c), "select_databases": kit.SelectDatabases,
+		"verify_connection": kit.VerifyConnection})
 }
 
 // ---------------- 空间设置 ----------------
@@ -153,7 +118,7 @@ func (s *Service) hSettingsPut(srv *web.Server, w http.ResponseWriter, r *http.R
 		return err
 	}
 	srv.AuditR(r, audit.Entry{Action: "backup.settings_update", WorkspaceID: wsOf(r)}, in)
-	return web.OK(w, in)
+	return web.OK(w, s.GetWSSettings(r.Context(), wsOf(r)))
 }
 
 // ---------------- 存储目标 ----------------

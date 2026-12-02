@@ -19,8 +19,8 @@ func plainName(name string) string {
 	return name
 }
 
-// DownloadJob 生成一次性下载：format=raw 原样下载（压缩、加密的原文件）；format=sql 服务端解密解压后流式输出
-// （SQL 备份得到可直接导入的 .sql，SQLite 文件快照得到 .db）。
+// DownloadJob 生成一次性下载：format=raw 原样下载（压缩、加密的原文件）；format=sql 服务端解密解压后流式输出原始格式
+// （SQL 备份得到可直接导入的 .sql，SQLite 文件快照得到 .db，其他驱动按备份方式的扩展名与 Content-Type）。
 func (s *Service) DownloadJob(ctx context.Context, r *Run, userID, format, targetID string) (*downloads.Job, error) {
 	if r.Status != StatusSuccess {
 		return nil, apperr.Bad("只能下载成功的备份")
@@ -46,9 +46,9 @@ func (s *Service) DownloadJob(ctx context.Context, r *Run, userID, format, targe
 				return nil, apperr.Bad("%s", err.Error())
 			}
 		}
-		ct := "application/sql; charset=utf-8"
-		if r.Method == MethodSQLiteFile {
-			ct = "application/vnd.sqlite3"
+		ct := sqlContentType
+		if _, m, err := methodOf(r.Driver, r.Method); err == nil && m.Info().PlainContentType != "" {
+			ct = m.Info().PlainContentType
 		}
 		return &downloads.Job{UserID: userID, Filename: plainName(r.FileName), ContentType: ct, Size: r.RawSize,
 			Write: func(ctx context.Context, w io.Writer) error {
