@@ -102,6 +102,7 @@ lemi update [--check]                          检查并升级到最新正式版
 lemi healthcheck [--timeout 5s]                请求本机 /healthz（Docker HEALTHCHECK 用；按 LEMI_LISTEN 选地址，TLS 时只连本机并跳过证书校验）
 lemi backup-file decrypt|to-sql <备份文件> [-o 输出]   离线解密 / 解压备份为 .sql（需要备份密码）
 lemi desktop --rpc stdio [--data DIR] [--lang zh-CN|en]   原生客户端的公共核心：由界面进程拉起，经标准输入输出通信（docs/desktop.md）
+lemi desktop-update …                          客户端在线升级的替换程序：只由客户端的 update.apply 启动（docs/desktop.md §11.4）
 lemi version
 ```
 

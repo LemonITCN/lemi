@@ -64,13 +64,14 @@
   kernel/              本机内核的数据目录（结构同 spec §3.1：lemi.db、master.key、snapshots/ …）
   client.json          客户端设置（§9.6）与远程服务器清单（不含任何密钥）
   secrets.db           远程服务器的设备会话令牌、受信证书指纹（用 kernel/master.key 派生的密钥 AES-256-GCM 加密，0600）
-  logs/                核心日志 core.log（10 MB 轮转，保留 3 份；本机内核的日志也写在这里，不另写 kernel/logs）
+  logs/                核心日志 core.log（10 MB 轮转，保留 3 份；本机内核的日志也写在这里，不另写 kernel/logs）；在线升级的 update.log
+  update/              客户端在线升级（§11.4）：下载并校验过的安装包与 verified.json、替换程序写下的 last.json、运行中的替换程序 helper-*/
   desktop.lock         单实例锁（同一个数据目录只允许一个核心）
 ```
 
 - `client.json`：`{"version": 1, "settings": {…§9.6…}, "servers": [{"id", "name", "url", "color", "username"（最近登录用的用户名，登录框预填）, "added_at"}]}`，0600，写临时文件再改名。文件坏了时改名为 `client.json.broken` 并使用默认设置。
 - `secrets.db` 不是 SQLite，是一个整体加密的文件：8 字节魔数 `LEMISEC1` + 12 字节随机数 + AES-256-GCM 密文（明文是 `{"v":1,"sessions":{服务器 ID: lemi_session 令牌},"pins":{"https://主机:端口": 指纹}}`），密钥 = HKDF-SHA256(kernel/master.key, "lemi/desktop/secrets/v1")。主密钥换了或文件坏了解不开时从空开始（远程服务器要重新登录、自签名证书要重新确认），不影响本机内核。里面的值只在核心内部使用，任何方法都不返回它们，也不写日志。
-- 本机内核的配置同服务器版：`kernel/lemi.toml` 与 `LEMI_*` 环境变量照常生效（例如 `LEMI_SQLITE_DIRS` 指定允许打开的 SQLite 目录），但不出初始化令牌、不检查在线升级（客户端自己升级，§11.3）；对外服务的监听与证书只看 §5.2 的设置，不看 `LEMI_LISTEN`、`LEMI_TLS_*`。
+- 本机内核的配置同服务器版：`kernel/lemi.toml` 与 `LEMI_*` 环境变量照常生效（例如 `LEMI_SQLITE_DIRS` 指定允许打开的 SQLite 目录），但不出初始化令牌、不走服务器版的在线升级（客户端自己升级，§11.4）；对外服务的监听与证书只看 §5.2 的设置，不看 `LEMI_LISTEN`、`LEMI_TLS_*`。
 
 单实例：同一用户只允许一个界面实例；第二次启动时把参数（例如打开的 .sqlite 文件）交给已运行的实例并激活它的窗口（macOS 由系统保证；Windows 用命名互斥量 + 命名管道；Linux 用 GApplication 的 D-Bus 单实例）。
 
@@ -106,7 +107,7 @@
 
 - `id` 由界面分配（正整数、单调递增），核心按完成先后回复，可乱序。
 - 取消：`{"id": 18, "m": "cancel", "p": {"target": 17}}`。被取消的请求回 `e.code = "canceled"`。
-- 错误码沿用服务端（spec §18），核心自己的错误码：`core_not_ready`、`server_unknown`、`server_offline`、`auth_required`、`tls_untrusted`、`version_unsupported`、`bad_request`、`canceled`、`io_error`，以及实现中补充的 `timeout`（超过 `timeout_ms`）、`not_implemented`（方法存在但这个构建没有接上，例如渲染引擎）、`internal`（核心内部错误，message 是原因）。
+- 错误码沿用服务端（spec §18），核心自己的错误码：`core_not_ready`、`server_unknown`、`server_offline`、`auth_required`、`tls_untrusted`、`version_unsupported`、`bad_request`、`canceled`、`io_error`，以及实现中补充的 `timeout`（超过 `timeout_ms`）、`not_implemented`（方法存在但这个构建没有接上，例如渲染引擎）、`internal`（核心内部错误，message 是原因），在线升级的 `update_failed`、`update_unavailable`、`update_bad_signature`（§11.4）。
 - 帧的细节：
   - 每条消息以 `\n` 结尾；核心写出的 JSON 不转义 `<>&`，字符串里的换行一律是 `\n` 转义，内嵌的原始 JSON（接口响应体、服务器推送）也会被压缩成一行。界面发来的超过 512 MB 的一行整行丢弃。
   - 成功响应一定带 `r`（没有内容时是 `{}`）；`e` 的 `status` 是 HTTP 状态（核心自己的错误没有），`extra` 原样来自服务端错误体或核心附加的信息。
@@ -124,7 +125,7 @@
 
 | 方法 | 参数 | 返回 |
 |---|---|---|
-| `core.hello` | `{ui: "macos"\|"windows"\|"linux", ui_version, os_version, lang, theme: "light"\|"dark", metrics}` | `{version, protocol: 1, data_dir, servers, settings, strings_hash, lang（生效的界面语言）, ui, min_server_version}`；等本机内核启动完才返回 |
+| `core.hello` | `{ui: "macos"\|"windows"\|"linux", ui_version, os_version, lang, theme: "light"\|"dark", metrics, install_kind?}` | `{version, protocol: 1, data_dir, servers, settings, strings_hash, lang（生效的界面语言）, ui, min_server_version, install_kind, updated?, update_error?}`；等本机内核启动完才返回 |
 | `core.strings` | `{lang}` | `{lang, strings: {键: 文本}, hash}`（§8.1；hash 与 hello 的 strings_hash 相同时可以用缓存） |
 | `core.icons` | `{}` | `{icons: {名: Icon}}`（§8.2） |
 | `core.palette` | `{theme}` | 颜色表（§8.3） |
@@ -134,6 +135,8 @@
 | `core.logs` | `{tail?, follow?}` | `{lines: [{at, level: debug\|info\|warn\|error, text}], data_dir, at}`：最近 `tail` 行（默认 200，内存里保留 2000 行）；`follow: true` 之后每行日志发一个 `core.log` 事件（内容同 lines 的一项），`follow: false` 停止（「关于 → 诊断」打开与关闭时调用） |
 
 - 生效的界面语言：客户端设置的 `lang`（zh-CN / en）> hello 里的 `lang`（中文系统 zh-CN，其余 en）> 启动参数 `--lang` > zh-CN。`theme` 只认 `dark`，其他按 `light`。
+- `install_kind` 是界面知道的安装方式，在线升级据此选安装包与安装办法（§11.4）：`app_bundle`（macOS 的 Lemi.app）、`installer`（Windows 安装程序装的）、`portable`（Windows 免安装 zip）、`deb`、`rpm`、`tarball`（Linux 解压版）；开发运行时不传（不能在线升级）。其他值回 `bad_request`。
+- `updated: {from, to, at}` / `update_error: {version, message, at}`：上次「安装并重启」的结果（替换程序写下，核心启动时读走，这次运行内每次 hello 都带）。界面据此提示「已更新到 x」或「上次更新没有完成：原因」，没有就不提示。
 - `core.hello` 可以重复调用（界面重新加载时），每次都会把 `theme`、`metrics` 交给渲染引擎。远程服务器的连接在本机内核启动后就开始，`server.state` 事件可能早于 hello 的响应到达，界面任何时候都要能处理事件。
 - `os_version` 只用于远程请求的 User-Agent（`Lemi-Desktop/<版本> (<os_version>)`，只保留可见 ASCII，最长 64 字符）。
 
@@ -235,7 +238,7 @@
 
 ### 4.7 方法总表
 
-除 §4.3–§4.6 外：§5（本机内核与对外服务）、§7（文件）、§8（公共引擎）。所有方法名用小写与点号；参数与返回字段用 snake_case。
+除 §4.3–§4.6 外：§5（本机内核与对外服务）、§7（文件）、§8（公共引擎）、§11.4（在线升级 `update.*`）。所有方法名用小写与点号；参数与返回字段用 snake_case。
 
 | 归属 | 方法 |
 |---|---|
@@ -713,7 +716,7 @@ lemi/
 - `web.Server` 提供进程内调用入口（带本机所有者身份，不走 Cookie/CSRF）与实时消息的进程内订阅（作为一个「浏览器连接」参与 `client_call` 分发）。
 - 本机所有者用户（`local_owner` 标记，§5.1）。
 - 登录请求的 `client` 字段与「客户端会话」（§6）：空闲 14 天、最长 30 天，登录设备列表显示客户端名称；其余安全规则不变（仍需两步验证、限速、锁定）。
-- 落地位置：迁移 `store/migrations/002_desktop.sql`（`users.local_owner`、`sessions.client_*`）；`auth`（`CreateClientSession`、`NormalizeClient`、本机所有者的登录与会话规则）；`web`（`LocalHandler`、登录的 `client` 字段、`/me/sessions` 的 `client`、管理接口保护本机所有者、用户视图的 `local_owner`）；`realtime`（`Hub.Attach` 虚拟连接、`Hub.CloseNetwork`）；`app`（`app.Open` 的 `Options{Desktop, Log, LocalName}`、`Start` 与 `StartListener` 拆开供对外服务复用、原生客户端不做在线升级）；网页版 `SecurityPage.vue` 的登录设备显示。
+- 落地位置：迁移 `store/migrations/002_desktop.sql`（`users.local_owner`、`sessions.client_*`）；`auth`（`CreateClientSession`、`NormalizeClient`、本机所有者的登录与会话规则）；`web`（`LocalHandler`、登录的 `client` 字段、`/me/sessions` 的 `client`、管理接口保护本机所有者、用户视图的 `local_owner`）；`realtime`（`Hub.Attach` 虚拟连接、`Hub.CloseNetwork`）；`app`（`app.Open` 的 `Options{Desktop, Log, LocalName}`、`Start` 与 `StartListener` 拆开供对外服务复用、本机内核不走服务器版的在线升级，客户端自己升级见 §11.4）；网页版 `SecurityPage.vue` 的登录设备显示。
 - `client` 字段的校验：`kind` 只接受 `desktop`（其他值回 400，不带或为空即普通浏览器登录）；`name` 去掉控制字符、最长 64 字符；`platform` 只接受 `macos` / `windows` / `linux` 或空；`version` 最长 32 字符。这些信息只用于有效期与显示，不参与任何授权判断。
 
 ### 11.3 发布
@@ -722,7 +725,50 @@ lemi/
   - `Lemi-<版本>-macos-universal.dmg`（Lemi 专用自签名证书签名，同服务器版 macOS 包）；
   - `Lemi-<版本>-windows-x64-setup.exe`、`Lemi-<版本>-windows-arm64-setup.exe`（Inno Setup，按用户安装、不需要管理员）与同名 `.zip` 免安装版；
   - `lemi_<版本>_amd64.deb`、`lemi_<版本>_arm64.deb`、`lemi-<版本>.x86_64.rpm`、`lemi-<版本>.aarch64.rpm`、`Lemi-<版本>-linux-x64.tar.gz`、`Lemi-<版本>-linux-arm64.tar.gz`。
-- 这些文件都进 `SHA256SUMS` 并由 `SHA256SUMS.sig` 签名。客户端在线升级（设置 → 关于）：检查 GitHub 最新正式版，下载本平台安装包，校验签名与 SHA-256 后安装（macOS 替换 .app 后重启；Windows 运行安装程序静默升级；Linux 提示用包管理器或自动替换解压版）。
+- 这些文件都进 `SHA256SUMS` 并由 `SHA256SUMS.sig` 签名。客户端在线升级（设置 → 关于）：检查 GitHub 最新正式版，下载本平台安装包，校验签名与 SHA-256 后安装（macOS 替换 .app 后重启；Windows 运行安装程序静默升级；Linux 提示用包管理器或自动替换解压版），协议与流程见 §11.4。
+- 安装包的布局（在线升级依赖）：DMG 卷里是 `Lemi.app`（另有「应用程序」的链接）；`.zip` 与 `.tar.gz` 里是一层同名目录（也可以没有），其中有界面程序（`Lemi.exe` / `Lemi`）与核心（`lemi-core.exe` / `lemi-core`），只放普通文件与目录（不放链接）。
+
+### 11.4 客户端在线升级
+
+| 方法 | 参数 | 返回 |
+|---|---|---|
+| `update.check` | `{refresh?}` | `{current, latest, newer, notes, url, published_at, asset, can_install, reason, action, install_kind, checked_at, error, downloaded}` |
+| `update.download` | `{op?}` | `{path, version, size, sha256}`；进行中发 `file.progress`，可用 `cancel` 取消 |
+| `update.apply` | `{path, pid?}` | `{action: "quit", version, helper}` 或 `{action: "manual", version, path, command, message}` |
+
+- 版本来源同服务器版的在线升级（`internal/selfupdate`）：GitHub 版本列表里 `v*` 标签中版本号最大的正式版（草稿、预发布、`tools-*` 不算），发布签名用编进程序的 Ed25519 公钥验证。不接受降级与同版本。
+- `update.check`：
+  - 返回字段：`current` 当前版本；`latest` 最新正式版（还没查到为空）；`newer` 是否比当前新；`notes`（发布说明，Markdown，可用 `md.parse` 显示）、`url`（发布页）、`published_at`（Unix 毫秒）；`asset: {name, size}` 本机该用的安装包（没有时为 null）；`can_install` 能否在线安装、不能时 `reason` 是原因（已是最新、没有本平台的包、缺签名清单、开发版、没有写权限等）；`action` 为 `restart`（自动替换后重新打开）或 `manual`（deb / rpm：下载校验后给出命令）；`checked_at` 上次联网查询（Unix 毫秒，0 为没查过）；`error` 上次查询失败的原因；`downloaded` 已下载并校验过的安装包路径（可以直接 `update.apply`）。
+  - 联网规则：`refresh: true`（用户点「检查更新」）联网查询，距上次查询不到 1 分钟时直接用上次的结果，查询失败回 `update_failed`。不带 `refresh`（界面启动时、打开「关于」时的自动检查）：设置 `check_update` 关着时不联网，只回上次的结果；开着时上次查询超过 6 小时才再查，失败不报错（结果的 `error` 带原因）。
+- 安装包与安装方式（`install_kind` 由界面在 `core.hello` 里报告；平台、架构、安装位置由核心判断：安装方式必须与系统相符，安装位置按核心程序所在的位置推出，§2.2）：
+
+| install_kind | 安装包 | 安装办法 |
+|---|---|---|
+| `app_bundle` | `Lemi-<版本>-macos-universal.dmg` | 替换 Lemi.app 后重新打开 |
+| `installer` | `Lemi-<版本>-windows-<x64\|arm64>-setup.exe` | 静默运行安装程序后重新打开 |
+| `portable` | `Lemi-<版本>-windows-<x64\|arm64>.zip` | 整个程序目录换成新版本后重新打开 |
+| `tarball` | `Lemi-<版本>-linux-<x64\|arm64>.tar.gz` | 整个程序目录换成新版本后重新打开 |
+| `deb` / `rpm` | `lemi_<版本>_<amd64\|arm64>.deb` / `lemi-<版本>.<x86_64\|aarch64>.rpm` | 下载校验后给出包管理器命令（`action: manual`） |
+
+- `update.download`：先下载 `SHA256SUMS` 与 `SHA256SUMS.sig` 验签，清单里必须有这个安装包；再下载安装包到 `<数据目录>/update/`、边下边算 SHA-256，与清单一致才保留（写 `verified.json` 记下版本与哈希）。签名无效、清单里没有、哈希不一致都回 `update_bad_signature` 并删掉文件；取消、网络失败不留半截文件。同一个包已经下载并校验过时直接返回。只接受 HTTPS 下载地址。
+- `update.apply`（只在用户点「安装并重启」时调用，核心从不自己调用）：
+  - 只接受 `update.download` 下载的那个文件（`path` 必须一致），再算一遍 SHA-256，并再次检查版本更新、安装方式与安装包对得上。
+  - deb / rpm：回 `{action: "manual", command, message}`，`command` 用这台电脑上有的包管理器安装刚下载的包（例如 `sudo apt install '<路径>'`、`sudo dnf install '<路径>'`），界面显示命令与「复制命令」按钮，不退出。
+  - 其他：核心把自己拷到 `<数据目录>/update/helper-*/` 作为替换程序（Windows 上运行中的 `lemi-core.exe` 不能被覆盖），以独立进程启动 `lemi-core desktop-update --data … --kind … --package … --sha256 … --version … --target … --wait-pid <界面> --wait-pid <核心> --relaunch …`（Unix 新会话、Windows 脱离控制台与作业对象），回 `{action: "quit", helper: [命令行]}`。替换程序已由核心启动，`helper` 只用于诊断，界面不要再启动它（同一时间只会有一个替换程序运行，多启动的会直接退出）。界面收到后立即退出（不再弹「确认退出」，确认要在调用 `update.apply` 之前做），核心随之正常退出。`pid` 是界面进程号，不传时用核心的父进程。
+- 替换程序（`lemi-core desktop-update`，日志 `<数据目录>/logs/update.log`）：等界面与核心进程退出（最多 10 分钟，超时则不安装也不重新打开）→ 再核对安装包的 SHA-256、拒绝降级与同版本 → 按安装方式安装 → 写结果到 `<数据目录>/update/last.json` → 重新打开 Lemi（成功是新版本，失败是原来的版本）→ 删掉自己。
+  - macOS：`hdiutil attach -nobrowse -readonly` 挂到临时目录（不出现在 Finder 与桌面）→ `ditto` 拷出 `Lemi.app` 到当前 .app 同一卷上的临时目录 → `codesign --verify --deep --strict -R=<当前 .app 的签名要求>`：签名完整且与当前程序是同一签名身份（正式版是「标识符 + 证书」，所以必须由同一张证书签名；临时签名的开发版只有一模一样的程序才满足，等于不能升级），先验签名再运行里面的任何程序 → 运行新核心的 `version` 确认能运行、版本对得上 → `renamex_np(RENAME_SWAP)` 与当前 .app 原子交换（文件系统不支持时先移开再放入，失败改回）→ 卸载 DMG → `open` 重新打开。
+  - Windows 安装程序：`setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /SP- /LOG=<数据目录>\logs\update-setup.log`，退出码 0 才算成功，然后启动 `Lemi.exe`。
+  - 解压版（`portable` / `tarball`）：解压到程序目录旁边的临时目录（只接受普通文件与目录，拒绝链接、绝对路径与 `..`），检查界面程序与核心都在、运行新核心的 `version`，然后整目录交换（Linux 用 `renameat2(RENAME_EXCHANGE)`，其他先移开再放入，失败改回）。
+  - 任何一步失败都保留原来的程序；`last.json` 记下原因，核心下次启动时在 `core.hello` 里带回 `update_error`；成功带回 `updated`。失败时安装包留着，可以直接重试。
+- 核心启动时清理 `update/`：读走 `last.json`，删掉用过的替换程序、没下完的文件、不比当前新的安装包。
+- 界面要做的事（设置 → 关于，三端一致）：
+  - 显示当前版本；`check_update` 开着时，启动后与打开「关于」时调 `update.check {}`；「检查更新」按钮调 `update.check {refresh: true}`（`update_failed` 显示「检查更新失败：原因」）。
+  - 有新版本（`newer`）时显示版本号、发布时间、更新内容（`notes`）与「在浏览器中查看」（`url`）；`can_install` 为 false 时显示 `reason`，只给「在浏览器中查看」。
+  - 「下载」：`update.download {op}`，用 `file.progress` 显示进度，可取消；`update_bad_signature` 显示醒目的校验失败提示。`downloaded` 不为空时跳过下载。
+  - 下载好后：`action` 为 `restart` 时显示「安装并重启」，点了先做退出前的确认（未保存的脚本等），再调 `update.apply {path, pid}`，收到 `quit` 立即退出；为 `manual` 时调 `update.apply` 后显示命令、「复制命令」。
+  - `core.hello` 带 `updated` 时提示「已更新到 x」，带 `update_error` 时提示「上次更新没有完成：原因」。
+  - 文案用 `client.update.*`（desktop.<lang>.json）。
+- 已知限制：macOS 13 起「隐私与安全性 → App 管理」可能拦下替换程序改动「应用程序」里的 Lemi.app（没有 Team ID 的自签名证书是否算同一开发者要真机确认），被拦时更新失败、原程序不动，`update_error` 带原因；签名证书换了以后签名要求不再满足，需要手动更新一次；从下载位置或 DMG 里直接运行时（macOS 隔离）不能在线升级，`reason` 提示先拖进「应用程序」。
 
 ## 12. 分期
 
