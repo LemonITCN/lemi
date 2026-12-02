@@ -1,0 +1,45 @@
+{
+ "id": "01testchart0000000000000000",
+ "kind": "echarts",
+ "title": "",
+ "option": {
+  "title": {
+   "text": "接口耗时排行"
+  },
+  "tooltip": {},
+  "xAxis": {
+   "type": "value",
+   "name": "ms"
+  },
+  "yAxis": {
+   "type": "category",
+   "inverse": true,
+   "data": [
+    "/api/v1/connections/{cid}/data/query",
+    "/api/v1/sessions/{sid}/execute",
+    "/api/v1/workspaces/{ws}/backups",
+    "/api/v1/agent/runs",
+    "/api/v1/reports/{id}"
+   ]
+  },
+  "series": [
+   {
+    "type": "bar",
+    "name": "P95",
+    "label": {
+     "show": true,
+     "position": "right"
+    },
+    "data": [
+     1820,
+     1240,
+     860,
+     430,
+     120
+    ]
+   }
+  ]
+ },
+ "gl": false,
+ "rows": 0
+}

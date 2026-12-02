@@ -1,0 +1,65 @@
+{
+ "id": "01testchart0000000000000000",
+ "kind": "echarts",
+ "title": "",
+ "option": {
+  "title": {
+   "text": "分段着色的柱子"
+  },
+  "tooltip": {},
+  "visualMap": {
+   "show": true,
+   "type": "piecewise",
+   "orient": "horizontal",
+   "left": "center",
+   "top": 30,
+   "pieces": [
+    {
+     "lt": 300,
+     "color": "#91cc75"
+    },
+    {
+     "gte": 300,
+     "lt": 600,
+     "color": "#fac858"
+    },
+    {
+     "gte": 600,
+     "color": "#ee6666"
+    }
+   ]
+  },
+  "grid": {
+   "top": 70
+  },
+  "xAxis": {
+   "type": "category",
+   "data": [
+    "甲",
+    "乙",
+    "丙",
+    "丁",
+    "戊",
+    "己"
+   ]
+  },
+  "yAxis": {},
+  "series": [
+   {
+    "type": "bar",
+    "name": "值",
+    "showBackground": true,
+    "data": [
+     120,
+     380,
+     720,
+     260,
+     640,
+     450
+    ]
+   }
+  ]
+ },
+ "gl": false,
+ "rows": 0
+}
