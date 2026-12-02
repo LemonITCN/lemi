@@ -131,14 +131,16 @@ func (s *Service) hList(srv *web.Server, w http.ResponseWriter, r *http.Request)
 	}
 	u := web.UserOf(r)
 	out := []map[string]any{}
+	var seen []Connection // 文件夹只从看得见的连接里取（本机文件连接等对其他人不可见的不能经文件夹名露出来）
 	for i := range list {
 		lvl := s.Access(r.Context(), u, &list[i])
 		if lvl == LevelNone {
 			continue
 		}
+		seen = append(seen, list[i])
 		out = append(out, s.View(&list[i], lvl))
 	}
-	return web.OK(w, map[string]any{"connections": out, "folders": Folders(list)})
+	return web.OK(w, map[string]any{"connections": out, "folders": Folders(seen)})
 }
 
 func (s *Service) hCreate(srv *web.Server, w http.ResponseWriter, r *http.Request) error {
@@ -154,7 +156,9 @@ func (s *Service) hCreate(srv *web.Server, w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		return err
 	}
-	srv.AuditR(r, audit.Entry{Action: "connection.create", WorkspaceID: ws, ConnectionID: c.ID, Target: c.Name}, map[string]any{"driver": c.Driver, "ai_level": c.AILevel})
+	if !c.Reused {
+		srv.AuditR(r, audit.Entry{Action: "connection.create", WorkspaceID: ws, ConnectionID: c.ID, Target: c.Name}, map[string]any{"driver": c.Driver, "ai_level": c.AILevel, "local_only": c.LocalOnly})
+	}
 	return web.OK(w, s.View(c, LevelManage))
 }
 

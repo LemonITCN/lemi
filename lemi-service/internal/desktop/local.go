@@ -67,7 +67,7 @@ func openKernel(c *Core) (*localKernel, error) {
 	if normalizeLang(c.opts.Lang) == "en" {
 		name = "This computer"
 	}
-	a, err := app.Open(context.Background(), cfg, app.Options{Desktop: true, Log: c.log, LocalName: name})
+	a, err := app.Open(context.Background(), cfg, app.Options{Desktop: true, Log: c.log, LocalName: name, ProtectedDirs: []string{c.dataDir}})
 	if err != nil {
 		return nil, err
 	}

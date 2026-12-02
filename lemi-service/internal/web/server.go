@@ -115,6 +115,13 @@ func localUserID(r *http.Request) string {
 // IsLocal 请求是否来自进程内通道（原生客户端核心直接调用，不经网络）。
 func IsLocal(r *http.Request) bool { return localUserID(r) != "" }
 
+// IsLocalContext 同 IsLocal，按请求的 context 判断（业务模块在只拿得到 ctx 的地方用，例如本机文件连接只许进程内创建）。
+// 不是从进程内请求派生的 context（后台任务、智能体运行等）一律为 false。
+func IsLocalContext(ctx context.Context) bool {
+	v, _ := ctx.Value(keyLocal).(string)
+	return v != ""
+}
+
 // LocalHandler 返回进程内调用入口（docs/desktop.md §5.1）：请求以 userID（必须是本机所有者）的身份处理，
 // 会话阶段视为已完成并且刚做过二次验证，不读 Cookie、不校验 CSRF 与来源，审计与日志里的来源 IP 记为 local。
 //

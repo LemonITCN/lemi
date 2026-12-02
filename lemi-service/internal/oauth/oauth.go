@@ -190,6 +190,9 @@ func (s *Service) Choices(ctx context.Context, u *accounts.User, wsID string) ([
 	out := []ConnChoice{}
 	for i := range list {
 		c := &list[i]
+		if c.LocalOnly {
+			continue // 本机文件连接不能授权给 MCP（docs/desktop.md §5.3）
+		}
 		ul := s.conns.Access(ctx, u, c)
 		eff := tools.EffectiveAI(c, ul, nil, false, allowFull)
 		if eff == conns.AIHidden {
