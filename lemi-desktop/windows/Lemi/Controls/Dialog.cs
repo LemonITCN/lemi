@@ -309,7 +309,7 @@ internal static class Dialogs
         var text = K.Selectable(message, 12, TK.Text2, mono: message.Contains('\n'));
         text.MaxHeight = 360;
         d.SetBody(text);
-        d.AddButton(L.T("common.copy"), () => Clip.SetText(message));
+        d.AddButton(L.T("common.copy"), () => Clipboard2.SetText(message));
         d.AddButton(L.T("common.ok"), d.Accept, BtnKind.Primary);
         d.ShowModal();
     }
@@ -366,7 +366,7 @@ internal static class Dialogs
 }
 
 /// <summary>剪贴板（失败时重试几次：别的程序可能正占着剪贴板）</summary>
-internal static class Clip
+internal static class Clipboard2
 {
     public static bool SetText(string text)
     {
