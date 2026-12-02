@@ -1,0 +1,217 @@
+[
+  {
+    "name": "基本",
+    "input": "GET _search",
+    "statements": [
+      "GET _search"
+    ],
+    "startLines": [
+      1
+    ]
+  },
+  {
+    "name": "带请求体",
+    "input": "GET idx/_search\n{\n  \"query\": {\"match_all\": {}}\n}",
+    "statements": [
+      "GET idx/_search\n{\n  \"query\": {\"match_all\": {}}\n}"
+    ],
+    "startLines": [
+      1
+    ]
+  },
+  {
+    "name": "空行分隔两条",
+    "input": "GET a/_search\n{}\n\nPOST b/_doc\n{\"x\": 1}\n",
+    "statements": [
+      "GET a/_search\n{}",
+      "POST b/_doc\n{\"x\": 1}"
+    ],
+    "startLines": [
+      1,
+      4
+    ]
+  },
+  {
+    "name": "不空行也按方法行切开",
+    "input": "GET a/_search\n{}\nPOST b/_doc\n{\"x\":1}",
+    "statements": [
+      "GET a/_search\n{}",
+      "POST b/_doc\n{\"x\":1}"
+    ],
+    "startLines": [
+      1,
+      3
+    ]
+  },
+  {
+    "name": "整行注释跳过",
+    "input": "# 说明\nGET _cat/indices?v\n// 另一种注释\n\nDELETE x",
+    "statements": [
+      "GET _cat/indices?v",
+      "DELETE x"
+    ],
+    "startLines": [
+      2,
+      5
+    ]
+  },
+  {
+    "name": "请求体中间的注释行保留在原文里，末尾的不算",
+    "input": "POST a/_search\n{\n# 中间\n\"size\": 1\n}\n# 末尾",
+    "statements": [
+      "POST a/_search\n{\n# 中间\n\"size\": 1\n}"
+    ]
+  },
+  {
+    "name": "方法不区分大小写",
+    "input": "get _search\npost x/_count",
+    "statements": [
+      "get _search",
+      "post x/_count"
+    ]
+  },
+  {
+    "name": "行首行尾空白",
+    "input": "   GET _search   \n\t\n",
+    "statements": [
+      "GET _search"
+    ]
+  },
+  {
+    "name": "第一条请求之前的杂文自成一条",
+    "input": "{\"a\":1}\nGET _search",
+    "statements": [
+      "{\"a\":1}",
+      "GET _search"
+    ],
+    "startLines": [
+      1,
+      2
+    ]
+  },
+  {
+    "name": "三引号里的方法行与注释行属于请求体",
+    "input": "POST _sql\n{\"query\": \"\"\"\nSELECT *\n# not a comment\nGET x\n\"\"\"}\nGET _search",
+    "statements": [
+      "POST _sql\n{\"query\": \"\"\"\nSELECT *\n# not a comment\nGET x\n\"\"\"}",
+      "GET _search"
+    ],
+    "startLines": [
+      1,
+      7
+    ]
+  },
+  {
+    "name": "三引号没有闭合时后面全属于这一条",
+    "input": "POST _sql\n{\"query\": \"\"\"\nSELECT 1\nGET _search",
+    "statements": [
+      "POST _sql\n{\"query\": \"\"\"\nSELECT 1\nGET _search"
+    ]
+  },
+  {
+    "name": "同一行开合三引号",
+    "input": "POST _sql\n{\"query\": \"\"\"SELECT 1\"\"\"}\nGET _search",
+    "statements": [
+      "POST _sql\n{\"query\": \"\"\"SELECT 1\"\"\"}",
+      "GET _search"
+    ]
+  },
+  {
+    "name": "CRLF 换行",
+    "input": "GET a\r\n{}\r\nGET b\r\n",
+    "statements": [
+      "GET a\r\n{}",
+      "GET b"
+    ],
+    "startLines": [
+      1,
+      3
+    ]
+  },
+  {
+    "name": "方法后面必须是空白",
+    "input": "GETX a\nGET\tb",
+    "statements": [
+      "GETX a",
+      "GET\tb"
+    ]
+  },
+  {
+    "name": "HEAD 与 PATCH",
+    "input": "HEAD idx\nPATCH _plugins/_security/api/internalusers\n[]",
+    "statements": [
+      "HEAD idx",
+      "PATCH _plugins/_security/api/internalusers\n[]"
+    ]
+  },
+  {
+    "name": "只有方法",
+    "input": "GET",
+    "statements": [
+      "GET"
+    ]
+  },
+  {
+    "name": "空输入",
+    "input": "",
+    "statements": []
+  },
+  {
+    "name": "只有空白",
+    "input": "  \n\t \r\n",
+    "statements": []
+  },
+  {
+    "name": "只有注释",
+    "input": "# a\n  // b\n",
+    "statements": []
+  },
+  {
+    "name": "_bulk 请求体里的空行不结束请求",
+    "input": "POST _bulk\n{\"index\":{}}\n\n{\"a\":1}\n\n",
+    "statements": [
+      "POST _bulk\n{\"index\":{}}\n\n{\"a\":1}"
+    ]
+  },
+  {
+    "name": "中文",
+    "input": "GET 索引/_search\n{\"query\":{\"match\":{\"标题\":\"中文\"}}}\n\nGET 二/_count",
+    "statements": [
+      "GET 索引/_search\n{\"query\":{\"match\":{\"标题\":\"中文\"}}}",
+      "GET 二/_count"
+    ],
+    "startLines": [
+      1,
+      4
+    ]
+  },
+  {
+    "name": "缩进的方法行开始新请求",
+    "input": "POST x/_doc\n{\n  \"note\": 1\n}\n  PUT y",
+    "statements": [
+      "POST x/_doc\n{\n  \"note\": 1\n}",
+      "PUT y"
+    ]
+  },
+  {
+    "name": "方法行后的注释",
+    "input": "GET _search # 全部\n{}",
+    "statements": [
+      "GET _search # 全部\n{}"
+    ]
+  },
+  {
+    "name": "引号开头的行不是方法行",
+    "input": "POST x/_doc\n{\n\"GET\": 1\n}",
+    "statements": [
+      "POST x/_doc\n{\n\"GET\": 1\n}"
+    ]
+  },
+  {
+    "name": "三引号里的空行",
+    "input": "POST _scripts/s\n{\"script\": {\"lang\": \"painless\", \"source\": \"\"\"\n\n// 脚本注释\nreturn 1;\n\n\"\"\"}}",
+    "statements": [
+      "POST _scripts/s\n{\"script\": {\"lang\": \"painless\", \"source\": \"\"\"\n\n// 脚本注释\nreturn 1;\n\n\"\"\"}}"
+    ]
+  }
+]
