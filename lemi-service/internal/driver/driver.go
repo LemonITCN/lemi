@@ -96,6 +96,7 @@ type ConnConfig struct {
 	Dialer   *netdial.Dialer // 网络类驱动用它拨号（经网络策略、代理、SSH）
 	ReadOnly bool            // 连接级强制只读
 	SQLite   SQLiteEnv
+	Catalog  string // 只有 PostgreSQL 用：要连的数据库，空表示连接设置里的默认库
 }
 
 // Str 取字符串参数。

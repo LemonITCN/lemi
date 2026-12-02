@@ -19,6 +19,10 @@ type DBUser struct {
 	Plugin string   `json:"plugin,omitempty"`
 	Locked bool     `json:"locked,omitempty"`
 	Grants []string `json:"grants,omitempty"`
+	// PostgreSQL 角色：属性（LOGIN、SUPERUSER、CREATEDB …）、所属角色、口令有效期
+	Attrs      []string `json:"attrs,omitempty"`
+	MemberOf   []string `json:"member_of,omitempty"`
+	ValidUntil string   `json:"valid_until,omitempty"`
 }
 
 // UserAdmin 是数据库账号与权限管理能力（§10）。

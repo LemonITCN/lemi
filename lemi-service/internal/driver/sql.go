@@ -77,6 +77,11 @@ type ObjectList struct {
 	Functions  []ObjectInfo `json:"functions"`
 	Triggers   []ObjectInfo `json:"triggers"`
 	Events     []ObjectInfo `json:"events"`
+	// PostgreSQL 另有的分组（其他驱动为空）
+	MatViews   []ObjectInfo `json:"matviews,omitempty"`
+	Sequences  []ObjectInfo `json:"sequences,omitempty"`
+	Types      []ObjectInfo `json:"types,omitempty"`
+	Extensions []ObjectInfo `json:"extensions,omitempty"`
 }
 
 // ObjectInfo 是一个对象的概要。
@@ -112,6 +117,43 @@ type TableInfo struct {
 	DDL          string            `json:"ddl,omitempty"`
 	Options      map[string]string `json:"options,omitempty"`
 	WithoutRowid bool              `json:"without_rowid,omitempty"`
+	// PostgreSQL（docs/drivers/postgres.md §9）
+	Tablespace string         `json:"tablespace,omitempty"`
+	Partition  *PartitionInfo `json:"partition,omitempty"`
+	Inherits   []string       `json:"inherits,omitempty"`
+	RLS        bool           `json:"rls,omitempty"`
+	ForceRLS   bool           `json:"force_rls,omitempty"`
+	Policies   []PolicyInfo   `json:"policies,omitempty"`
+	Checks     []CheckInfo    `json:"checks,omitempty"`
+	Excludes   []CheckInfo    `json:"excludes,omitempty"`
+}
+
+// PartitionInfo 是分区信息（PostgreSQL）：分区表的父表有 Strategy、Key、Children；分区子表有 Parent、Bound。
+type PartitionInfo struct {
+	Strategy string       `json:"strategy,omitempty"` // range | list | hash
+	Key      string       `json:"key,omitempty"`      // pg_get_partkeydef，例如 RANGE (created_at)
+	Parent   string       `json:"parent,omitempty"`   // 模式.表
+	Bound    string       `json:"bound,omitempty"`    // FOR VALUES FROM (…) TO (…)
+	Children []ObjectInfo `json:"children,omitempty"`
+}
+
+// PolicyInfo 是行级安全策略（PostgreSQL）。
+type PolicyInfo struct {
+	Name       string   `json:"name"`
+	Command    string   `json:"command"` // ALL | SELECT | INSERT | UPDATE | DELETE
+	Permissive bool     `json:"permissive"`
+	Roles      []string `json:"roles"`
+	Using      string   `json:"using,omitempty"`
+	WithCheck  string   `json:"with_check,omitempty"`
+}
+
+// CheckInfo 是检查约束或排除约束（PostgreSQL）。Expr 为 pg_get_constraintdef 的完整定义（CHECK (…) / EXCLUDE USING …）。
+type CheckInfo struct {
+	Name      string `json:"name"`
+	Expr      string `json:"expr"`
+	NotValid  bool   `json:"not_valid,omitempty"`
+	NoInherit bool   `json:"no_inherit,omitempty"`
+	Inherited bool   `json:"inherited,omitempty"` // 从父表继承来的（不能单独删除）
 }
 
 // ColumnInfo 是列。
@@ -138,6 +180,9 @@ type ColumnInfo struct {
 	PrimaryKey     bool     `json:"primary_key,omitempty"`
 	Invisible      bool     `json:"invisible,omitempty"`
 	OnUpdate       string   `json:"on_update,omitempty"` // MySQL：ON UPDATE CURRENT_TIMESTAMP 等
+	// PostgreSQL：identity 列（always | by default）；serial 列拥有的序列（模式.序列）
+	Identity string `json:"identity,omitempty"`
+	Sequence string `json:"sequence,omitempty"`
 }
 
 // IndexInfo 是索引。
@@ -147,8 +192,13 @@ type IndexInfo struct {
 	Lengths []int    `json:"lengths,omitempty"` // 前缀长度，0 = 整列
 	Unique  bool     `json:"unique"`
 	Primary bool     `json:"primary"`
-	Type    string   `json:"type,omitempty"` // BTREE | HASH | FULLTEXT | SPATIAL
+	Type    string   `json:"type,omitempty"` // BTREE | HASH | FULLTEXT | SPATIAL（PostgreSQL 还有 GIN、GIST、BRIN、SPGIST）
 	Comment string   `json:"comment,omitempty"`
+	// PostgreSQL：部分索引谓词、INCLUDE 列、完整定义（pg_get_indexdef）、由约束建出的索引（p 主键 | u 唯一 | x 排除）
+	Where      string   `json:"where,omitempty"`
+	Include    []string `json:"include,omitempty"`
+	Definition string   `json:"definition,omitempty"`
+	Constraint string   `json:"constraint,omitempty"`
 }
 
 // ForeignKeyInfo 是外键。
@@ -161,6 +211,10 @@ type ForeignKeyInfo struct {
 	RefColumns []string `json:"ref_columns"`
 	OnDelete   string   `json:"on_delete,omitempty"`
 	OnUpdate   string   `json:"on_update,omitempty"`
+	// PostgreSQL：外键所在表的模式（referenced_by 跨模式时有用）、可延迟、MATCH 方式
+	Database   string `json:"database,omitempty"`
+	Deferrable bool   `json:"deferrable,omitempty"`
+	Match      string `json:"match,omitempty"`
 }
 
 // TableDesign 是表结构设计器提交的目标结构。
@@ -174,6 +228,10 @@ type TableDesign struct {
 	Columns     []ColumnDesign   `json:"columns"`
 	Indexes     []IndexInfo      `json:"indexes"`
 	ForeignKeys []ForeignKeyInfo `json:"foreign_keys"`
+	// PostgreSQL：表空间（空 = 不改 / 默认）、检查约束（nil = 设计器没有改动，不删除已有的）、索引用 CONCURRENTLY 创建与删除
+	Tablespace   string      `json:"tablespace,omitempty"`
+	Checks       []CheckInfo `json:"checks,omitempty"`
+	Concurrently bool        `json:"concurrently,omitempty"`
 }
 
 // ColumnDesign 是设计器里的列；OrigName 为空表示新列。
@@ -195,6 +253,9 @@ type ColumnDesign struct {
 	Generated      string `json:"generated"`
 	GenerationExpr string `json:"generation_expr"`
 	Invisible      bool   `json:"invisible"`
+	// PostgreSQL：identity（always | by default，空且 AutoIncrement 时按 by default）、改类型时的 USING 表达式（空 = "列"::新类型）
+	Identity string `json:"identity,omitempty"`
+	Using    string `json:"using,omitempty"`
 }
 
 func toString(v any) string {
