@@ -223,7 +223,7 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
                 n.error = errorText(error)
             }
             var kids: [TreeNode] = cursor.isEmpty ? [] : (n.children ?? []).filter { !($0 is MoreNode) }
-            for j in nodes { let x = NavNode(sid, ws, connId, j); x.parent = n; kids.append(x) }
+            kids += navNodes(nodes, parent: n, sid: sid, ws: ws, connId: connId)
             if let nv = n as? NavNode { nv.nextCursor = next }
             if !next.isEmpty { let m = MoreNode(); m.parent = n; kids.append(m) }
             if let e = n.error, cursor.isEmpty { kids = [InfoNode(e, error: true)]; handleConnError(n, e) }
@@ -231,6 +231,16 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
             n.loading = false
             outline.reloadItem(n, reloadChildren: true)
             reexpand(n)
+        }
+    }
+
+    /// 把 /nav 的节点变成树节点；节点带 children（服务端已经取到的下一层，例如库下的分组文件夹）时一起建好，展开时不再请求。
+    private func navNodes(_ list: [JSON], parent: TreeNode, sid: String, ws: String, connId: String) -> [TreeNode] {
+        list.map { j in
+            let x = NavNode(sid, ws, connId, j)
+            x.parent = parent
+            if let kids = j["children"].array { x.children = navNodes(kids, parent: x, sid: sid, ws: ws, connId: connId) }
+            return x
         }
     }
 

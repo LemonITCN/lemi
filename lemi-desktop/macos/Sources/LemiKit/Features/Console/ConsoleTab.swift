@@ -18,6 +18,7 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
     private let runBtn = Button(title: tr("console.run"))
     private let runAllBtn = IconButton(icon: "play-all", tooltip: tr("console.runAll"))
     private let cancelBtn = IconButton(icon: "stop", tooltip: tr("console.cancel"))
+    private let explainBtn = IconButton(icon: "explain", tooltip: tr("console.explain"))
     private let dbPopup = NSPopUpButton()
     private let txBox = NSStackView()
     private let readOnlyBadge = Badge(tr("table.readOnly"))
@@ -49,7 +50,7 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
         runAllBtn.handler = { [weak self] in self?.run(.all) }
         cancelBtn.handler = { [weak self] in self?.cancel() }
         cancelBtn.isEnabled = false
-        let explainBtn = IconButton(icon: "explain", tooltip: tr("console.explain")) { [weak self] in self?.explain() }
+        explainBtn.handler = { [weak self] in self?.explain() }
         let formatBtn = IconButton(icon: "format", tooltip: tr("console.format")) { [weak self] in self?.formatSQL() }
         dbPopup.controlSize = .small
         dbPopup.font = Theme.smallFont
@@ -156,6 +157,10 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
     private func start() async {
         guard let c = await ensureConn() else { return }
         editor.language = language
+        // 驱动的控制台能力（docs/drivers.md §4）：没有执行计划或手动事务的语言不显示对应按钮
+        let console = Store.shared.server(tab.server)?.driver(c.driver)?.raw["console"] ?? .null
+        explainBtn.isHidden = console["explain"].bool == false
+        txBox.isHidden = console["transactions"].bool == false
         prodBadge.isHidden = !c.isProd
         view.needsDisplay = true
         (view as? ColorView)?.color = c.isProd ? Palette.color("prod_border").withAlphaComponent(0.04) : .textBackgroundColor
@@ -250,10 +255,11 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
 
     @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
-        case #selector(runStatement(_:)), #selector(runAll(_:)), #selector(explainQuery(_:)): return !running
+        case #selector(runStatement(_:)), #selector(runAll(_:)): return !running
+        case #selector(explainQuery(_:)): return !running && !explainBtn.isHidden
         case #selector(cancelQuery(_:)): return running
-        case #selector(txCommit(_:)), #selector(txRollback(_:)): return inTx && !running
-        case #selector(txBegin(_:)): return !inTx && !readOnly && !running
+        case #selector(txCommit(_:)), #selector(txRollback(_:)): return inTx && !running && !txBox.isHidden
+        case #selector(txBegin(_:)): return !inTx && !readOnly && !running && !txBox.isHidden
         default: return true
         }
     }

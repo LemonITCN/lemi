@@ -69,6 +69,42 @@ final class NavNode: TreeNode {
     var objectType: String { ref["type"].string ?? kind }
     /// 下一页游标（Redis 键、超大库）
     var nextCursor = ""
+
+    /// 显示的名称：分组文件夹按 group 取本地化名称（同网页版 lib/nav.ts groupKey），其余用 name。
+    var label: String {
+        let g = node["group"].str
+        guard kind == "folder", !g.isEmpty else { return title }
+        let k = NavNode.legacyGroups.contains(g) ? "explorer." + g : "explorer.group." + g
+        return L10n.has(k) ? tr(k) : title
+    }
+    private static let legacyGroups: Set<String> = ["tables", "views", "procedures", "functions", "triggers", "events"]
+
+    /// 灰色附注：分组为对象数，库为大小，其余为服务端给的附注（同网页版 metaText）。
+    var meta: String {
+        if kind == "folder" { return node["count"].isNull ? node["detail"].str : node["count"].str }
+        if kind == "database" || kind == "catalog" {
+            let b = node["size_bytes"].double ?? 0
+            return b > 0 ? Format.bytes(b) : node["detail"].str
+        }
+        return node["detail"].str
+    }
+
+    /// 图标：服务端给的图标名在图标集里就用它，否则按节点类型取（同网页版 nodeIcon）。
+    var iconName: String {
+        let ic = node["icon"].str
+        if !ic.isEmpty && Icons.has(ic) { return ic }
+        return NavNode.kindIcons[kind] ?? "page-empty"
+    }
+    private static let kindIcons: [String: String] = [
+        "catalog": "catalog", "database": "database", "folder": "folder", "table": "table", "view": "view", "matview": "matview",
+        "partition": "partition", "procedure": "procedure", "function": "function", "trigger": "trigger", "event": "event",
+        "sequence": "sequence", "type": "datatype", "extension": "extension", "collection": "collection", "gridfs": "gridfs",
+        "index": "index", "datastream": "datastream", "alias": "link", "template": "template", "key": "key", "column": "column",
+        "user": "user", "role": "shield",
+    ]
+
+    /// 系统库 / 系统对象（淡色显示）
+    var isSystem: Bool { node["system"].boolValue }
 }
 
 /// 「加载更多」
@@ -214,13 +250,14 @@ final class TreeCell: NSTableCellView {
             }
             toolTip = conn?.raw["notes"].string
         case let v as NavNode:
-            let ic = v.node["icon"].string ?? v.kind
-            icon.image = Icons.image(Icons.has(ic) ? ic : (v.kind == "folder" ? "folder" : "table"), size: Theme.s(14))
-            name.stringValue = v.title
-            detail.stringValue = v.node["detail"].str
+            icon.image = Icons.image(v.iconName, size: Theme.s(v.kind == "database" || v.kind == "catalog" ? 15 : 14))
+            name.stringValue = v.label
+            if v.isSystem { name.textColor = .secondaryLabelColor }
+            // 叶子节点：注释在前、附注在后；容器：只显示附注（对象数、大小）
+            let comment = v.expandable ? "" : v.node["comment"].str
+            detail.stringValue = [comment, v.meta].filter { !$0.isEmpty }.joined(separator: "  ")
             if !v.node["badge"].str.isEmpty { addBadge(Badge(v.node["badge"].str)) }
-            toolTip = v.node["comment"].string.flatMap { $0.isEmpty ? nil : $0 }
-            if !(v.node["comment"].str.isEmpty) && detail.stringValue.isEmpty { detail.stringValue = v.node["comment"].str }
+            toolTip = v.expandable ? nil : (v.node["comment"].str.isEmpty ? v.title : v.node["comment"].str)
         case is MoreNode:
             icon.image = Icons.image("more", size: Theme.s(14))
             name.stringValue = n.title
