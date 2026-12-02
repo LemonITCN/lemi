@@ -178,6 +178,13 @@ public final class FormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
 
     public func value(_ key: String) -> JSON { values[key] }
 
+    /// 表单字段以外、要随表单一起提交的参数（例如本机 SQLite 文件的 file_mode / path）；值为 null 时不提交。
+    private var extras = Set<String>()
+    public func setExtra(_ key: String, _ v: JSON) {
+        values[key] = v
+        extras.insert(key)
+    }
+
     public func setValue(_ key: String, _ v: JSON) {
         values[key] = v
         if let tf = controls[key] as? NSTextField { tf.stringValue = v.str }
@@ -199,6 +206,7 @@ public final class FormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
             if !visible(f) && !(f.secret) { if v.isNull { continue } }
             if !v.isNull { out[f.key] = v }
         }
+        for k in extras where !values[k].isNull { out[k] = values[k] }
         return .object(out)
     }
 

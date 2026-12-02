@@ -405,19 +405,23 @@ final class ColorSwatch: NSButton {
     }
 }
 
-/// SQLite 文件：上传的文件（经核心 file.upload 上传到 /workspaces/{ws}/sqlite-files）或实例管理员配置的服务器白名单目录。
+/// SQLite 文件：上传的文件（经核心 file.upload 上传到 /workspaces/{ws}/sqlite-files）、实例管理员配置的服务器白名单目录，
+/// 以及（只在本机服务器）这台电脑上任意位置的文件——就地读写，参数 file_mode = local_path + path（docs/desktop.md §5.3）。
 final class SQLiteFilePicker: NSStackView {
     private let server: String, workspace: String
     private let form: FormView
     private let field: FormField
     private let onError: (String) -> Void
-    private let seg = SegmentBar(items: [tr("conn.sqliteUploaded"), tr("conn.sqliteServer")])
+    private let seg: SegmentBar
     private let list = NSStackView()
     private var files: [JSON] = [], dirs: [JSON] = []
     private var radios: [NSButton] = []
+    private var isLocal: Bool { Store.shared.server(server)?.isLocal == true }
 
     init(server: String, workspace: String, form: FormView, field: FormField, onError: @escaping (String) -> Void) {
         self.server = server; self.workspace = workspace; self.form = form; self.field = field; self.onError = onError
+        let local = Store.shared.server(server)?.isLocal == true
+        seg = SegmentBar(items: (local ? [tr("mac.sqlite.localFile")] : []) + [tr("conn.sqliteUploaded"), tr("conn.sqliteServer")])
         super.init(frame: .zero)
         orientation = .vertical
         alignment = .leading
@@ -425,8 +429,15 @@ final class SQLiteFilePicker: NSStackView {
         list.orientation = .vertical
         list.alignment = .leading
         list.spacing = 3
-        seg.selected = current.isEmpty || current.hasPrefix("upload:") ? 0 : 1
-        seg.onChange = { [weak self] _ in self?.render() }
+        let localMode = form.value("file_mode").str == "local_path"
+        if localMode {
+            // 已有的本机文件连接：保存时原样带上 file_mode / path
+            form.setExtra("file_mode", "local_path")
+            form.setExtra("path", form.value("path"))
+        }
+        let base = local ? 1 : 0
+        seg.selected = localMode ? 0 : (current.isEmpty ? (local ? 0 : base) : (current.hasPrefix("upload:") ? base : base + 1))
+        seg.onChange = { [weak self] _ in self?.modeChanged() }
         addArrangedSubview(seg)
         addArrangedSubview(list)
         reload()
@@ -434,6 +445,11 @@ final class SQLiteFilePicker: NSStackView {
     required init?(coder: NSCoder) { fatalError() }
 
     private var current: String { form.value(field.key).str }
+    /// 当前分段：local / upload / server
+    private var mode: String {
+        let i = seg.selected - (isLocal ? 1 : 0)
+        return i < 0 ? "local" : (i == 0 ? "upload" : "server")
+    }
 
     private func reload() {
         Task { @MainActor in
@@ -441,6 +457,14 @@ final class SQLiteFilePicker: NSStackView {
             dirs = (try? await API.get(server, "/workspaces/\(workspace)/sqlite-dirs"))?["dirs"].arrayValue ?? []
             render()
         }
+    }
+
+    private func modeChanged() {
+        if mode != "local" {
+            form.setExtra("file_mode", .null)
+            form.setExtra("path", .null)
+        }
+        render()
     }
 
     private func radio(_ title: String, _ value: String, _ detail: String) -> NSView {
@@ -456,16 +480,38 @@ final class SQLiteFilePicker: NSStackView {
         for r in radios { r.state = r === b ? .on : .off }
     }
 
+    /// 本机文件模式：选中（或新建）一个文件。
+    private func useLocal(_ path: String) {
+        form.setExtra("file_mode", "local_path")
+        form.setExtra("path", JSON(path))
+        form.setValue(field.key, .null)
+        render()
+    }
+
     @objc private func render() {
         list.arrangedSubviews.forEach { $0.removeFromSuperview() }
         radios = []
-        if seg.selected == 0 {
+        switch mode {
+        case "local":
+            let path = form.value("file_mode").str == "local_path" ? form.value("path").str : ""
+            let label = NSTextField.label(path.isEmpty ? tr("common.empty") : path, font: Theme.mono(11), color: path.isEmpty ? .tertiaryLabelColor : .labelColor)
+            label.lineBreakMode = .byTruncatingMiddle
+            label.toolTip = path
+            label.isSelectable = !path.isEmpty
+            let choose = Button(title: tr("mac.form.chooseFile")) { [weak self] in
+                FileOps.chooseFile(types: LocalSQLite.extensions, window: self?.window) { url in self?.useLocal(LocalSQLite.canonical(url.path)) }
+            }
+            let create = Button(title: tr("mac.sqlite.newDatabase")) { [weak self] in self?.newDatabase() }
+            for b in [choose, create] { b.controlSize = .small }
+            list.addArrangedSubview(label)
+            list.addArrangedSubview(hstack([choose, create, InfoButton(tr("mac.sqlite.localHint"))], spacing: 6))
+        case "upload":
             for f in files { list.addArrangedSubview(radio(f["name"].str, "upload:" + f["id"].str, Format.bytes(f["size"].double))) }
             if files.isEmpty { list.addArrangedSubview(NSTextField.secondary(tr("conn.sqliteNoUploads"))) }
             let upload = Button(title: tr("conn.sqliteUpload")) { [weak self] in self?.upload() }
             upload.controlSize = .small
             list.addArrangedSubview(upload)
-        } else {
+        default:
             if dirs.isEmpty { list.addArrangedSubview(NSTextField.wrapping(tr("conn.sqliteNoDirs"), font: Theme.smallFont, color: .secondaryLabelColor, width: 440)) }
             for d in dirs {
                 list.addArrangedSubview(NSTextField.label(d["path"].str, font: Theme.mono(11), color: .secondaryLabelColor))
@@ -476,6 +522,18 @@ final class SQLiteFilePicker: NSStackView {
                 }
             }
         }
+    }
+
+    /// 新建空数据库：只选位置，文件由内核第一次打开时创建（已存在的文件不会被清空，直接打开它）。
+    private func newDatabase() {
+        let p = NSSavePanel()
+        p.nameFieldStringValue = "untitled.sqlite"
+        p.allow(extensions: LocalSQLite.extensions)
+        let done: (NSApplication.ModalResponse) -> Void = { [weak self] r in
+            guard r == .OK, let url = p.url else { return }
+            MainActor.assumeIsolated { self?.useLocal(LocalSQLite.canonical(url.path)) }
+        }
+        if let w = window { p.beginSheetModal(for: w, completionHandler: done) } else { done(p.runModal()) }
     }
 
     private func upload() {

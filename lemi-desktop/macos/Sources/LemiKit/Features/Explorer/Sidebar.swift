@@ -406,6 +406,28 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
 
     var selectedNode: TreeNode? { outline.item(atRow: outline.selectedRow) as? TreeNode }
 
+    /// 在对象树里找到并选中一个连接：依次展开服务器、工作空间、文件夹（工作空间的连接是异步加载的，等它加载完），
+    /// expand 为 true 时再展开连接本身（打开本机 SQLite 文件后直接看到库与表）。
+    func reveal(server: String, ws: String, connId: String, expand: Bool) async {
+        guard isViewLoaded, let s = roots.first(where: { $0.id == server }) else { return }
+        if !outline.isItemExpanded(s) { outline.expandItem(s) }
+        guard let w = s.children?.compactMap({ $0 as? WorkspaceNode }).first(where: { $0.ws == ws }) else { return }
+        if !outline.isItemExpanded(w) { outline.expandItem(w) }
+        for _ in 0..<100 where w.children == nil || w.loading { try? await Task.sleep(nanoseconds: 50_000_000) }
+        if collectConnNodes(w)[connId] == nil {
+            // 刚建的连接：重新取连接清单（connsChanged 会重建工作空间的子节点）
+            _ = try? await Store.shared.loadConns(server, ws, force: true)
+        }
+        guard let c = collectConnNodes(w)[connId] else { return }
+        if let f = c.parent as? FolderNode, !outline.isItemExpanded(f) { outline.expandItem(f) }
+        let row = outline.row(forItem: c)
+        guard row >= 0 else { return }
+        outline.selectRowIndexes([row], byExtendingSelection: false)
+        outline.scrollRowToVisible(row)
+        if expand { outline.expandItem(c) }
+        view.window?.makeFirstResponder(outline)
+    }
+
     // MARK: 双击与菜单
 
     @objc private func doubleClick() {

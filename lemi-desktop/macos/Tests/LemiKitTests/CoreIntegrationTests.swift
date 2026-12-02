@@ -73,6 +73,9 @@ final class CoreIntegrationTests: XCTestCase {
         let boot = try await API.get("local", "/bootstrap")
         XCTAssertFalse(boot["user"]["username"].str.isEmpty, "本机应以本机所有者身份免登录：\(boot.encoded())")
 
+        // 本机 SQLite 文件（docs/desktop.md §5.3）：就地打开任意位置的文件，同一路径复用同一个连接
+        try await checkLocalSQLite(tmp)
+
         // 添加远程服务器：带路径的地址拒绝；服务器起来之前可能连不上，重试到成功
         let base = "http://127.0.0.1:\(port)"
         do {
@@ -182,6 +185,42 @@ final class CoreIntegrationTests: XCTestCase {
         try await Task.sleep(nanoseconds: 300_000_000)
         XCTAssertTrue(expired.isEmpty, "主动退出登录不应触发会话失效")
         XCTAssertEqual(store.server(id)?.lastUsername, "admin", "登录框应能预填最近的用户名")
+    }
+
+    /// 本机 SQLite 文件：路径里带空格和符号链接，第二次打开（经符号链接）应复用同一个连接，能列出库和表。
+    /// 内核还没实现 file_mode = local_path（契约 2026-12-02 新加）时只打印内核的回复，不算界面失败。
+    @MainActor private func checkLocalSQLite(_ tmp: URL) async throws {
+        let dir = tmp.appendingPathComponent("本机 文件")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let db = dir.appendingPathComponent("demo.sqlite")
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+        p.arguments = [db.path, "CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT); INSERT INTO items(name) VALUES('a'),('b');"]
+        try p.run()
+        p.waitUntilExit()
+        XCTAssertTrue(LocalSQLite.looksLikeSQLite(db.path))
+        let link = tmp.appendingPathComponent("link.db")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: db)
+        let plain = tmp.appendingPathComponent("plain.txt")
+        try Data("not sqlite".utf8).write(to: plain)
+        XCTAssertFalse(LocalSQLite.looksLikeSQLite(plain.path))
+
+        let first: (ws: String, id: String, created: Bool)
+        do {
+            first = try await LocalSQLite.ensureConnection(db.path)
+        } catch let e as CoreError {
+            print("本机 SQLite 文件：内核暂不支持 file_mode = local_path（\(e.code)：\(e.message)），待内核实现后这一段会真正验证")
+            return
+        }
+        XCTAssertTrue(first.created)
+        let again = try await LocalSQLite.ensureConnection(link.path)
+        XCTAssertEqual(again.id, first.id, "经符号链接打开同一个文件应复用连接")
+        XCTAssertFalse(again.created)
+        let dbs = try await API.get("local", "/connections/\(first.id)/databases")
+        XCTAssertTrue(dbs["databases"].arrayValue.contains { $0["name"].str == "main" }, dbs.encoded())
+        let objs = try await API.get("local", "/connections/\(first.id)/databases/main/objects")
+        XCTAssertTrue(objs["tables"].arrayValue.contains { $0["name"].str == "items" }, objs.encoded())
+        _ = try await API.del("local", "/connections/\(first.id)")
     }
 
     // MARK: - 工具

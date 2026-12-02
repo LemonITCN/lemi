@@ -86,7 +86,7 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         Store.shared.contextChanged.on(self) { [weak self] in self?.sendPresence() }
         statusItem = StatusItemController(delegate: self)
         statusItem?.refresh()
-        for f in pendingFiles where f.lowercased().hasSuffix(".sql") { w.openFileInConsole(f) }
+        openDocuments(pendingFiles)
         pendingFiles = []
     }
 
@@ -188,9 +188,18 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
 
     public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    /// 程序坞图标拖放、系统「打开方式」、命令行参数里的文件。
     public func application(_ sender: NSApplication, openFiles filenames: [String]) {
-        if let m = main { for f in filenames where f.lowercased().hasSuffix(".sql") { m.openFileInConsole(f) } } else { pendingFiles += filenames }
+        if main != nil { openDocuments(filenames) } else { pendingFiles += filenames }
         sender.reply(toOpenOrPrint: .success)
+    }
+
+    /// 按类型打开文件：SQLite 数据库建（或复用）本机连接，其余当 SQL 脚本在控制台打开。
+    func openDocuments(_ paths: [String]) {
+        guard let m = main else { pendingFiles += paths; return }
+        let sqlite = paths.filter { LocalSQLite.looksLikeSQLite($0) }
+        for f in paths where !sqlite.contains(f) { m.openFileInConsole(f) }
+        if !sqlite.isEmpty { Task { for f in sqlite { await LocalSQLite.open(f, window: m.window) } } }
     }
 
     /// 退出：有未提交的表格改动、未提交事务、正在运行的智能体时先列出并确认；然后通知核心正常关闭。

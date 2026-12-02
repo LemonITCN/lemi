@@ -40,11 +40,14 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         aiItem.isCollapsed = !(st.ui("ai_open").bool ?? false)
 
         let container = NSViewController()
-        let root = NSView()
+        // 把 .sql 或 SQLite 数据库文件拖进窗口：同「文件 → 打开…」
+        let root = FileDropView()
+        root.onDrop = { LemiApp.delegate?.openDocuments($0) }
         let v = vstack([coreBanner, split.view, statusBar], spacing: 0)
         for x in v.arrangedSubviews { x.translatesAutoresizingMaskIntoConstraints = false; x.widthAnchor.constraint(equalTo: v.widthAnchor).isActive = true }
         split.view.setContentHuggingPriority(.init(1), for: .vertical)
         root.pin(v)
+        root.addOverlay()
         container.view = root
         container.addChild(split)
         w.contentViewController = container
@@ -160,15 +163,20 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
     @objc func nextTab(_ sender: Any?) { TabManager.shared.next(1) }
     @objc func previousTab(_ sender: Any?) { TabManager.shared.next(-1) }
 
-    @objc func openSQLFile(_ sender: Any?) {
+    /// 文件 → 打开…：SQL 脚本与 SQLite 数据库都可以选，按类型分流。
+    @objc func openDocument(_ sender: Any?) {
         guard let w = window else { return }
         let p = NSOpenPanel()
-        p.allow(extensions: ["sql", "txt"])
-        p.beginSheetModal(for: w) { [weak self] r in
-            guard r == .OK, let url = p.url else { return }
-            MainActor.assumeIsolated { self?.openFileInConsole(url.path) }
+        p.allowsMultipleSelection = true
+        p.allow(extensions: ["sql", "txt"] + LocalSQLite.extensions)
+        p.beginSheetModal(for: w) { r in
+            guard r == .OK else { return }
+            let paths = p.urls.map { $0.path }
+            MainActor.assumeIsolated { LemiApp.delegate?.openDocuments(paths) }
         }
     }
+
+    @objc func openSQLiteFile(_ sender: Any?) { LocalSQLite.choose(window: window) }
 
     /// 在控制台打开 .sql 文件：用当前上下文的连接。
     func openFileInConsole(_ path: String) {
@@ -322,5 +330,57 @@ final class StatusBarView: ColorView {
         tasks.stringValue = parts.joined(separator: " · ")
         if parts.isEmpty { taskSpin.stopAnimation(nil) } else { taskSpin.startAnimation(nil) }
         zoom.stringValue = abs(Theme.zoom - 1) > 0.01 ? "\(Int((Theme.zoom * 100).rounded()))%" : ""
+    }
+}
+
+/// 主窗口的根视图：接收文件拖放。拖进来的是 SQL 脚本或 SQLite 数据库时窗口描一圈强调色边框，松手后交给 onDrop。
+/// 编辑器等自己接收拖放的子视图优先（在编辑器上松手是插入路径文字）。
+final class FileDropView: NSView {
+    var onDrop: (([String]) -> Void)?
+    private let overlay = DropHighlight()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        registerForDraggedTypes([.fileURL])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// 边框画在最上层（加完其他子视图之后调用）。
+    func addOverlay() {
+        overlay.isHidden = true
+        pin(overlay)
+    }
+
+    private func paths(_ info: NSDraggingInfo) -> [String] {
+        let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        return urls.map { $0.path }.filter { LocalSQLite.looksLikeSQLite($0) || ["sql", "txt"].contains(($0 as NSString).pathExtension.lowercased()) }
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let ok = !paths(sender).isEmpty
+        overlay.isHidden = !ok
+        return ok ? .copy : []
+    }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { overlay.isHidden ? [] : .copy }
+    override func draggingExited(_ sender: NSDraggingInfo?) { overlay.isHidden = true }
+    override func draggingEnded(_ sender: NSDraggingInfo) { overlay.isHidden = true }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        overlay.isHidden = true
+        let p = paths(sender)
+        guard !p.isEmpty else { return false }
+        onDrop?(p)
+        return true
+    }
+}
+
+/// 拖放时的强调色边框：不接收鼠标。
+private final class DropHighlight: NSView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) {
+        let p = NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: 6, yRadius: 6)
+        p.lineWidth = 3
+        Palette.color("accent").setStroke()
+        p.stroke()
     }
 }

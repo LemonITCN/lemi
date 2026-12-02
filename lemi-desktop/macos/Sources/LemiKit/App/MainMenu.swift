@@ -53,19 +53,21 @@ enum MainMenu {
 
     private static func fileMenu() -> NSMenu {
         let m = NSMenu()
-        m.addItem(item(tr("explorer.newConsole"), #selector(MainWindowController.newConsole(_:)), "t"))
+        m.addItem(item(tr("menu.new_console"), #selector(MainWindowController.newConsole(_:)), "t"))
         m.addItem(item(tr("explorer.newConnection") + "…", #selector(MainWindowController.newConnection(_:)), "n", [.command, .shift]))
         m.addItem(item(tr("server.add") + "…", #selector(MainWindowController.addServer(_:))))
         m.addItem(.separator())
-        m.addItem(item(tr("mac.console.openFile") + "…", #selector(MainWindowController.openSQLFile(_:)), "o"))
+        // 「打开…」按文件类型分流：.sql 在控制台打开，SQLite 数据库建本机连接（docs/desktop.md §5.3）
+        m.addItem(item(tr("menu.open_file"), #selector(MainWindowController.openDocument(_:)), "o"))
+        m.addItem(item(tr("mac.menu.openSQLite"), #selector(MainWindowController.openSQLiteFile(_:)), "o", [.command, .option]))
         let recent = NSMenu()
         recent.delegate = RecentMenuDelegate.shared
         m.addItem(sub(tr("mac.menu.recent"), recent))
         m.addItem(.separator())
-        m.addItem(item(tr("common.save"), #selector(ConsoleTab.lemiSave(_:)), "s"))
+        m.addItem(item(tr("menu.save_file"), #selector(ConsoleTab.lemiSave(_:)), "s"))
         m.addItem(item(tr("menu.save_as"), #selector(ConsoleTab.lemiSaveAs(_:)), "s", [.command, .shift]))
         m.addItem(.separator())
-        m.addItem(item(tr("shell.closeTab"), #selector(MainWindowController.closeTab(_:)), "w"))
+        m.addItem(item(tr("menu.close_tab"), #selector(MainWindowController.closeTab(_:)), "w"))
         m.addItem(item(tr("mac.menu.closeWindow"), #selector(NSWindow.performClose(_:)), "w", [.command, .shift]))
         return m
     }
@@ -162,7 +164,9 @@ final class RecentMenuDelegate: NSObject, NSMenuDelegate {
         menu.removeAllItems()
         let files = ClientSettings.shared.recentFiles
         for f in files {
-            menu.addItem(menuItem((f as NSString).lastPathComponent) { (LemiApp.delegate?.main)?.openFileInConsole(f) })
+            let it = menuItem((f as NSString).lastPathComponent) { LemiApp.delegate?.openDocuments([f]) }
+            it.toolTip = f
+            menu.addItem(it)
         }
         if files.isEmpty { menu.addItem(menuItem(tr("common.empty"), enabled: false)) } else {
             menu.addItem(.separator())
