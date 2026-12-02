@@ -33,7 +33,7 @@ enum LocalSQLite {
         let done: (NSApplication.ModalResponse) -> Void = { r in
             guard r == .OK else { return }
             let paths = p.urls.map { $0.path }
-            MainActor.assumeIsolated { Task { for f in paths { await open(f, window: window) } } }
+            MainActor.assumeIsolated { _ = Task { for f in paths { await open(f, window: window) } } }
         }
         if let w = window { p.beginSheetModal(for: w, completionHandler: done) } else { done(p.runModal()) }
     }
@@ -52,7 +52,7 @@ enum LocalSQLite {
         let finish: (NSApplication.ModalResponse) -> Void = { r in
             guard r == .OK, let url = p.url else { return }
             MainActor.assumeIsolated {
-                Task {
+                _ = Task {
                     let path = url.path
                     if !FileManager.default.fileExists(atPath: path) {
                         do { _ = try await Core.shared.call("file.write_text", ["path": JSON(path), "text": ""]) } catch {
