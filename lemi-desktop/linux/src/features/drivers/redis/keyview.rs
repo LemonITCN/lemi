@@ -1251,8 +1251,10 @@ impl KeyView {
                 if !me.apply_now(vec![json!({"op": "rename", "args": {"new_name": name}})], false).await {
                     continue;
                 }
-                me.key.replace(name.clone());
+                let old = me.key.replace(name.clone());
                 (me.ctx.set_title)(&name);
+                // 对象树里的键随之更新
+                (me.ctx.changed)(&old);
                 if let Some(p) = me.coll.borrow().as_ref() {
                     p.grid.set_context("redis", "redis", &me.db, &name);
                 }
@@ -1287,6 +1289,7 @@ impl KeyView {
                         return;
                     }
                     util::toast_ok(&trf!("redis.key.deleted", name = key));
+                    (me.ctx.changed)(&key);
                     me.changes.set(0);
                     me.editor_dirty.set(false);
                     me.sync_dirty();

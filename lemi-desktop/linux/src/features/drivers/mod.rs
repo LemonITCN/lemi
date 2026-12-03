@@ -132,6 +132,8 @@ pub struct DataViewCtx {
     pub read_state: RefCell<Option<Rc<dyn Fn(usize) -> Value>>>,
     /// 视图标题变了（例如键改名）
     pub set_title: Rc<dyn Fn(&str)>,
+    /// 对象改名、删除后调用（参数为对象原来的名字）：宿主刷新对象树里它所在的层
+    pub changed: Rc<dyn Fn(&str)>,
 }
 
 /// 监控面板的上下文（通用监控页里换成驱动面板的分区）。

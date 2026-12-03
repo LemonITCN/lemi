@@ -98,6 +98,7 @@ fn view_ctx(env: &Env, conn: &Conn, db: &str, key: &str) -> Rc<DataViewCtx> {
         set_dirty: Rc::new(|_| {}),
         read_state: RefCell::new(None),
         set_title: Rc::new(|_| {}),
+        changed: Rc::new(|_| {}),
     })
 }
 

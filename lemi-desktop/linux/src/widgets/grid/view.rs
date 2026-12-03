@@ -654,12 +654,14 @@ impl GridView {
             .iter()
             .enumerate()
             .map(|(c, col)| {
-                let mut units = text_units(&col.name) + text_units(&col.type_name.to_lowercase()) * 0.75 + 4.0;
+                // 表头：列名、类型，加排序按钮的位置；键列另有钥匙图标
+                let mut units = text_units(&col.name) + text_units(&col.type_name.to_lowercase()) * 0.75 + 6.0 + if col.pk || m.key_cols.contains(&col.origin) { 2.5 } else { 0.0 };
                 for row in m.rows.iter().take(60) {
                     let u = match row.get(c) {
                         Some(Value::String(s)) => text_units(&plain_display(s)),
                         Some(Value::Null) | None => text_units(&null_text),
-                        Some(other) => text_units(&other.to_string()).min(24.0),
+                        // 文档字段（$json、$ext）按显示的文字估宽
+                        Some(other) => text_units(&super::cells::display_text(other)).min(40.0),
                     };
                     units = units.max(u.min(48.0));
                 }

@@ -73,6 +73,12 @@ impl DataViewTab {
                 crate::app::refresh_tabs();
             }
         });
+        let (srv, cid, cat, dbn) = (server.to_string(), conn.id.clone(), catalog.to_string(), db.to_string());
+        let changed: Rc<dyn Fn(&str)> = Rc::new(move |old| {
+            if let Some(m) = crate::app::main() {
+                m.sidebar.explorer.reload_object(&srv, &cid, &cat, &dbn, old);
+            }
+        });
         let ctx = Rc::new(DataViewCtx {
             server: server.to_string(),
             conn: conn.clone(),
@@ -82,6 +88,7 @@ impl DataViewTab {
             set_dirty,
             read_state: RefCell::new(None),
             set_title,
+            changed,
         });
         let tab = Rc::new(DataViewTab {
             root: root.clone(),
