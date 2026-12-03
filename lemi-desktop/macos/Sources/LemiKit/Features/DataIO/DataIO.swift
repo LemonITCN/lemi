@@ -698,9 +698,11 @@ final class ImportDialog: SheetController {
         }
         var used = Set<Int>()
         func pass(_ key: (String) -> String) {
+            // 文件表头先算好归一后的键，下面的闭包只捕获数组（不捕获 key 函数，较新的编译器会判成跨隔离域传递）
+            let headKeys = head.map(key)
             for c in names where (mapping[c] ?? -1) < 0 {
                 let k = key(c)
-                if let i = head.indices.first(where: { !used.contains($0) && key(head[$0]) == k }) {
+                if let i = head.indices.first(where: { !used.contains($0) && headKeys[$0] == k }) {
                     mapping[c] = i
                     used.insert(i)
                 }
