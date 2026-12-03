@@ -802,9 +802,26 @@ final class RestoreWizardSheet: ScrollSheet {
 
     init(server: String, workspace: String, run: JSON, targets: [JSON], onDone: @escaping () -> Void) {
         self.server = server; self.ws = workspace; self.run = run; self.targets = targets; self.onDone = onDone
-        for d in run["databases"].stringArray { mapping[d] = d }
+        if run["driver"].str == "elasticsearch" {
+            // ES：映射按索引、数据流与别名逐个填写（取自备份清单），模板按原名还原
+            esObjects = ESRestore.objects(run["manifest"], kinds: ESRestore.mappableKinds)
+            esTemplates = ESRestore.objects(run["manifest"], kinds: ESRestore.templateKinds)
+            for o in esObjects { mapping[o.name] = o.name }
+        } else {
+            for d in run["databases"].stringArray { mapping[d] = d }
+        }
         super.init(nibName: nil, bundle: nil)
     }
+
+    private var isES: Bool { driver == "elasticsearch" }
+    /// ES：备份里能改名的对象（索引、数据流、别名）与模板（只列名称）
+    private var esObjects: [ESRestore.Object] = []
+    private var esTemplates: [ESRestore.Object] = []
+    private var esKinds: [String: String] { Dictionary((esObjects + esTemplates).map { ($0.name, $0.kind) }, uniquingKeysWith: { a, _ in a }) }
+    /// ES：已有同名对象时统一输入一次连接名
+    private var esConfirm = ""
+    /// ES 预检里要确认的条目
+    private var esPending: [JSON] { items.filter { $0["need_confirm"].boolValue } }
     required init?(coder: NSCoder) { fatalError() }
 
     private var driver: String { run["driver"].str }
@@ -830,7 +847,7 @@ final class RestoreWizardSheet: ScrollSheet {
     /// 能否按 database_map 改名：服务端按各驱动的还原方式给出 rename；没有时按内置规则
     private var canMap: Bool {
         if let s = restoreInfo(method) { return s["rename"].boolValue }
-        return ["mysql", "mongodb", "redis"].contains(driver) || (driver == "postgres" && method == "lemi")
+        return ["mysql", "mongodb", "redis", "elasticsearch"].contains(driver) || (driver == "postgres" && method == "lemi")
     }
     private func restoreLabel(_ id: String) -> String {
         if let s = restoreInfo(id) {
@@ -921,8 +938,32 @@ final class RestoreWizardSheet: ScrollSheet {
     }
 
     private func body() -> JSON {
-        ["connection_id": JSON(connID), "database_map": canMap ? JSON(mapping.mapValues { JSON($0) }) : [:],
-         "method": JSON(method), "target_id": JSON((sourcePopup.selectedItem?.representedObject as? String) ?? ""), "confirm": JSON(confirm.mapValues { JSON($0) })]
+        // ES：所有要确认的目标名都用同一个输入（连接名）
+        var c = JSONObject()
+        if isES {
+            for it in esPending { c[it["target"].str] = JSON(esConfirm.trimmingCharacters(in: .whitespaces)) }
+        } else {
+            for (k, v) in confirm { c[k] = JSON(v) }
+        }
+        return ["connection_id": JSON(connID), "database_map": canMap ? JSON(mapping.mapValues { JSON($0) }) : [:],
+                "method": JSON(method), "target_id": JSON((sourcePopup.selectedItem?.representedObject as? String) ?? ""), "confirm": .object(c)]
+    }
+
+    /// 自测用：给一个目标连接（示例库里没有这种驱动的连接）、改几项映射
+    func selfTestSetup(conn: Conn, mapping m: [String: String]) {
+        connPopup.removeAllItems()
+        connPopup.addItem(withTitle: conn.name + (conn.isProd ? " · PROD" : ""))
+        connPopup.lastItem?.representedObject = conn.id
+        for (k, v) in m { mapping[k] = v }
+        render()
+    }
+
+    /// 自测用：直接显示预检结果（不发请求）
+    func selfTestPrecheck(_ list: [JSON], confirmText: String = "") {
+        items = list
+        esConfirm = confirmText
+        step = 2
+        render()
     }
 
     /// 步骤条：当前步加粗、已完成的变灰
@@ -965,7 +1006,9 @@ final class RestoreWizardSheet: ScrollSheet {
         if connPopup.numberOfItems == 0 { row("", NSTextField.label(tr("backup.restore.noTarget"), font: Theme.smallFont, color: Palette.color("danger"))) }
         if okFiles.count > 1 { row(tr("backup.restore.source"), sourcePopup) }
         row(tr("backup.restore.method"), methodPopup)
-        if canMap && !mapping.isEmpty {
+        if isES {
+            if canMap && !(esObjects.isEmpty && esTemplates.isEmpty) { renderESMapping() }
+        } else if canMap && !mapping.isEmpty {
             let pg = driver == "postgres"
             let rows = vstack([], spacing: 6)
             for d in mapping.keys.sorted() {
@@ -993,7 +1036,108 @@ final class RestoreWizardSheet: ScrollSheet {
         buttons.addArrangedSubview(next)
     }
 
+    /// ES 的名称映射：索引、数据流、别名可改名（带类型标签），模板只列名称（按原名还原）；行多时在限定高度里滚动
+    private func renderESMapping() {
+        let rows = NSStackView()
+        rows.orientation = .vertical
+        rows.alignment = .leading
+        rows.spacing = 6
+        func nameLabel(_ n: String) -> NSTextField {
+            let l = NSTextField.label(n, font: Theme.mono(12))
+            l.lineBreakMode = .byTruncatingMiddle
+            l.toolTip = n
+            l.widthAnchor.constraint(equalToConstant: 150).isActive = true
+            return l
+        }
+        func arrow() -> NSView { NSImageView(image: Icons.image("arrow-right", size: Theme.s(13), color: .tertiaryLabelColor)) }
+        for o in esObjects {
+            let f = NSTextField.input(mapping[o.name] ?? o.name)
+            f.font = Theme.mono(12)
+            f.widthAnchor.constraint(equalToConstant: 196).isActive = true
+            watch(f) { [weak self] v in self?.mapping[o.name] = v.trimmingCharacters(in: .whitespaces) }
+            rows.addArrangedSubview(hstack([ESRestore.kindTag(o.kind), nameLabel(o.name), arrow(), f], spacing: 8))
+        }
+        for t in esTemplates {
+            // 模板不能改名：右边是不可编辑的原名
+            let f = NSTextField.input(t.name)
+            f.font = Theme.mono(12)
+            f.isEnabled = false
+            f.widthAnchor.constraint(equalToConstant: 196).isActive = true
+            rows.addArrangedSubview(hstack([ESRestore.kindTag(t.kind), nameLabel(t.name), arrow(), f], spacing: 8))
+        }
+        row(tr("backup.restore.mappingEs"), ESRestore.bounded(rows, width: 448, maxHeight: 300), help: tr("backup.restore.mappingHelpEs"), top: 4)
+    }
+
+    /// ES 的预检：按对象列出（目标名、是否已有、文档数），要确认的排在前面；统一一个确认输入框（连接名）
+    private func renderESPrecheck() {
+        let kinds = esKinds
+        let sorted = items.enumerated().sorted { a, b in
+            let x = a.element["need_confirm"].boolValue, y = b.element["need_confirm"].boolValue
+            return x != y ? x : a.offset < b.offset
+        }.map { $0.element }
+        let list = NSStackView()
+        list.orientation = .vertical
+        list.alignment = .leading
+        list.spacing = 0
+        let width: CGFloat = 588
+        for (i, it) in sorted.enumerated() {
+            let warn = it["need_confirm"].boolValue
+            let src = it["source"].str, target = it["target"].str
+            let obj = ESRestore.item(src, kinds: kinds)
+            let tname = ESRestore.item(target, kinds: kinds).name
+            let icon = NSImageView(image: Icons.image(warn ? "warning" : "success", size: 14, color: warn ? Palette.color("warning") : Palette.color("success")))
+            let name = NSMutableAttributedString(string: tname, attributes: [.font: Theme.mono(12), .foregroundColor: NSColor.labelColor])
+            if src != target {
+                name.append(NSAttributedString(string: "  ← " + ESRestore.item(src, kinds: kinds).name, attributes: [.font: Theme.mono(12), .foregroundColor: NSColor.tertiaryLabelColor]))
+            }
+            let nameLabel = NSTextField(labelWithAttributedString: name)
+            nameLabel.lineBreakMode = .byTruncatingMiddle
+            // 名称占满中间的宽度（图标、类型、状态按自身宽度），各行左对齐
+            nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            nameLabel.setContentHuggingPriority(.init(1), for: .horizontal)
+            icon.setContentHuggingPriority(.required, for: .horizontal)
+            let state = !it["exists"].boolValue ? tr("backup.restore.notExists")
+                : (it["tables"].intValue > 0 ? tr("backup.restore.docs", ["n": Format.count(it["tables"].intValue)]) : tr("backup.restore.exists"))
+            let stateLabel = NSTextField.label(state, font: Theme.smallFont, color: .secondaryLabelColor)
+            stateLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+            stateLabel.setContentHuggingPriority(.required, for: .horizontal)
+            let line = hstack([icon, ESRestore.kindTag(obj.kind), nameLabel, stateLabel], spacing: 8)
+            line.edgeInsets = NSEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)
+            let cell = ColorView(color: warn ? Palette.color("warning_soft") : nil)
+            cell.pin(line)
+            cell.translatesAutoresizingMaskIntoConstraints = false
+            cell.widthAnchor.constraint(equalToConstant: width - 2).isActive = true
+            if i > 0 { list.addArrangedSubview(hline()) }
+            list.addArrangedSubview(cell)
+        }
+        let box = ColorView(color: nil)
+        box.borderColor = .separatorColor
+        box.cornerRadius = 6
+        // 限高让确认输入框在对话框里不用滚动就能看到
+        let scroll = ESRestore.bounded(list, width: width - 2, maxHeight: 250)
+        box.pin(scroll, insets: NSEdgeInsets(top: 1, left: 1, bottom: 1, right: 1))
+        form.addArrangedSubview(box)
+        let pending = esPending
+        if let first = pending.first {
+            let name = first["confirm_text"].str
+            form.addArrangedSubview(NSTextField.wrapping(tr("backup.restore.esConfirm", ["n": String(pending.count), "name": name]),
+                                                         font: Theme.font, color: Palette.color("danger"), width: width))
+            let f = NSTextField.input(esConfirm, placeholder: tr("backup.restore.confirmPh", ["name": name]))
+            f.font = Theme.mono(12)
+            f.widthAnchor.constraint(equalToConstant: 300).isActive = true
+            watch(f) { [weak self] v in self?.esConfirm = v; self?.updateStart() }
+            form.addArrangedSubview(f)
+        }
+        let back = Button(title: tr("backup.restore.back")) { [weak self] in self?.step = 1; self?.render() }
+        let start = Button(title: tr("backup.restore.start"), primary: true) { [weak self] in self?.start() }
+        startButton = start
+        buttons.addArrangedSubview(back)
+        buttons.addArrangedSubview(start)
+        updateStart()
+    }
+
     private func renderPrecheck() {
+        if isES { renderESPrecheck(); return }
         let byName = ["mysql", "postgres", "mongodb", "redis"].contains(driver)
         let connName = Store.shared.server(server)?.conn(connID)?.name ?? ""
         for it in items {
@@ -1060,7 +1204,13 @@ final class RestoreWizardSheet: ScrollSheet {
     }
 
     private func updateStart() {
-        let ok = items.allSatisfy { !$0["need_confirm"].boolValue || (confirm[$0["target"].str] ?? "").trimmingCharacters(in: .whitespaces) == $0["confirm_text"].str }
+        let ok: Bool
+        if isES {
+            let typed = esConfirm.trimmingCharacters(in: .whitespaces)
+            ok = esPending.allSatisfy { typed == $0["confirm_text"].str }
+        } else {
+            ok = items.allSatisfy { !$0["need_confirm"].boolValue || (confirm[$0["target"].str] ?? "").trimmingCharacters(in: .whitespaces) == $0["confirm_text"].str }
+        }
         startButton?.isEnabled = ok
     }
 
