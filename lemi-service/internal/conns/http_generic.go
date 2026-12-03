@@ -174,6 +174,9 @@ func (s *Service) runPlan(srv *web.Server, w http.ResponseWriter, r *http.Reques
 	if errMsg != "" {
 		out["error"] = errMsg
 	}
+	if len(plan.Result) > 0 {
+		out["result"] = plan.Result
+	}
 	return web.OK(w, out)
 }
 

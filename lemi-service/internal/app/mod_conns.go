@@ -6,6 +6,7 @@ import (
 	"github.com/LemonITCN/lemi/lemi-service/internal/conns"
 	"github.com/LemonITCN/lemi/lemi-service/internal/downloads"
 	"github.com/LemonITCN/lemi/lemi-service/internal/driver"
+	_ "github.com/LemonITCN/lemi/lemi-service/internal/driver/elasticsearch"
 	_ "github.com/LemonITCN/lemi/lemi-service/internal/driver/mysql"
 	_ "github.com/LemonITCN/lemi/lemi-service/internal/driver/postgres"
 	_ "github.com/LemonITCN/lemi/lemi-service/internal/driver/sqlite"

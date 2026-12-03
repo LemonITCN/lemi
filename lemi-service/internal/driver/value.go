@@ -70,7 +70,7 @@ func EncodeCell(v any, kind string, limit int) any {
 	case float64:
 		return FormatFloat(x)
 	case float32:
-		return strconv.FormatFloat(float64(x), 'g', -1, 32)
+		return formatFloatBits(float64(x), 32)
 	case bool:
 		if x {
 			return "1"
@@ -90,7 +90,11 @@ func EncodeCell(v any, kind string, limit int) any {
 }
 
 // FormatFloat 往返精确的最短表示（NaN/Inf 原样写成文字）。
-func FormatFloat(f float64) string {
+// 与 JavaScript 的数字转文本同一口径：绝对值在 [1e-7, 1e21) 内用普通小数（4234529.52，而不是 4.23452952e+06），
+// 更大或更小的才用科学计数法；两种写法都是往返精确的最短位数。
+func FormatFloat(f float64) string { return formatFloatBits(f, 64) }
+
+func formatFloatBits(f float64, bits int) string {
 	switch {
 	case math.IsNaN(f):
 		return "NaN"
@@ -99,7 +103,10 @@ func FormatFloat(f float64) string {
 	case math.IsInf(f, -1):
 		return "-Infinity"
 	}
-	return strconv.FormatFloat(f, 'g', -1, 64)
+	if a := math.Abs(f); a == 0 || (a >= 1e-7 && a < 1e21) {
+		return strconv.FormatFloat(f, 'f', -1, bits)
+	}
+	return strconv.FormatFloat(f, 'g', -1, bits)
 }
 
 func encodeBytes(b []byte, kind string, limit int) any {

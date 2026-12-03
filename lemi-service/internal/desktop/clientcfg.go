@@ -99,6 +99,16 @@ func (c *clientConfig) saveLocked() error {
 	return writeFileAtomic(c.path, b, 0o600)
 }
 
+// settingBool 读一个顶层的布尔设置（不复制整份设置），不是布尔值时用 def。
+func (c *clientConfig) settingBool(key string, def bool) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if v, ok := c.f.Settings[key].(bool); ok {
+		return v
+	}
+	return def
+}
+
 // settings 返回设置的副本。
 func (c *clientConfig) settings() map[string]any {
 	c.mu.Lock()

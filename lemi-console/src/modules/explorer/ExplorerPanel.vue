@@ -27,6 +27,7 @@ import { openMonitor } from '@/modules/monitor'
 import { openDbUsers } from '@/modules/dbusers'
 import { openStructure } from '@/modules/structure'
 import { openDDL } from '@/modules/ddl'
+import { driverUI, type DriverNodeContext } from '@/drivers'
 import { treeActions } from './actions'
 
 const conns = useConns()
@@ -183,9 +184,16 @@ function copyName(n: NavNode) {
   copyText(copyNameOf(n)).then((ok) => { if (ok) toast.success(t('common.copied')) })
 }
 
-/** 执行动作词表里的一个动作（非关系库节点的菜单与双击）。 */
+/** 驱动界面扩展（registerDriverUI）用的节点上下文。 */
+function driverCtx(c: Conn, n: NavNode, level?: LevelRef): DriverNodeContext {
+  return { conn: c, node: n, level, canWrite: canWriteConn(c), canManage: c.access === 'manage', refresh: () => afterAction(c, n, '', level) }
+}
+
+/** 执行动作词表里的一个动作（非关系库节点的菜单与双击）。驱动接管了的动作交给驱动。 */
 function runAction(c: Conn, n: NavNode, a: string, level?: LevelRef) {
   const db = dbOf(n)
+  const custom = driverUI(c.driver)?.actions?.[a]
+  if (custom) { custom(driverCtx(c, n, level)); return }
   switch (a) {
     case 'data': openers.table(tabs, c, db, objOf(n), catParams(n)); return
     case 'console': openers.console(tabs, c, db, catParams(n)); return
@@ -214,8 +222,11 @@ function runAction(c: Conn, n: NavNode, a: string, level?: LevelRef) {
 function onActionDone() {
   const a = act.value
   if (!a) return
-  const { conn: c, node: n, action, level } = a
-  conns.refreshNav(c.id, level).catch(() => {})
+  afterAction(a.conn, a.node, a.action, a.level)
+}
+
+function afterAction(c: Conn, n: NavNode, action: string, level?: LevelRef) {
+  if (level) conns.refreshNav(c.id, level).catch(() => {})
   if (n.expandable && conns.navLevel(c.id, childLevel(n))) conns.refreshNav(c.id, childLevel(n)).catch(() => {})
   if (action === 'drop' || action === 'rename' || action === 'drop_database') {
     const db = dbOf(n)
@@ -236,11 +247,16 @@ const ACTION_ICONS: Record<string, string> = {
   truncate: 'filter-x', delete_keys: 'trash', flush: 'trash', drop: 'trash', drop_database: 'trash',
 }
 
-/** 非关系库节点的右键菜单：按动作词表分组生成，没有写权限时不显示写操作。 */
+/** 非关系库节点的右键菜单：按动作词表分组生成，没有写权限时不显示写操作；驱动追加的菜单项插在危险操作之前。 */
 function navMenu(c: Conn, n: NavNode, level: LevelRef): MenuItem[] {
   const items: MenuItem[] = []
-  menuGroups(n, { canWrite: canWriteConn(c), canManage: c.access === 'manage' }).forEach((g, i) => {
+  const groups = menuGroups(n, { canWrite: canWriteConn(c), canManage: c.access === 'manage' })
+  const extra = driverUI(c.driver)?.menu?.(driverCtx(c, n, level)) || []
+  const dangerLast = groups.length > 0 && groups[groups.length - 1].every((a) => DANGER_ACTIONS.has(a))
+  if (extra.length) groups.splice(dangerLast ? groups.length - 1 : groups.length, 0, [])
+  groups.forEach((g, i) => {
     if (i) items.push({ separator: true })
+    if (!g.length) items.push(...extra)
     for (const a of g) items.push({ label: t('explorer.act.' + a), icon: ACTION_ICONS[a], danger: DANGER_ACTIONS.has(a), run: () => runAction(c, n, a, level) })
   })
   return items
