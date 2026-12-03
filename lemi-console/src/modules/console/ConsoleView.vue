@@ -68,7 +68,11 @@ const splitH = ref<number>(props.tab.params.splitH || 0.5)
 const gridRef = ref<InstanceType<typeof DataGrid>>()
 const changes = ref(0)
 /** 文档类结果的视图：表格 / JSON / 树 */
-const docView = ref<string>(props.tab.params.docView || 'table')
+const docView = ref<string>(props.tab.params.docView || lang.value.docView || 'table')
+// 标签页没记住视图时按语言的默认视图（例如 MongoDB 默认 JSON）；连接的驱动描述可能稍后才取到
+if (!props.tab.params.docView) {
+  const stop = watch(() => lang.value.docView, (v) => { if (v) docView.value = v; stop() })
+}
 const docModal = ref<{ value: unknown } | null>(null)
 let view: EditorView | null = null
 const langConf = new Compartment()

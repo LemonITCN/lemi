@@ -37,15 +37,17 @@ const choices = computed(() => conns.list.filter((c) => c.driver === props.run.d
 const okFiles = computed(() => (props.run.files || []).filter((f) => f.status === 'ok'))
 const isMySQL = computed(() => props.run.driver === 'mysql')
 const isPg = computed(() => props.run.driver === 'postgres')
+const isMongo = computed(() => props.run.driver === 'mongodb')
 /** 能改库名（MySQL）/ 模式名（PostgreSQL）还原；pg_dump 的备份用 psql 还原时不能改名 */
-const canMap = computed(() => isMySQL.value || (isPg.value && method.value === 'lemi'))
+const canMap = computed(() => isMySQL.value || isMongo.value || (isPg.value && method.value === 'lemi'))
 const methodOptions = computed(() => {
   if (props.run.method === 'mysqldump') return ['mysql', 'lemi']
   if (props.run.method === 'pg_dump') return ['psql', 'lemi']
+  if (props.run.method === 'mongodump') return ['mongorestore', 'lemi']
   if (props.run.method === 'sqlite_file') return ['sqlite_file']
   return ['lemi']
 })
-const methodLabel = (m: string) => ({ mysql: t('backup.restore.methodMysql'), psql: t('backup.restore.methodPsql'), lemi: t('backup.restore.methodLemi'),
+const methodLabel = (m: string) => ({ mysql: t('backup.restore.methodMysql'), psql: t('backup.restore.methodPsql'), mongorestore: t('backup.restore.methodMongorestore'), lemi: t('backup.restore.methodLemi'),
   sqlite_file: t('backup.restore.methodFile') } as Record<string, string>)[m] || m
 
 watch(open, (o) => {
@@ -146,11 +148,11 @@ async function cancelRestore() {
       <div v-for="it in items" :key="it.target" class="item" :class="{ warn: it.need_confirm }">
         <div class="ih">
           <Icon :name="it.need_confirm ? 'warning' : 'success'" :size="15" />
-          <span class="lm-mono">{{ isMySQL || isPg ? it.target : conns.byId[connId]?.name }}</span>
+          <span class="lm-mono">{{ isMySQL || isPg || isMongo ? it.target : conns.byId[connId]?.name }}</span>
           <span class="lm-faint">{{ !it.exists ? $t('backup.restore.notExists') : it.tables ? $t('backup.restore.tables', { n: it.tables }) : $t('backup.restore.empty') }}</span>
         </div>
         <template v-if="it.need_confirm">
-          <p class="cm">{{ isMySQL || isPg ? $t('backup.restore.needConfirm', { name: it.confirm_text }) : $t('backup.restore.sqliteConfirm', { name: it.confirm_text }) }}</p>
+          <p class="cm">{{ isMySQL || isPg || isMongo ? $t('backup.restore.needConfirm', { name: it.confirm_text }) : $t('backup.restore.sqliteConfirm', { name: it.confirm_text }) }}</p>
           <input v-model="confirm[it.target]" class="lm-select lm-mono" :placeholder="$t('backup.restore.confirmPh', { name: it.confirm_text })" spellcheck="false" autocomplete="off" />
         </template>
       </div>

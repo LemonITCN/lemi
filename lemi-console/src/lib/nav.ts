@@ -208,6 +208,10 @@ export interface ActionField {
   options?: string[]
   value?: string
   placeholder?: string
+  /** json 字段：校验是合法 JSON 后按原文传（字段顺序有意义时，例如 MongoDB 的复合索引键） */
+  raw?: boolean
+  /** 标签的词条键（没有时用 explorer.actField.<key>） */
+  label?: string
 }
 
 /**
@@ -246,7 +250,9 @@ export function actionParams(fields: ActionField[], values: Record<string, strin
       if (!Number.isFinite(n)) throw new Error(f.key)
       out[f.key] = n
     } else if (f.type === 'json') {
-      try { out[f.key] = JSON.parse(raw) } catch { throw new Error(f.key) }
+      let v: unknown
+      try { v = JSON.parse(raw) } catch { throw new Error(f.key) }
+      out[f.key] = f.raw ? raw : v
     } else {
       out[f.key] = f.type === 'textarea' ? values[f.key] : raw
     }
