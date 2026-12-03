@@ -125,7 +125,7 @@
 
 | 方法 | 参数 | 返回 |
 |---|---|---|
-| `core.hello` | `{ui: "macos"\|"windows"\|"linux", ui_version, os_version, lang, theme: "light"\|"dark", metrics, install_kind?}` | `{version, protocol: 1, data_dir, servers, settings, strings_hash, lang（生效的界面语言）, ui, min_server_version, install_kind, updated?, update_error?}`；等本机内核启动完才返回 |
+| `core.hello` | `{ui: "macos"\|"windows"\|"linux", ui_version, os_version, lang, theme: "light"\|"dark", metrics, install_kind?}` | `{version, protocol: 1, data_dir, servers, settings, strings_hash, lang（生效的界面语言）, ui, min_server_version, install_kind, timezone, timezone_guessed, updated?, update_error?}`；等本机内核启动完才返回 |
 | `core.strings` | `{lang}` | `{lang, strings: {键: 文本}, hash}`（§8.1；hash 与 hello 的 strings_hash 相同时可以用缓存） |
 | `core.icons` | `{}` | `{icons: {名: Icon}}`（§8.2） |
 | `core.palette` | `{theme}` | 颜色表（§8.3） |
@@ -133,9 +133,14 @@
 | `core.set_theme` | `{theme, metrics?}` | `{}`（系统切换深浅色、字体大小变了时调用；之后的绘制指令按新主题出） |
 | `core.shutdown` | `{}` | `{}`，随后核心退出 |
 | `core.logs` | `{tail?, follow?}` | `{lines: [{at, level: debug\|info\|warn\|error, text}], data_dir, at}`：最近 `tail` 行（默认 200，内存里保留 2000 行）；`follow: true` 之后每行日志发一个 `core.log` 事件（内容同 lines 的一项），`follow: false` 停止（「关于 → 诊断」打开与关闭时调用） |
+| `qr.encode` | `{text}` | `QR`（`{size, bits}`，格式同 `servers.totp_setup` 的 `qr`，见 §4.4）：把任意文本做成二维码（扫码授权等界面用，例如百度网盘）。`text` 为空或超过 2331 字节（纠错等级 M 的上限）回 `bad_request` |
 
 - 生效的界面语言：客户端设置的 `lang`（zh-CN / en）> hello 里的 `lang`（中文系统 zh-CN，其余 en）> 启动参数 `--lang` > zh-CN。`theme` 只认 `dark`，其他按 `light`。
 - `install_kind` 是界面知道的安装方式，在线升级据此选安装包与安装办法（§11.4）：`app_bundle`（macOS 的 Lemi.app）、`installer`（Windows 安装程序装的）、`portable`（Windows 免安装 zip）、`deb`、`rpm`、`tarball`（Linux 解压版）；开发运行时不传（不能在线升级）。其他值回 `bad_request`。
+- `timezone`：本机的 IANA 时区名（例如 `Asia/Shanghai`），三端把它当作定时备份、健康检查等时区设置的默认值；`timezone_guessed` 为 true 表示取不到、给的是 `"UTC"`。每次 hello 现取。
+  - macOS / Linux：`TZ` 环境变量（设了但为空即 UTC；POSIX 规则写法如 `CST-8` 不算）→ `/etc/localtime` 直接链接到的时区文件（取 `zoneinfo/` 之后的部分，去掉 `posix/`、`right/`）→ `/etc/timezone`（Debian 系）。只看 `/etc/localtime` 直接指向的名字：有的系统用链接表示「并到别处的时区」，追到底会报成别的城市。
+  - Windows：注册表 `HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation` 的 `TimeZoneKeyName`，按 CLDR windowsZones 的默认映射（territory 001）换成 IANA 名；映射表在核心里（`internal/desktop/tz_windows_zones.go`，由 CLDR 数据生成），CLDR 仍用旧写法的改成 IANA 现行的名字（`Asia/Calcutta` → `Asia/Kolkata`、`Europe/Kiev` → `Europe/Kyiv` 等七个），被并到别处的时区保持原名（`Atlantic/Reykjavik`）。
+  - UTC 的各种别名（`Etc/UTC` 等）一律给 `"UTC"`。核心内嵌了 IANA 时区库（`time/tzdata`），Windows 上本机内核同样认这些时区名。
 - `updated: {from, to, at}` / `update_error: {version, message, at}`：上次「安装并重启」的结果（替换程序写下，核心启动时读走，这次运行内每次 hello 都带）。界面据此提示「已更新到 x」或「上次更新没有完成：原因」，没有就不提示。
 - `core.hello` 可以重复调用（界面重新加载时），每次都会把 `theme`、`metrics` 交给渲染引擎。远程服务器的连接在本机内核启动后就开始，`server.state` 事件可能早于 hello 的响应到达，界面任何时候都要能处理事件。
 - `os_version` 只用于远程请求的 User-Agent（`Lemi-Desktop/<版本> (<os_version>)`，只保留可见 ASCII，最长 64 字符）。
