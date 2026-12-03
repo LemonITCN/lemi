@@ -20,6 +20,18 @@ final class DesignerTab: TabController {
     private let status = NSTextField.label("", font: Theme.smallFont, color: .secondaryLabelColor)
     private var optFields: [String: NSTextField] = [:]
 
+    /// 自测用：不连服务端，构造的连接与表结构（GET /tables/{t} 的返回）
+    private var fixedConn: Conn?
+    private var previewInfo: JSON?
+    override var conn: Conn? { fixedConn ?? super.conn }
+
+    static func preview(tab: WorkspaceTab, conn: Conn, info: JSON) -> DesignerTab {
+        let t = DesignerTab(tab: tab)
+        t.fixedConn = conn
+        t.previewInfo = info
+        return t
+    }
+
     private var db: String { tab.params["database"].str }
     private var tableName: String { tab.params["table"].str }
     private var catalog: String { tab.params["catalog"].str }
@@ -67,6 +79,14 @@ final class DesignerTab: TabController {
 
     private func load() async {
         guard let c = await ensureConn() else { return }
+        if let pi = previewInfo {
+            info = pi
+            draft = TableDraft.from(pi, dialect: dialect)
+            snapshot = draft.snapshot
+            execBtn.isEnabled = canExec
+            refreshAll()
+            return
+        }
         status.stringValue = tr("common.loading")
         do {
             if isNew {

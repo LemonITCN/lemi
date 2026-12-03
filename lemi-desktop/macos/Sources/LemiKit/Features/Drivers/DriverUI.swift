@@ -65,6 +65,8 @@ struct DriverUI {
     var dataView: ((WorkspaceTab) -> TabController)?
     /// 通用监控页里按分区 ID 换成驱动的面板（例如 Redis 的大键分析、慢日志）
     var monitorPanels: [String: (MonitorPanelContext) -> NSView] = [:]
+    /// 表格页「在控制台打开」生成的查询 (表 / 集合, 当前筛选条件) → 语句（例如 db.<集合>.find(<过滤器>)）；没有时打开空白控制台
+    var browseTemplate: ((String, String) -> String)?
 }
 
 extension DriverUIRegistry {

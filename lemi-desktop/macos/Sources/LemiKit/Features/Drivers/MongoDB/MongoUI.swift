@@ -11,8 +11,28 @@ enum MongoUI {
             structure: { MongoStructureTab(tab: $0) },
             menu: nodeMenu,
             rowMenu: rowMenu,
-            actionFields: actionFields
+            actionFields: actionFields,
+            browseTemplate: { table, filter in
+                let f = filter.trimmingCharacters(in: .whitespacesAndNewlines)
+                return collRef(table) + ".find(" + (f.isEmpty ? "{}" : f) + ")"
+            }
         ))
+    }
+
+    /// shell 里库方法的名字（集合与它们重名时不能写成 db.<集合>，同网页版 drivers/mongodb/lang.ts 的 DB_METHODS）
+    static let dbMethods: Set<String> = [
+        "getCollection", "getSiblingDB", "getCollectionNames", "getCollectionInfos", "stats", "getName", "version",
+        "serverStatus", "hostInfo", "serverBuildInfo", "serverCmdLineOpts", "hello", "currentOp", "getProfilingStatus", "getLogComponents",
+        "aggregate", "getUsers", "getUser", "getRoles", "getRole", "createCollection", "createView", "dropDatabase", "createUser", "updateUser",
+        "changeUserPassword", "grantRolesToUser", "revokeRolesFromUser", "dropUser", "createRole", "updateRole", "grantPrivilegesToRole",
+        "revokePrivilegesFromRole", "grantRolesToRole", "revokeRolesFromRole", "dropRole", "killOp", "setProfilingLevel", "fsyncLock",
+        "fsyncUnlock", "runCommand", "adminCommand",
+    ]
+
+    /// 集合在 shell 里的写法：合法标识符且不与库方法重名时用 db.<集合>，否则 db.getCollection("…")
+    static func collRef(_ name: String) -> String {
+        let ident = name.range(of: "^[A-Za-z_$][A-Za-z0-9_$]*$", options: .regularExpression) != nil
+        return ident && !dbMethods.contains(name) ? "db." + name : "db.getCollection(" + JSON(name).encoded() + ")"
     }
 
     /// 表格与控制台结果的行菜单：文档结果（有 _id 列、来自某个集合）才有

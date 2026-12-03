@@ -227,6 +227,8 @@ enum SelfTest {
         await ESUI.selfTest(content, server: local.id, ws: ws)
         // 非关系库的导入导出对话框（构造的数据）
         await DataIOSelfTest.run(content, server: local.id, ws: ws)
+        // 表格页的文档模型（MongoDB 集合、Elasticsearch 索引）：构造的查询结果，不连服务端
+        await TableTab.selfTestDocModels(server: local.id, ws: ws)
 
         // 账号与权限：MySQL 授权表单（示例库是 SQLite，没有账号能力，只画对话框，不预览不执行）
         let my = Conn(["id": "selftest-mysql", "name": "MySQL", "driver": "mysql", "access": "manage"])
@@ -300,13 +302,20 @@ enum SelfTest {
     }
 
     /// 对话框离屏取图：放进一个从不上屏的窗口，等异步加载，再取内容视图
-    static func sheetSnapshot(_ vc: NSViewController, size: NSSize, name: String, wait ms: UInt64 = 1500) async {
+    /// setup 在内容加载后、取图前调用（例如加一行、改条件）；dark 时用深色外观
+    static func sheetSnapshot(_ vc: NSViewController, size: NSSize, name: String, wait ms: UInt64 = 1500, dark: Bool = false,
+                              setup: (() -> Void)? = nil) async {
         let win = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: true)
         win.isReleasedWhenClosed = false
+        if dark { win.appearance = NSAppearance(named: .darkAqua) }
         win.contentViewController = vc
         win.setContentSize(size)
         await settle(ms)
-        if let v = win.contentView { _ = snapshot(v, name) }
+        if let setup {
+            setup()
+            await settle(600)
+        }
+        if let v = win.contentView { _ = snapshot(v, name, dark: dark) }
         win.contentViewController = nil
     }
 

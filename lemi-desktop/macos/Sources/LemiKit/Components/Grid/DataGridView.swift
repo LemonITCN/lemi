@@ -12,6 +12,10 @@ public final class DataGridView: NSView {
     public var editable = false { didSet { canvas.needsDisplay = true } }
     /// 驱动查询语言（sql:mysql …），复制为 INSERT / UPDATE / WHERE 时决定方言
     public var language = "sql:mysql"
+    /// 数据模型：relational | document | search | keyvalue（docs/drivers.md §5）。非关系库为文档类结果：
+    /// 字段可以缺失（空格子为 $none、可「删除字段」，没有 DEFAULT），已有行的键不能改，复制没有 SQL 格式，按此值筛选生成过滤器 / query string
+    public var dataModel = "relational"
+    public var docMode: Bool { dataModel != "relational" }
     public var tableName: String?
     public var dbName: String?
     public var keyCols: [String] = []
@@ -25,7 +29,7 @@ public final class DataGridView: NSView {
     // MARK: 回调
     /// 点表头排序：(列名, "asc" / "desc" / nil)
     public var onSort: ((String, String?) -> Void)?
-    /// 按此值筛选：WHERE 片段
+    /// 按此值筛选：关系库为 WHERE 片段，文档库为过滤器 JSON，搜索库为 query string（键值库没有）
     public var onFilter: ((String) -> Void)?
     public var onSubmit: (() -> Void)?
     public var onChanged: ((Int) -> Void)?
@@ -176,8 +180,15 @@ public final class DataGridView: NSView {
     private func colEditable(_ c: Int) -> Bool {
         guard editable, c < model.columns.count else { return false }
         let col = model.columns[c]
-        if !col.fromTable { return false }
+        if !docMode && !col.fromTable { return false }
         return !readonlyCols.contains(col.fieldName)
+    }
+
+    /// 单元格能否编辑：文档的键（_id）不能改，只有新行可以指定
+    private func cellEditable(_ r: Int, _ c: Int) -> Bool {
+        guard colEditable(c) else { return false }
+        if docMode && r < model.n0 && keyCols.contains(model.columns[c].fieldName) { return false }
+        return true
     }
 
     // MARK: 尺寸
@@ -784,11 +795,13 @@ public final class DataGridView: NSView {
         let m = NSMenu(items: [])
         let hasData = displayRows > 0 && displayCols > 0
         m.addItem(menuItem(tr("grid.copy"), icon: "copy", key: "c") { [weak self] in self?.copySelection("tsv") })
-        let fmts: [(String, String)] = [("csv", "CSV"), ("json", "JSON"), ("insert", "INSERT"), ("update", "UPDATE"), ("markdown", "Markdown"), ("where", tr("grid.copyWhere"))]
+        let fmts: [(String, String)] = docMode
+            ? [("csv", "CSV"), ("json", "JSON"), ("markdown", "Markdown")]
+            : [("csv", "CSV"), ("json", "JSON"), ("insert", "INSERT"), ("update", "UPDATE"), ("markdown", "Markdown"), ("where", tr("grid.copyWhere"))]
         m.addItem(submenuItem(tr("grid.copyAs"), fmts.map { f in menuItem(f.1) { [weak self] in self?.copySelection(f.0) } }))
         guard hasData, let (r, c) = focusedDataCell else { return m }
         m.addItem(.separator())
-        if onFilter != nil {
+        if onFilter != nil && dataModel != "keyvalue" {
             m.addItem(menuItem(tr("grid.filterBy"), icon: "filter") { [weak self] in self?.filterByFocused() })
         }
         m.addItem(menuItem(tr("grid.viewValue"), icon: "eye") { [weak self] in
@@ -796,7 +809,7 @@ public final class DataGridView: NSView {
             self.openValuePanel(self.focusCell.r, self.focusCell.c)
         })
         if editable {
-            let ce = colEditable(c) && model.rowState(r) != .deleted
+            let ce = cellEditable(r, c) && model.rowState(r) != .deleted
             m.addItem(.separator())
             m.addItem(menuItem(tr("grid.edit"), icon: "edit", enabled: ce) { [weak self] in
                 guard let self else { return }
@@ -804,7 +817,11 @@ public final class DataGridView: NSView {
             })
             m.addItem(menuItem(tr("grid.paste"), icon: "paste", key: "v") { [weak self] in self?.pasteFromClipboard() })
             m.addItem(menuItem(tr("grid.setNull"), icon: "null") { [weak self] in self?.setNull() })
-            m.addItem(menuItem(tr("grid.setDefault")) { [weak self] in self?.setDefault() })
+            if !docMode {
+                m.addItem(menuItem(tr("grid.setDefault")) { [weak self] in self?.setDefault() })
+            } else if dataModel != "keyvalue" {
+                m.addItem(menuItem(tr("grid.deleteField"), icon: "filter-x") { [weak self] in self?.deleteField() })
+            }
             m.addItem(menuItem(tr("grid.revertCell"), icon: "undo", enabled: model.isEdited(r, c)) { [weak self] in self?.revertSelected() })
             m.addItem(.separator())
             m.addItem(menuItem(tr("grid.addRow"), icon: "row-add") { [weak self] in self?.addRow() })
@@ -894,7 +911,7 @@ public final class DataGridView: NSView {
     public func startEdit(_ dr: Int, _ dc: Int, initial: String? = nil) {
         guard dr < displayRows, dc < displayCols else { return }
         let (r, c) = dataIndex(dr, dc)
-        guard colEditable(c), model.rowState(r) != .deleted else { return }
+        guard cellEditable(r, c), model.rowState(r) != .deleted else { return }
         cancelEdit()
         let v = model.value(r, c)
         let col = model.columns[c]
@@ -1001,8 +1018,11 @@ public final class DataGridView: NSView {
         }
     }
 
+    /// 自测用：直接改一个格子（数据坐标），与编辑后的效果相同
+    func selfTestSet(_ r: Int, _ c: Int, _ v: JSON) { setValue(r, c, v) }
+
     private func setValue(_ r: Int, _ c: Int, _ v: JSON, record: Bool = true) {
-        guard colEditable(c) else { return }
+        guard cellEditable(r, c) else { return }
         model.set(r, c, v, record: record)
         cellChanged(r, c)
     }
@@ -1023,8 +1043,14 @@ public final class DataGridView: NSView {
     }
 
     public func setDefault() {
-        guard editable else { return }
+        guard editable, !docMode else { return }
         for (r, c) in selectedCells() { setValue(r, c, GridModel.defaultValue) }
+    }
+
+    /// 文档类结果：删除字段（提交时 $unset / 不写这个字段）
+    public func deleteField() {
+        guard editable, docMode, dataModel != "keyvalue" else { return }
+        for (r, c) in selectedCells() { setValue(r, c, GridModel.noneValue) }
     }
 
     private func revertSelected() {
@@ -1044,7 +1070,7 @@ public final class DataGridView: NSView {
     public func addRow(copyFrom: Int? = nil) -> Int {
         guard editable else { return -1 }
         commitEdit()
-        let r = model.addRow(copyFrom: copyFrom, keyCols: keyCols)
+        let r = model.addRow(copyFrom: copyFrom, keyCols: keyCols, blank: docMode ? GridModel.noneValue : GridModel.defaultValue)
         recompute()
         if let (dr, dc) = displayIndex(dataRow: r, dataCol: visCols.first ?? 0) {
             setSelection(anchor: (dr, dc), focus: (dr, dc))
@@ -1069,6 +1095,12 @@ public final class DataGridView: NSView {
         let (rs, cs) = selectedRowsCols()
         guard !rs.isEmpty, !cs.isEmpty else { return }
         let rows: [JSON] = rs.map { r in .array(cs.map { model.value(r, $0) }) }
+        if docMode && format == "json" {
+            let docs = Cells.rowsToDocs(columns: cs.map { ["name": JSON(model.columns[$0].fieldName)] }, rows: rows)
+            Clipboard.copy(docs.pretty())
+            Toast.show(tr("grid.copied", n: rs.count), in: window)
+            return
+        }
         let keyIdx = keyCols.map { k in model.columns.firstIndex { $0.fieldName == k } }
         let keyRows: [JSON] = rs.map { r in .array(keyIdx.map { $0 == nil ? .null : model.original(r, $0!) }) }
         // language 决定 insert / update / where 的引号与字面量（§8.9）；dialect 给旧核心兜底
@@ -1100,6 +1132,12 @@ public final class DataGridView: NSView {
     private func filterByFocused() {
         guard let (r, c) = focusedDataCell else { return }
         let col = model.columns[c]
+        switch dataModel {
+        case "document": onFilter?(GridFilter.document(col.fieldName, model.value(r, c))); return
+        case "search": onFilter?(GridFilter.search(col.fieldName, model.value(r, c))); return
+        case "keyvalue": return
+        default: break
+        }
         let p: JSON = ["format": "where", "columns": [col.raw], "rows": [.array([model.value(r, c)])], "language": JSON(language), "dialect": JSON(dialectOf(language))]
         Task { @MainActor [weak self] in
             do {
@@ -1127,15 +1165,26 @@ public final class DataGridView: NSView {
     private func paste(_ data: [[JSON]]) {
         guard !data.isEmpty, let g = ranges.last else { return }
         commitEdit()
+        // 文档的特殊类型（$ext）与 $json 格子保持类型：经核心 grid.parse_value 按原值的类型转换，不合法的跳过并计数
+        var typed: [(Int, Int, String, JSON)] = []
+        func put(_ r: Int, _ c: Int, _ v: JSON) {
+            let cur = model.value(r, c)
+            if docMode, case .object(let o) = cur, o["$ext"] != nil || o["$json"] != nil, case .string(let text) = v {
+                typed.append((r, c, text, cur))
+            } else {
+                setValue(r, c, v)
+            }
+        }
         if data.count == 1, data[0].count == 1, g.r1 > g.r0 || g.c1 > g.c0 {
-            for (r, c) in selectedCells() { setValue(r, c, data[0][0]) }
+            for (r, c) in selectedCells() { put(r, c, data[0][0]) }
+            pasteTyped(typed)
             return
         }
         let dr0 = g.r0, dc0 = g.c0
         for (i, row) in data.enumerated() {
             var dr = dr0 + i
             if !transposed && dr >= displayRows {
-                let nr = model.addRow(keyCols: keyCols)
+                let nr = model.addRow(keyCols: keyCols, blank: docMode ? GridModel.noneValue : GridModel.defaultValue)
                 recompute()
                 dr = nr
             }
@@ -1144,12 +1193,31 @@ public final class DataGridView: NSView {
                 let dc = dc0 + j
                 guard dc < displayCols else { break }
                 let (r, c) = dataIndex(dr, dc)
-                setValue(r, c, v)
+                put(r, c, v)
             }
         }
+        pasteTyped(typed)
         let maxW = data.map { $0.count }.max() ?? 1
         setSelection(anchor: (dr0, dc0), focus: (min(displayRows - 1, dr0 + data.count - 1), min(displayCols - 1, dc0 + maxW - 1)))
         Toast.show(tr("grid.pasted", n: data.count), in: window)
+    }
+
+    /// 粘贴到有类型的文档格子：逐个按原值的类型转换（ObjectId、日期、数字类型、$json），转换不了的跳过
+    private func pasteTyped(_ cells: [(Int, Int, String, JSON)]) {
+        guard !cells.isEmpty else { return }
+        Task { @MainActor [weak self] in
+            var skipped = 0
+            for (r, c, text, cur) in cells {
+                guard let self else { return }
+                let col = self.model.columns[c]
+                if let res = try? await Core.shared.call("grid.parse_value", ["text": JSON(text), "kind": JSON(col.kind), "nullable": true, "orig": cur]) {
+                    self.setValue(r, c, res["value"])
+                } else {
+                    skipped += 1
+                }
+            }
+            if skipped > 0 { Toast.show(tr("grid.pasteSkipped", n: skipped), kind: "error", in: self?.window) }
+        }
     }
 
     // MARK: 值面板

@@ -318,13 +318,24 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
         let sql = await sqlFor(scope)
         guard !sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let c = await ensureConn() else { return nil }
         // SQL 只在生产库确认危险语句；Mongo / Redis / ES 的危险命令（删库、删索引、清空库…）任何环境都先确认（同网页版 registerLanguage 的 danger）
-        let sqlLang = isSQLLanguage(language)
-        if c.isProd || !sqlLang {
-            let reasons = await dangerReasons(sql)
+        if isSQLLanguage(language) {
+            if c.isProd {
+                let reasons = await dangerReasons(sql)
+                if !reasons.isEmpty {
+                    let msg = tr("console.prodDangerHint", ["name": c.name]) + "\n\n" + reasons.prefix(6).joined(separator: "\n")
+                    guard await Dialogs.confirm(tr("console.prodDanger"), message: msg, ok: tr("console.runAnyway"), danger: true, in: view.window) else { return nil }
+                }
+            }
+        } else {
+            // 非 SQL：按服务端分类器（lang.classify 的 dangerous / confirm / forbidden 与 reason），任何环境都确认，原因去重
+            var reasons: [String] = []
+            for st in await classifyDanger(sql) {
+                let r = st["reason"].string ?? st["keyword"].str
+                if !r.isEmpty && !reasons.contains(r) { reasons.append(r) }
+            }
             if !reasons.isEmpty {
-                let head = c.isProd ? tr("console.prodDangerHint", ["name": c.name]) + "\n\n" : ""
-                let msg = head + reasons.prefix(6).joined(separator: "\n")
-                guard await Dialogs.confirm(c.isProd ? tr("console.prodDanger") : tr("common.confirm"), message: msg, ok: tr("console.runAnyway"), danger: true, in: view.window) else { return nil }
+                let msg = tr("console.dangerHint", ["name": c.name, "reasons": reasons.joined(separator: L10n.lang == "en" ? "; " : "；")])
+                guard await Dialogs.confirm(tr("console.dangerTitle"), message: msg, ok: tr("console.runAnyway"), danger: true, in: view.window) else { return nil }
             }
         }
         running = true
@@ -354,9 +365,8 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
     /// 生产库执行前的危险语句（核心 lang.classify 的 dangerous / reason：DROP、TRUNCATE、无 WHERE 的 UPDATE/DELETE 等），
     /// 每条一行「原因：语句开头」。
     private func dangerReasons(_ sql: String) async -> [String] {
-        guard let r = try? await Core.shared.call("lang.classify", ["language": JSON(language), "text": JSON(sql)]) else { return [] }
         let ns = sql as NSString
-        return r["statements"].arrayValue.filter { $0["dangerous"].boolValue || $0["forbidden"].boolValue }.map { st in
+        return await classifyDanger(sql).map { st in
             let s0 = st["start"].intValue, e0 = st["end"].intValue
             var head = s0 >= 0 && e0 <= ns.length && e0 > s0 ? ns.substring(with: NSRange(location: s0, length: e0 - s0)) : ""
             head = head.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
@@ -364,6 +374,12 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
             let reason = st["reason"].string ?? st["keyword"].str
             return reason.isEmpty ? head : reason + "：" + head
         }
+    }
+
+    /// lang.classify 里要确认的语句：需要二次确认（dangerous）、任何档位都要确认（confirm）或一律禁止（forbidden）
+    private func classifyDanger(_ sql: String) async -> [JSON] {
+        guard let r = try? await Core.shared.call("lang.classify", ["language": JSON(language), "text": JSON(sql)]) else { return [] }
+        return r["statements"].arrayValue.filter { $0["dangerous"].boolValue || $0["confirm"].boolValue || $0["forbidden"].boolValue }
     }
 
     private func cancel() {
