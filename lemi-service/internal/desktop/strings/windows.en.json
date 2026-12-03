@@ -208,6 +208,7 @@
   "win.monitor.share": "Share",
   "win.monitor.value": "Value",
   "win.quit.tx": "Open transaction",
+  "win.redis.badJsonAt": "Invalid JSON (at position {pos})",
   "win.reports.captionHelp": "Optional. Shown below charts and diagrams, and used as the table title when a query result has no title of its own.",
   "win.reports.inChats": "Recent conversations",
   "win.reports.inReport": "Already in this report",

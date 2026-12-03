@@ -206,7 +206,8 @@ internal sealed class MonitorTab : TabPage
         _ => new MonitorSlowPane(this),
     };
 
-    private MonitorPane CreateGeneric(JObj sec) => sec.Str("kind") switch
+    /// <summary>通用分区：驱动登记了这个分区的专属面板时用它（DriverUi.Spec.MonitorPanels，例如 Redis 的大键分析、慢日志），否则按 kind 通用渲染</summary>
+    private MonitorPane CreateGeneric(JObj sec) => MonitorDriverPane.TryCreate(this, sec) ?? sec.Str("kind") switch
     {
         "table" => new MonitorGenericTablePane(this, sec),
         "metrics" => new MonitorGenericMetricsPane(this, sec),

@@ -490,7 +490,7 @@ internal sealed class MonitorKeyValueGrid : Border
     }
 }
 
-/// <summary>占比条（SQLite 空闲页）：轨道 + 填充，颜色取图表第一系列色（深浅主题各自的）</summary>
+/// <summary>占比条（SQLite 空闲页、Redis 大键扫描进度）：轨道 + 填充，颜色取监控曲线的主色（颜色表 chart.monitor，深浅主题各自的）</summary>
 internal sealed class MonitorMeter : FrameworkElement
 {
     private double pct;

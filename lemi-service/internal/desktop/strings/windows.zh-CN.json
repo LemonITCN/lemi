@@ -208,6 +208,7 @@
   "win.monitor.share": "占比",
   "win.monitor.value": "值",
   "win.quit.tx": "有未提交的事务",
+  "win.redis.badJsonAt": "JSON 格式不正确（位置 {pos}）",
   "win.reports.captionHelp": "可选。显示在图表、图的下方；查询结果没有标题时作为表格标题。",
   "win.reports.inChats": "最近的对话",
   "win.reports.inReport": "这份报告里已有的",
