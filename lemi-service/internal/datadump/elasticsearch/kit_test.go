@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -30,7 +31,7 @@ import (
 )
 
 // 备份引擎经注册表调用 ES 的备份方式：计划、执行（压缩加密）、清单、下载为原始格式、还原校验（校验连接上的临时索引，结束时删除）、
-// 还原预检（目标非空要确认）与还原。
+// 按对象的还原预检（目标上已有同名对象要确认）、改名还原（映射校验、副本与原对象互不影响）与按原名还原。
 
 type nopNotify struct{}
 
@@ -134,15 +135,18 @@ func TestBackupKit(t *testing.T) {
 	}
 	var man backup.BackupManifest
 	_ = json.Unmarshal([]byte(run.Manifest), &man)
-	found := false
+	found, aliasListed := false, false
 	for _, d := range man.Databases {
 		for _, tb := range d.Tables {
-			if tb.Name == idx {
+			if d.Name == "_" && tb.Name == idx {
 				found = tb.Rows == 2500 && tb.Hash != ""
+			}
+			if d.Name == "_alias" && tb.Name == p+"-all" {
+				aliasListed = true
 			}
 		}
 	}
-	if man.HashAlgorithm != esapi.HashAlgorithm || len(man.Databases) != 1 || man.Databases[0].Name != "_" || !found {
+	if man.HashAlgorithm != esapi.HashAlgorithm || man.Databases[0].Name != "_" || !found || !aliasListed || strings.Join(run.DatabaseList(), ",") != "_" {
 		t.Fatalf("清单不对：%+v", man)
 	}
 	// 下载为原始格式：解密解压后的 tar
@@ -180,38 +184,127 @@ func TestBackupKit(t *testing.T) {
 		t.Fatalf("校验的临时索引应删干净：%d 个", len(left.Indices))
 	}
 
-	// 还原到源连接：已有同名对象 → 要确认（输入连接名）；确认后还原，内容与备份一致
-	call(t, r, "POST", idx+"/_delete_by_query?refresh=true", map[string]any{"query": map[string]any{"term": map[string]any{"status": "paid"}}})
-	items, _, err := s.Precheck(ctx, run, src, nil)
-	if err != nil || len(items) != 1 || !items[0].NeedConfirm || items[0].ConfirmText != src.Name {
-		t.Fatalf("预检应要求确认：%+v %v", items, err)
-	}
-	if _, err := s.StartRestore(ctx, run, src, &backup.RestoreInput{ConnectionID: src.ID}, owner.ID); err == nil {
-		t.Fatal("没有确认不能还原")
-	}
-	rec, err := s.StartRestore(ctx, run, src, &backup.RestoreInput{ConnectionID: src.ID, Confirm: map[string]string{"_": src.Name}}, owner.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wait()
-	rec, _ = s.GetRestore(ctx, rec.ID)
-	if rec.Status != backup.StatusSuccess || rec.Method != "lemi" {
-		t.Fatalf("还原失败：%s %s", rec.Status, rec.Error)
-	}
-	n, h, err := esdump.HashOf(ctx, r, idx)
 	var want sqldumpTable
 	for _, tb := range man.Databases[0].Tables {
 		if tb.Name == idx {
 			want = sqldumpTable{tb.Rows, tb.Hash}
 		}
 	}
+	item := func(items []backup.PrecheckItem, source string) backup.PrecheckItem {
+		t.Helper()
+		for _, it := range items {
+			if it.Source == source {
+				return it
+			}
+		}
+		t.Fatalf("预检里没有 %s：%+v", source, items)
+		return backup.PrecheckItem{}
+	}
+	confirmAll := func(items []backup.PrecheckItem) map[string]string {
+		c := map[string]string{}
+		for _, it := range items {
+			if it.NeedConfirm {
+				c[it.Target] = it.ConfirmText
+			}
+		}
+		return c
+	}
+	aliasNames := func(index string) string {
+		t.Helper()
+		var v map[string]struct {
+			Aliases map[string]json.RawMessage `json:"aliases"`
+		}
+		_ = esapi.Call(ctx, r, "GET", []string{index, "_alias"}, nil, nil, &v)
+		var out []string
+		for a := range v[index].Aliases {
+			out = append(out, a)
+		}
+		sort.Strings(out)
+		return strings.Join(out, ",")
+	}
+	restore := func(in *backup.RestoreInput) *backup.RestoreRec {
+		t.Helper()
+		rec, err := s.StartRestore(ctx, run, src, in, owner.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wait()
+		rec, _ = s.GetRestore(ctx, rec.ID)
+		if rec.Status != backup.StatusSuccess || rec.Method != "lemi" {
+			t.Fatalf("还原失败：%s %s", rec.Status, rec.Error)
+		}
+		return rec
+	}
+
+	// 按对象预检：每个索引、别名一项；目标上已有同名对象 → 要确认（输入连接名），并给出目标上现有的文档数
+	call(t, r, "POST", idx+"/_delete_by_query?refresh=true", map[string]any{"query": map[string]any{"term": map[string]any{"status": "paid"}}})
+	items, _, err := s.Precheck(ctx, run, src, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it := item(items, idx); it.Target != idx || !it.Exists || !it.NeedConfirm || it.ConfirmText != src.Name || it.Tables != 1250 {
+		t.Fatalf("已有的索引应要求确认并给出文档数：%+v", it)
+	}
+	if it := item(items, p+"-all"); !it.Exists || !it.NeedConfirm {
+		t.Fatalf("已有的别名应要求确认：%+v", it)
+	}
+	if _, err := s.StartRestore(ctx, run, src, &backup.RestoreInput{ConnectionID: src.ID}, owner.ID); err == nil {
+		t.Fatal("没有确认不能还原")
+	}
+
+	// 映射校验：目标名不合法、两个对象同一个目标、备份里没有的对象、模板改名，预检与还原都拒绝
+	for name, m := range map[string]map[string]string{
+		"大写索引名": {idx: "Bad"}, "重名": {idx: p + "-x", p + "-all": p + "-x"}, "没有的对象": {p + "-nope": p + "-y"}, "模板改名": {"_index_template/x": "y"},
+	} {
+		if _, _, err := s.Precheck(ctx, run, src, m); err == nil {
+			t.Fatalf("%s：预检应报错", name)
+		}
+		if _, err := s.StartRestore(ctx, run, src, &backup.RestoreInput{ConnectionID: src.ID, DatabaseMap: m, Confirm: confirmAll(items)}, owner.ID); err == nil {
+			t.Fatalf("%s：还原应报错", name)
+		}
+	}
+
+	// 改名还原：索引与别名还原成副本，原索引与原别名不受影响
+	m := map[string]string{idx: idx + "-r", p + "-all": p + "-all-r"}
+	items, _, err = s.Precheck(ctx, run, src, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if it := item(items, idx); it.Target != idx+"-r" || it.Exists || it.NeedConfirm {
+		t.Fatalf("改名后的目标不存在，不用确认：%+v", it)
+	}
+	if it := item(items, p+"-all"); it.Target != p+"-all-r" || it.Exists || it.NeedConfirm {
+		t.Fatalf("改名后的别名不存在，不用确认：%+v", it)
+	}
+	rec := restore(&backup.RestoreInput{ConnectionID: src.ID, DatabaseMap: m, Confirm: confirmAll(items)})
+	if !strings.Contains(rec.DatabaseMap, idx+"-r") {
+		t.Fatalf("还原记录里应有映射：%s", rec.DatabaseMap)
+	}
+	if n, h, err := esdump.HashOf(ctx, r, idx+"-r"); err != nil || n != want.rows || h != want.hash {
+		t.Fatalf("副本内容与备份不一致：%d/%d %v", n, want.rows, err)
+	}
+	if n, _, _ := esdump.HashOf(ctx, r, idx); n != 1250 {
+		t.Fatalf("原索引不应被改动：%d", n)
+	}
+	if got := aliasNames(idx + "-r"); got != p+"-all-r" {
+		t.Fatalf("副本应带改名后的别名：%s", got)
+	}
+	if got := aliasNames(idx); got != p+"-all" {
+		t.Fatalf("原索引的别名不应被改动：%s", got)
+	}
+
+	// 按原名还原（覆盖）：确认后内容与备份一致
+	items, _, err = s.Precheck(ctx, run, src, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore(&backup.RestoreInput{ConnectionID: src.ID, Confirm: confirmAll(items)})
+	n, h, err := esdump.HashOf(ctx, r, idx)
 	if err != nil || n != want.rows || h != want.hash {
 		t.Fatalf("还原后内容与备份不一致：%d/%d %v", n, want.rows, err)
 	}
-	var al map[string]json.RawMessage
-	_ = esapi.Call(ctx, r, "GET", []string{idx, "_alias"}, nil, nil, &al)
-	if !strings.Contains(string(al[idx]), p+"-all") {
-		t.Fatalf("别名应还原：%s", al[idx])
+	if got := aliasNames(idx); got != p+"-all" {
+		t.Fatalf("别名应还原：%s", got)
 	}
 }
 

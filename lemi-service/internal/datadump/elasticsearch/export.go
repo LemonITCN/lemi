@@ -32,10 +32,11 @@ type ExportOptions struct {
 
 func (o ExportOptions) includes(name string) bool { return o.Include == nil || o.Include(name) }
 
-// ExportResult 是导出的结果：每个对象的文档数与哈希、警告。
+// ExportResult 是导出的结果：每个对象的文档数与哈希、警告、各索引上实际导出的别名（写进备份清单）。
 type ExportResult struct {
 	Header  Header
 	Summary Summary
+	Aliases []string
 }
 
 // skipSettings 不可移植、导入时不能指定的设置。
@@ -73,14 +74,15 @@ func cleanSettings(flat map[string]json.RawMessage) (keep, deferred map[string]j
 }
 
 type exporter struct {
-	ctx   context.Context
-	r     esapi.Requester
-	tw    *tar.Writer
-	o     ExportOptions
-	res   *ExportResult
-	now   time.Time
-	total int
-	done  int
+	ctx     context.Context
+	r       esapi.Requester
+	tw      *tar.Writer
+	o       ExportOptions
+	res     *ExportResult
+	aliases map[string]bool
+	now     time.Time
+	total   int
+	done    int
 }
 
 func (e *exporter) warn(msg string) { e.res.Summary.Warnings = append(e.res.Summary.Warnings, msg) }
@@ -117,7 +119,7 @@ func Export(ctx context.Context, r esapi.Requester, w io.Writer, o ExportOptions
 	if o.ChunkBytes <= 0 {
 		o.ChunkBytes = 32 << 20
 	}
-	e := &exporter{ctx: ctx, r: r, tw: tar.NewWriter(w), o: o, res: &ExportResult{}, now: time.Now().UTC().Truncate(time.Second)}
+	e := &exporter{ctx: ctx, r: r, tw: tar.NewWriter(w), o: o, res: &ExportResult{}, aliases: map[string]bool{}, now: time.Now().UTC().Truncate(time.Second)}
 	f := r.ESFlavor()
 	h := Header{Format: Format, Tool: Tool, CreatedAt: e.now.Format(time.RFC3339), HashAlgorithm: esapi.HashAlgorithm,
 		Source: SourceRef{Product: f.Product(), Version: f.Number}, Indices: []string{}, DataStreams: []string{}}
@@ -132,6 +134,7 @@ func Export(ctx context.Context, r esapi.Requester, w io.Writer, o ExportOptions
 	var res struct {
 		Indices []struct {
 			Name       string   `json:"name"`
+			Aliases    []string `json:"aliases"`
 			Attributes []string `json:"attributes"`
 			DataStream string   `json:"data_stream"`
 		} `json:"indices"`
@@ -143,13 +146,21 @@ func Export(ctx context.Context, r esapi.Requester, w io.Writer, o ExportOptions
 		return nil, fmt.Errorf("列出索引失败：%w", err)
 	}
 	closed := map[string]bool{}
+	aliases := map[string]bool{}
 	for _, x := range res.Indices {
 		if x.DataStream != "" || isSystemName(x.Name) || hasAttr(x.Attributes, "system") || !o.includes(x.Name) {
 			continue
 		}
 		h.Indices = append(h.Indices, x.Name)
 		closed[x.Name] = hasAttr(x.Attributes, "closed")
+		for _, a := range x.Aliases {
+			aliases[a] = true
+		}
 	}
+	for a := range aliases {
+		h.Aliases = append(h.Aliases, a)
+	}
+	sort.Strings(h.Aliases)
 	streams, err := e.dataStreams()
 	if err != nil {
 		return nil, err
@@ -159,6 +170,12 @@ func Export(ctx context.Context, r esapi.Requester, w io.Writer, o ExportOptions
 		if o.includes(d.Name) {
 			kept = append(kept, d)
 			h.DataStreams = append(h.DataStreams, d.Name)
+			if d.Template != "" {
+				if h.StreamTemplates == nil {
+					h.StreamTemplates = map[string]string{}
+				}
+				h.StreamTemplates[d.Name] = d.Template
+			}
 		}
 	}
 	streams = kept
@@ -218,6 +235,10 @@ func Export(ctx context.Context, r esapi.Requester, w io.Writer, o ExportOptions
 	if err := e.jsonFile("summary.json", e.res.Summary); err != nil {
 		return nil, err
 	}
+	for a := range e.aliases {
+		e.res.Aliases = append(e.res.Aliases, a)
+	}
+	sort.Strings(e.res.Aliases)
 	if err := e.tw.Close(); err != nil {
 		return nil, err
 	}
@@ -416,6 +437,12 @@ func (e *exporter) index(name string, closed bool) error {
 	}
 	keep, deferred := cleanSettings(flat)
 	def := IndexDef{Settings: keep, Mappings: mappings, Aliases: aliases, Closed: closed}
+	var names map[string]json.RawMessage
+	if json.Unmarshal(aliases, &names) == nil {
+		for a := range names {
+			e.aliases[a] = true
+		}
+	}
 	if len(deferred) > 0 {
 		def.Deferred = deferred
 	}

@@ -66,6 +66,8 @@ export default {
     source: '从哪个存储目标读取', auto: '自动', method: '还原方式', methodMysql: 'mysql 客户端', methodPsql: 'psql 客户端', methodMongorestore: 'mongorestore', methodLemi: 'Lemi 自研导入器', methodFile: '替换数据库文件', methodCommands: '执行命令文本',
     mapping: '库名映射', mappingHelp: '左边是备份里的库，右边填还原到的库名（不存在会自动创建）。',
     mappingPg: '模式名映射', mappingHelpPg: '左边是备份里的模式，右边填还原到的模式名（不存在会自动创建）。只有 Lemi 自研导入器能改名。', from: '备份里的库', to: '还原到',
+    mappingEs: '名称映射', mappingHelpEs: '左边是备份里的索引、数据流与别名，右边填还原到的名称。模板按原名还原，模板里写明的索引名随映射改写；改了名的数据流会加进它所用模板的匹配模式。',
+    docs: '已有 {n} 篇文档', esConfirm: '目标上已有 {n} 个同名对象，还原会覆盖它们：索引与数据流删除后重建，别名改为只指向还原的索引，模板被替换。请输入连接名「{name}」确认。',
     precheck: '预检', prechecking: '正在预检…', exists: '已存在', notExists: '不存在，会新建', tables: '{n} 个对象', empty: '空库',
     needConfirm: '目标不是空的，还原会覆盖其中的同名对象。请输入「{name}」确认覆盖。', confirmPh: '输入 {name}',
     sqliteReplace: 'SQLite 文件快照会替换整个数据库文件，原文件改名保留在同一目录。', noRename: '这种还原方式按备份里的原名还原，不能改名。', sqliteConfirm: '目标连接里已有数据。请输入连接名「{name}」确认替换。',
