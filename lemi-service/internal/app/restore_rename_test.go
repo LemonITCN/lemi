@@ -16,7 +16,7 @@ func TestRestoreRenameDeclarations(t *testing.T) {
 		"postgres":      {"pg_dump": {"psql": false, "lemi": true}, "lemi": {"lemi": true}},
 		"mongodb":       {"mongodump": {"mongorestore": true, "lemi": true}, "lemi": {"lemi": true}},
 		"redis":         {"lemi": {"lemi": true}, "commands": {"commands": true}},
-		"elasticsearch": {"lemi": {"lemi": false}},
+		"elasticsearch": {"lemi": {"lemi": true}},
 	}
 	for drv, methods := range want {
 		k, ok := backup.KitFor(drv)

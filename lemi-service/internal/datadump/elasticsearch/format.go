@@ -9,7 +9,7 @@ import (
 
 // 包格式（docs/drivers/elasticsearch.md §11.2）：tar，条目按下面的顺序写入，导入时按顺序流式处理。
 //
-//	lemies.json                       包头（格式、来源、对象清单）
+//	lemies.json                       包头（格式、来源、对象清单、别名、数据流所用的模板）
 //	templates/component/<名>.json     组件模板（PUT _component_template 的请求体）
 //	templates/index/<名>.json         组合式索引模板
 //	templates/legacy/<名>.json        旧版模板
@@ -35,6 +35,10 @@ type Header struct {
 	Indices       []string  `json:"indices"`
 	DataStreams   []string  `json:"data_streams"`
 	Templates     Templates `json:"templates"`
+	// Aliases 包里索引上的别名（还原改名时对照检查映射）。
+	Aliases []string `json:"aliases,omitempty"`
+	// StreamTemplates 每个数据流所用的索引模板（还原时数据流改了名，要让它所用的模板匹配新名称）。
+	StreamTemplates map[string]string `json:"stream_templates,omitempty"`
 }
 
 // SourceRef 是来源集群。

@@ -2,17 +2,14 @@ package elasticsearch
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"strings"
 
 	"github.com/LemonITCN/lemi/lemi-service/internal/backup"
 	"github.com/LemonITCN/lemi/lemi-service/internal/driver/elasticsearch/esapi"
 	"github.com/LemonITCN/lemi/lemi-service/internal/ids"
-	"github.com/LemonITCN/lemi/lemi-service/internal/sqldump"
 )
 
 // 备份方式 lemi（docs/drivers/elasticsearch.md §11、docs/drivers.md §12.10）。
@@ -31,6 +28,7 @@ func init() {
 		Scope: func(ctx context.Context, env *backup.Env, selected []string) ([]string, error) {
 			return []string{DB}, nil
 		},
+		Mapping:          mapping,
 		Precheck:         precheck,
 		VerifyConnection: true,
 	})
@@ -84,11 +82,7 @@ func (method) Backup(ctx context.Context, env *backup.Env, w io.Writer, out *bac
 	}
 	out.Tool = Tool
 	out.HashAlgorithm = esapi.HashAlgorithm
-	dm := sqldump.DBManifest{Name: DB}
-	for _, c := range append(append([]Counted(nil), res.Summary.Indices...), res.Summary.DataStreams...) {
-		dm.Tables = append(dm.Tables, sqldump.TableManifest{Name: c.Name, Rows: c.Docs, Hash: c.Hash})
-	}
-	out.Databases = []sqldump.DBManifest{dm}
+	out.Databases = manifestOf(res)
 	out.Warnings = append(out.Warnings, res.Summary.Warnings...)
 	return nil
 }
@@ -102,8 +96,8 @@ func (restorer) ID() string { return "lemi" }
 // Name 界面上的名称（GET /backups/methods 的 restore_methods）。
 func (restorer) Name() (string, string) { return "Lemi 自研导入器", "Lemi importer" }
 
-// CanRename 还原按备份里的原名（Kit 没有 Mapping；导入器的 Rename 只给还原校验用）。
-func (restorer) CanRename() bool { return false }
+// CanRename 能按映射给索引、数据流与别名改名（模板按原名，其中写明的索引名随映射改写）。
+func (restorer) CanRename() bool { return true }
 func (restorer) Available(ctx context.Context, env *backup.Env) (bool, string) {
 	return true, ""
 }
@@ -113,8 +107,16 @@ func (restorer) Restore(ctx context.Context, env *backup.RestoreEnv, src io.Read
 	if err != nil {
 		return nil, err
 	}
+	// 引擎已经按 Kit.Mapping 规范化过；这里再对照备份清单检查一遍（导入时还会对照包头检查）
+	man, err := manifestOfRun(env.Run)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := objectsOfManifest(man).resolve(env.Mapping, true); err != nil {
+		return nil, err
+	}
 	env.Progress.Phase("running")
-	st, err := Import(ctx, r, src, ImportOptions{Overwrite: true, Progress: func(name string, docs, failed int64) {
+	st, err := Import(ctx, r, src, ImportOptions{Overwrite: true, Mapping: env.Mapping, Progress: func(name string, docs, failed int64) {
 		env.Progress.Table(DB, name)
 		env.Progress.Rows(docs)
 		env.Progress.Statements(docs, failed)
@@ -124,68 +126,6 @@ func (restorer) Restore(ctx context.Context, env *backup.RestoreEnv, src io.Read
 		out["errors"] = st.Errors
 	}
 	return out, err
-}
-
-// precheck 备份里的索引、数据流在目标上已经存在时需要确认（输入目标连接名）；确认后还原会先删掉它们。
-func precheck(ctx context.Context, env *backup.RestoreEnv) ([]backup.PrecheckItem, error) {
-	r, err := requester(ctx, &env.Env)
-	if err != nil {
-		return nil, err
-	}
-	var man backup.BackupManifest
-	if err := json.Unmarshal([]byte(env.Run.Manifest), &man); err != nil {
-		return nil, errors.New("备份清单损坏")
-	}
-	var names []string
-	for _, d := range man.Databases {
-		for _, t := range d.Tables {
-			names = append(names, t.Name)
-		}
-	}
-	existing := 0
-	// 一次查一批，路径长度有限
-	for i := 0; i < len(names); i += 50 {
-		batch := names[i:min(i+50, len(names))]
-		var out struct {
-			Indices []struct {
-				Name string `json:"name"`
-			} `json:"indices"`
-			Aliases []struct {
-				Name string `json:"name"`
-			} `json:"aliases"`
-			DataStreams []struct {
-				Name string `json:"name"`
-			} `json:"data_streams"`
-		}
-		err := esapi.Call(ctx, r, http.MethodGet, []string{"_resolve", "index", strings.Join(batch, ",")}, esapi.Q("expand_wildcards", "all"), nil, &out)
-		if err != nil && !esapi.IsStatus(err, http.StatusNotFound) {
-			return nil, err
-		}
-		want := map[string]bool{}
-		for _, n := range batch {
-			want[n] = true
-		}
-		for _, x := range out.Indices {
-			if want[x.Name] {
-				existing++
-			}
-		}
-		for _, x := range out.DataStreams {
-			if want[x.Name] {
-				existing++
-			}
-		}
-		for _, x := range out.Aliases {
-			if want[x.Name] {
-				existing++
-			}
-		}
-	}
-	item := backup.PrecheckItem{Source: DB, Target: DB, Exists: existing > 0, Tables: existing, NeedConfirm: existing > 0}
-	if item.NeedConfirm {
-		item.ConfirmText = env.Conn.Name
-	}
-	return []backup.PrecheckItem{item}, nil
 }
 
 // Verify 还原到校验连接上的 lemi_verify_<随机>_<名>，比对文档数与内容哈希，结束时一定删除临时索引。
@@ -213,9 +153,13 @@ func (method) Verify(ctx context.Context, env *backup.VerifyEnv, src io.Reader, 
 		return fmt.Errorf("还原到校验连接失败：%w", ierr)
 	}
 	for _, d := range env.Manifest.Databases {
+		// 只有索引与数据流有文档；别名与模板只列了名称
+		if d.Name != DB && d.Name != manifestDB(KindDataStream) {
+			continue
+		}
 		for _, t := range d.Tables {
 			res.TablesChecked++
-			m := backup.Mismatch{Database: DB, Table: t.Name, ExpectedRows: t.Rows, ExpectedHash: t.Hash}
+			m := backup.Mismatch{Database: d.Name, Table: t.Name, ExpectedRows: t.Rows, ExpectedHash: t.Hash}
 			n, h, err := HashOf(ctx, r, VerifyName(tag, t.Name))
 			res.RowsChecked += n
 			m.GotRows, m.GotHash = n, h
