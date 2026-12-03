@@ -84,8 +84,11 @@ func TestParseVersionAndError(t *testing.T) {
 	if f := ParseVersion(OpenSearch, "2.3.0"); f.HasPIT() || !f.OpenSearch() {
 		t.Fatalf("OpenSearch 2.3 没有 PIT：%+v", f)
 	}
-	if f := ParseVersion(OpenSearch, "2.11.0-SNAPSHOT"); !f.HasPIT() || f.Minor != 11 {
-		t.Fatalf("OpenSearch 2.11：%+v", f)
+	if f := ParseVersion(OpenSearch, "2.11.0-SNAPSHOT"); !f.HasPIT() || f.Minor != 11 || f.HasShardDoc() || len(f.Tiebreak()) != 2 || f.DataStreamQuery("all") != nil {
+		t.Fatalf("OpenSearch 2.11：有 PIT，没有 _shard_doc（平局字段用 _index + _id），_data_stream 不带 expand_wildcards：%+v", f)
+	}
+	if f := ParseVersion(Elasticsearch, "8.0.0"); len(f.Tiebreak()) != 1 || f.DataStreamQuery("all")["expand_wildcards"] != "all" {
+		t.Fatal("ES 8 用 _shard_doc，_data_stream 带 expand_wildcards")
 	}
 	e := ParseError(404, []byte(`{"error":{"root_cause":[{"type":"index_not_found_exception","reason":"no such index [x]"}],"type":"index_not_found_exception","reason":"no such index [x]"},"status":404}`))
 	if e.Error() != "[404] index_not_found_exception: no such index [x]" || !IsType(e, "index_not_found_exception") || !IsStatus(e, 404) {

@@ -140,7 +140,7 @@ func testConsole(t *testing.T, c *Conn, books string) {
 	// SQL：ES 的 _sql、OpenSearch 的 _plugins/_sql
 	sql := "POST _sql\n{\"query\": \"SELECT n FROM \\\"" + books + "\\\" ORDER BY n\", \"fetch_size\": 2}"
 	if c.flavor.OpenSearch() {
-		sql = "POST _plugins/_sql\n{\"query\": \"SELECT n FROM " + books + " ORDER BY n\"}"
+		sql = "POST _plugins/_sql\n{\"query\": \"SELECT n FROM `" + books + "` ORDER BY n\", \"fetch_size\": 2}"
 	}
 	res, err = s.Exec(ctx, sql, nil, 500)
 	if err != nil {

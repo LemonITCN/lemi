@@ -281,7 +281,11 @@ func TestESAccounts(t *testing.T) {
 				t.Fatal(err)
 			}
 			b, _ := json.Marshal(plan.Texts())
-			if strings.Contains(string(b), "s3cret") || !strings.Contains(string(b), "view_index_metadata") {
+			meta := "view_index_metadata"
+			if c.flavor.OpenSearch() {
+				meta = "indices:admin/mappings/get"
+			}
+			if strings.Contains(string(b), "s3cret") || !strings.Contains(string(b), meta) {
 				t.Fatalf("预览应打码并包含只读权限：%s", b)
 			}
 			runPlan(t, plan, nil)

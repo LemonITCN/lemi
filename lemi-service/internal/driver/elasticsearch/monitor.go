@@ -213,8 +213,17 @@ func (c *Conn) monitorTasks(ctx context.Context) (*driver.MonitorData, error) {
 
 func (c *Conn) monitorNodes(ctx context.Context) (*driver.MonitorData, error) {
 	var rows []map[string]any
-	if err := c.call(ctx, http.MethodGet, "_cat/nodes", map[string]string{"format": "json", "h": "name,ip,node.role,master,version,heap.percent,ram.percent,cpu,load_1m,disk.used_percent"}, nil, &rows); err != nil {
+	master := "master"
+	if c.flavor.OpenSearch() {
+		master = "cluster_manager" // OpenSearch 2 把 master 改名为 cluster_manager
+	}
+	if err := c.call(ctx, http.MethodGet, "_cat/nodes", map[string]string{"format": "json", "h": "name,ip,node.role," + master + ",version,heap.percent,ram.percent,cpu,load_1m,disk.used_percent"}, nil, &rows); err != nil {
 		return nil, err
+	}
+	for _, r := range rows {
+		if v, ok := r["cluster_manager"]; ok {
+			r["master"] = v
+		}
 	}
 	data := &driver.MonitorData{Columns: []driver.MonitorColumn{
 		{Key: "name", Label: "名称", LabelEN: "Name"}, {Key: "ip", Label: "地址", LabelEN: "IP"}, {Key: "roles", Label: "角色", LabelEN: "Roles"},

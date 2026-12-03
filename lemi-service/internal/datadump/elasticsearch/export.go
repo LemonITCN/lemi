@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -266,8 +267,12 @@ func (e *exporter) dataStreams() ([]streamInfo, error) {
 	var out struct {
 		DataStreams []streamInfo `json:"data_streams"`
 	}
-	if err := esapi.Call(e.ctx, e.r, http.MethodGet, []string{"_data_stream"}, esapi.Q("expand_wildcards", e.expand()), nil, &out); err != nil {
-		if esapi.IsStatus(err, http.StatusNotFound) || esapi.IsStatus(err, http.StatusBadRequest) {
+	q := url.Values{}
+	for k, v := range e.r.ESFlavor().DataStreamQuery(e.expand()) {
+		q.Set(k, v)
+	}
+	if err := esapi.Call(e.ctx, e.r, http.MethodGet, []string{"_data_stream"}, q, nil, &out); err != nil {
+		if esapi.IsStatus(err, http.StatusNotFound) || esapi.IsStatus(err, http.StatusMethodNotAllowed) {
 			return nil, nil // 没有数据流功能
 		}
 		return nil, fmt.Errorf("列出数据流失败：%w", err)

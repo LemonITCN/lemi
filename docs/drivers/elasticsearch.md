@@ -21,7 +21,7 @@
 | Elasticsearch 7.17 | 全部功能（7.12–7.16 同样可用，未单独测试） |
 | Elasticsearch 7.10–7.11 | 可用；没有 `_shard_doc`，深分页与导出改用 scroll |
 | Elasticsearch 7.9 及以下 | 拒绝连接（没有 PIT、`_resolve/index`、数据流） |
-| OpenSearch 2.x | 全部功能（安全插件的用户与角色；没有 API Key）；2.4 以下没有 PIT，改用 scroll |
+| OpenSearch 2.x | 全部功能（安全插件的用户与角色；没有 API Key；本机实测 2.19.8）；2.4 以下没有 PIT，表格深分页不可用、导出用 scroll |
 | OpenSearch 1.x / 3.x | 尽力兼容，未测试 |
 
 ES 6.x 的类型（type）路径不支持；7.x 里旧索引的 `<索引>/<类型>/<id>` 按文档写入分类。
@@ -62,7 +62,7 @@ ES 6.x 的类型（type）路径不支持；7.x 里旧索引的 `<索引>/<类�
 | 能力 | Elasticsearch | OpenSearch |
 |---|---|---|
 | PIT | `POST <索引>/_pit?keep_alive=` → `id`；`DELETE _pit {"id"}`（7.10+） | `POST <索引>/_search/point_in_time?keep_alive=` → `pit_id`；`DELETE _search/point_in_time {"pit_id": [...]}`（2.4+） |
-| PIT 平局字段 | `_shard_doc`（7.12+） | 有 PIT 即用 `_shard_doc`；不支持时（运行时报错）退回 scroll |
+| PIT 平局字段 | `_shard_doc`（7.12+；7.10–7.11 用 `_index` + `_id`） | 没有 `_shard_doc`（实测 2.19 报 No mapping found），表格深分页用 `_index` + `_id`，导出与备份用 scroll |
 | 没有 PIT 时 | scroll（`scroll=5m`，`sort: ["_doc"]`，用完 `DELETE _search/scroll`） | 同左 |
 | SQL | `POST _sql?format=json`（游标 `cursor`、`_sql/close`） | `POST _plugins/_sql`（JDBC 格式 `schema` + `datarows`，`_plugins/_sql/close`） |
 | ES|QL | `POST _query`（8.11+） | 无 |
@@ -187,7 +187,7 @@ POST _sql
 - 列：`_id`、`_index`、（有路由时）`_routing`，然后是 `_source` 顶层字段（编码同 §5.6；表格不显示 `_score`）。
 - 分页（`DataRequest.Cursor`，格式由驱动定义，Base64 的 JSON）：
   - 没有 cursor：`from = offset`、`size = limit`，`from + size` 不能超过 1 万（`index.max_result_window` 的默认值）。命中总数不超过 1 万时，下一页给偏移游标 `{"o": 下一页偏移}`。
-  - 命中总数超过 1 万且从第一页开始：改用 PIT + `search_after`（排序后追加 `_shard_doc` 平局字段），这一页就从 PIT 读，游标为 `{"p": PIT, "a": search_after, "n": 已读条数}`，PIT 保活 5 分钟、每页续期；读到最后一页也不立即关闭（用户还可能往回翻），由服务器到期回收。导出整个索引（主干每页 5000 篇）因此是一致快照、不重不漏。
+  - 命中总数超过 1 万且从第一页开始：改用 PIT + `search_after`（排序后追加平局字段：ES 7.12+ 为 `_shard_doc`，OpenSearch 与更老的 ES 为 `_index` + `_id`），这一页就从 PIT 读，游标为 `{"p": PIT, "a": search_after, "n": 已读条数}`，PIT 保活 5 分钟、每页续期；读到最后一页也不立即关闭（用户还可能往回翻），由服务器到期回收。导出整个索引（主干每页 5000 篇）因此是一致快照、不重不漏。
   - PIT 过期（超过 5 分钟没翻页）报「翻页标记已过期，请从第一页重新查询」。没有 PIT 的服务器（§3.2）超过 1 万篇时报错并提示用导出。
 - `CountData`：`POST <表>/_count`。
 - 编辑（`ApplyData`，`atomic=false`，逐条执行、如实报告 `applied` / `failed_at`；全部写操作带 `refresh=wait_for`，提交后马上能查到）：
@@ -335,7 +335,7 @@ summary.json                         {indices: [{name, docs, hash}], data_stream
 
 名称在路径里用 URL 编码；导入时校验（拒绝 `..`、`/`、反斜杠与空名），不认识的条目、文档出现在定义之前、包头不在开头都报错。备份清单（`Produced.Databases`）为一个库 `_`，每个索引与数据流一张「表」（文档数 + 内容哈希），哈希算法名 `lemies-sha256-sum/1`。
 
-- 读取：每个索引 / 数据流各开一个 PIT，按 `_shard_doc` 用 `search_after` 每批 1000 篇读完再关闭（每个索引自身一致，跨索引不是同一时刻，与 mongodump 相同）；没有 PIT 时用 scroll。读的时候顺便算文档数与内容哈希。
+- 读取：每个索引 / 数据流各开一个 PIT，按 `_shard_doc` 用 `search_after` 每批 1000 篇读完再关闭（每个索引自身一致，跨索引不是同一时刻，与 mongodump 相同）；没有 PIT 或没有 `_shard_doc`（OpenSearch、ES 7.10–7.11）时用 scroll（同样是一致快照）。读的时候顺便算文档数与内容哈希。
 - 内容哈希：每篇算 `SHA-256(_id ∥ 0 ∥ 路由 ∥ 0 ∥ 规范化的 _source)`（规范化 = 对象键排序、紧凑、字符串重新编码、数字保留原文），整个索引的哈希是全部单篇哈希按 256 位整数求和（模 2^256）。它与读取顺序无关，等价于「按 `_id` 排序后整体哈希」，但不需要把全部 `_id` 放进内存排序（ES 8 默认不允许按 `_id` 排序，大索引在客户端排序也放不下）。
 - 去掉的设置：`index.uuid`、`index.creation_date`、`index.version.*`、`index.provided_name`、`index.history.uuid`、`index.resize.*`、`index.routing.allocation.initial_recovery.*`、`index.routing.allocation.{require,include,exclude}.*`（`_tier_preference` 保留）、`index.store.snapshot.*`、`index.frozen`、`index.search.throttled`、`index.verified_before_close`、`index.shrink.*`、`index.downsample.*`。`index.blocks.*`、`index.default_pipeline`、`index.final_pipeline` 单独记下，导入完数据后再设回去。
 - 写不进去的情况会写进警告：关闭了 `_source` 的索引（只备份结构）、`_source` 有 includes / excludes（只能还原保存下来的部分）、关闭的索引（只备份结构，还原后仍是关闭的）。
@@ -396,3 +396,4 @@ registerDriverUI(driverId: string, ui: DriverUI); driverUI(driverId); driverStru
 - OpenSearch 没有 API Key；OpenSearch 的安全插件需要管理员证书或 `security_rest_api_access` 角色才能管理账号。
 - 表格浏览的 PIT 游标保活 5 分钟：超过 5 分钟不翻页要从第一页重新查询；用户离开后 PIT 由服务器到期回收（最多多占 5 分钟）。
 - 模板节点的「复制名称」复制的是带前缀的引用（`_index_template/<名>`）。
+- OpenSearch 的表格深分页按 `_index` + `_id` 排序：要加载 `_id` 的 fielddata，超大索引可能触发熔断；同一索引里用不同路由写了相同 `_id` 的文档会在翻页时漏掉其中一篇（ES 用 `_shard_doc` 没有这个问题）。

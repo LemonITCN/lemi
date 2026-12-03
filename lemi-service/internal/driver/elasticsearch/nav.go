@@ -317,7 +317,7 @@ func (c *Conn) dataStreams(ctx context.Context, name string) ([]dataStreamInfo, 
 	if name != "" {
 		path = append(path, name)
 	}
-	if err := c.callPath(ctx, http.MethodGet, path, map[string]string{"expand_wildcards": c.expandWildcards()}, nil, &out); err != nil {
+	if err := c.callPath(ctx, http.MethodGet, path, c.flavor.DataStreamQuery(c.expandWildcards()), nil, &out); err != nil {
 		return nil, err
 	}
 	return out.DataStreams, nil

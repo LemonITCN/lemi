@@ -234,37 +234,68 @@ func (im *importer) template(kind, name string, body []byte) error {
 	return nil
 }
 
-// exists 目标上是否已有这个名字的索引、别名或数据流。
-func (im *importer) exists(name string) (bool, error) {
+// existing 目标上同名的对象：是索引、数据流还是别名（别名另给它指向的索引）。都没有时 kind 为空。
+func (im *importer) existing(name string) (kind string, aliasIndices []string, err error) {
 	var out struct {
-		Indices     []json.RawMessage `json:"indices"`
-		Aliases     []json.RawMessage `json:"aliases"`
-		DataStreams []json.RawMessage `json:"data_streams"`
+		Indices []struct {
+			Name string `json:"name"`
+		} `json:"indices"`
+		Aliases []struct {
+			Name    string   `json:"name"`
+			Indices []string `json:"indices"`
+		} `json:"aliases"`
+		DataStreams []struct {
+			Name string `json:"name"`
+		} `json:"data_streams"`
 	}
-	err := im.call(http.MethodGet, []string{"_resolve", "index", name}, esapi.Q("expand_wildcards", "all"), nil, &out)
+	err = im.call(http.MethodGet, []string{"_resolve", "index", name}, esapi.Q("expand_wildcards", "all"), nil, &out)
 	if esapi.IsStatus(err, http.StatusNotFound) {
-		return false, nil
+		return "", nil, nil
 	}
 	if err != nil {
-		return false, err
+		return "", nil, err
 	}
-	return len(out.Indices)+len(out.Aliases)+len(out.DataStreams) > 0, nil
+	for _, x := range out.DataStreams {
+		if x.Name == name {
+			return "datastream", nil, nil
+		}
+	}
+	for _, x := range out.Indices {
+		if x.Name == name {
+			return "index", nil, nil
+		}
+	}
+	for _, x := range out.Aliases {
+		if x.Name == name {
+			return "alias", x.Indices, nil
+		}
+	}
+	return "", nil, nil
 }
 
-// clear 覆盖前删掉同名的数据流或索引。
+// clear 覆盖前按类型删掉同名的数据流或索引；同名的别名从它指向的索引上去掉（索引本身不动）。
+// 注意 OpenSearch 删除不存在的数据流也回 acknowledged，所以先查清楚是什么再删。
 func (im *importer) clear(name string) error {
-	ok, err := im.exists(name)
-	if err != nil || !ok {
+	kind, aliasIdx, err := im.existing(name)
+	if err != nil || kind == "" {
 		return err
 	}
 	if !im.o.Overwrite {
 		return fmt.Errorf("目标上已经有 %s", name)
 	}
-	err = im.call(http.MethodDelete, []string{"_data_stream", name}, nil, nil, nil)
-	if err == nil {
-		return nil
+	switch kind {
+	case "datastream":
+		err = im.call(http.MethodDelete, []string{"_data_stream", name}, nil, nil, nil)
+	case "index":
+		err = im.call(http.MethodDelete, []string{name}, nil, nil, nil)
+	case "alias":
+		var actions []any
+		for _, idx := range aliasIdx {
+			actions = append(actions, map[string]any{"remove": map[string]any{"index": idx, "alias": name}})
+		}
+		err = im.call(http.MethodPost, []string{"_aliases"}, nil, map[string]any{"actions": actions}, nil)
 	}
-	if err := im.call(http.MethodDelete, []string{name}, nil, nil, nil); err != nil {
+	if err != nil {
 		return fmt.Errorf("删除已有的 %s 失败：%w", name, err)
 	}
 	return nil

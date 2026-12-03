@@ -108,12 +108,29 @@ func (f Flavor) HasPIT() bool {
 	return f.AtLeast(7, 10)
 }
 
-// HasShardDoc PIT 是否支持 _shard_doc 平局字段（ES 7.12+；OpenSearch 有 PIT 时先按支持处理，运行时报错再退回 scroll）。
+// HasShardDoc PIT 是否支持 _shard_doc 平局字段（ES 7.12+；OpenSearch 2.x 不支持，实测 2.19 报 No mapping found for [_shard_doc]）。
 func (f Flavor) HasShardDoc() bool {
 	if f.OpenSearch() {
-		return f.HasPIT()
+		return false
 	}
 	return f.AtLeast(7, 12)
+}
+
+// Tiebreak PIT + search_after 翻页时追加在排序最后的平局字段：ES 用 _shard_doc；OpenSearch 没有它，用 _index + _id
+// （同一索引里 _id 唯一；按 _id 排序要加载 _id 的 fielddata，超大索引可能触发熔断）。
+func (f Flavor) Tiebreak() []any {
+	if f.HasShardDoc() {
+		return []any{ShardDocSort()}
+	}
+	return []any{map[string]any{"_index": "asc"}, map[string]any{"_id": "asc"}}
+}
+
+// DataStreamQuery GET _data_stream 的查询参数：OpenSearch 不认 expand_wildcards。
+func (f Flavor) DataStreamQuery(expand string) map[string]string {
+	if f.OpenSearch() || expand == "" {
+		return nil
+	}
+	return map[string]string{"expand_wildcards": expand}
 }
 
 // Product 显示名。

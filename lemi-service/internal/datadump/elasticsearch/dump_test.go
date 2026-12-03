@@ -116,7 +116,7 @@ func bulk(t *testing.T, r esapi.Requester, body string) {
 
 // randDoc 随机文档：各种 JSON 类型、嵌套、数组、中文、引号与反斜杠、控制字符转义、大整数、空对象。
 func randDoc(rng *mrand.Rand, i int) map[string]any {
-	words := []string{"苹果", "banana", "引号\"与'单引号", "反斜杠\\", "换行\n制表\t", "emoji 😀", "<html>&amp;", "", " 空格 ", "\u0001控制"}
+	words := []string{"苹果", "banana", "引号\"与'单引号", "反斜杠\\", "换行\n制表\t", "emoji \U0001F600", "<html>&amp;", "", " 空格 ", "\u0001控制"}
 	d := map[string]any{"i": i, "w": words[rng.IntN(len(words))]}
 	if rng.IntN(2) == 0 {
 		d["f"] = rng.Float64()*1e6 - 5e5
@@ -231,7 +231,7 @@ func roundTrip(t *testing.T, tg target) {
 		"aliases": map[string]any{p + "-a": map[string]any{"filter": map[string]any{"range": map[string]any{"i": map[string]any{"gte": 10}}}}, p + "-w": map[string]any{"is_write_index": true}}})
 	var b strings.Builder
 	for i := 0; i < 1500; i++ {
-		meta := map[string]any{"_index": main, "_id": fmt.Sprintf("id-%d-%s", i, []string{"普通", "a/b", "空 格", "%2F", "😀"}[i%5])}
+		meta := map[string]any{"_index": main, "_id": fmt.Sprintf("id-%d-%s", i, []string{"普通", "a/b", "空 格", "%2F", "\U0001F600"}[i%5])}
 		if i%3 == 0 {
 			meta["routing"] = fmt.Sprintf("r%d", i%7)
 		}

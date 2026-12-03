@@ -254,7 +254,7 @@ func (c *Conn) BrowseData(ctx context.Context, q driver.DataRequest) (*driver.Da
 		return nil, err
 	}
 	large := gte || total > maxWindow
-	if large && from == 0 && q.Cursor == "" && c.flavor.HasPIT() && c.flavor.HasShardDoc() {
+	if large && from == 0 && q.Cursor == "" && c.flavor.HasPIT() {
 		pit, err := esapi.OpenPIT(ctx, c, target, esapi.DefaultKeepAlive)
 		if err == nil {
 			page, err := c.browsePIT(ctx, q, target, query, sorts, limit, browseCursor{P: pit})
@@ -278,7 +278,10 @@ func (c *Conn) BrowseData(ctx context.Context, q driver.DataRequest) (*driver.Da
 
 // browsePIT 用 PIT + search_after 读一页；最后一页读完关闭 PIT。
 func (c *Conn) browsePIT(ctx context.Context, q driver.DataRequest, target string, query json.RawMessage, sorts []json.RawMessage, limit int, cur browseCursor) (*driver.DataPage, error) {
-	all := append(append([]json.RawMessage(nil), sorts...), esapi.MustMarshal(esapi.ShardDocSort()))
+	all := append([]json.RawMessage(nil), sorts...)
+	for _, s := range c.flavor.Tiebreak() {
+		all = append(all, esapi.MustMarshal(s))
+	}
 	body := map[string]any{"size": limit, "sort": all, "pit": esapi.PITClause(cur.P, esapi.DefaultKeepAlive), "track_total_hits": false}
 	if query != nil {
 		body["query"] = query

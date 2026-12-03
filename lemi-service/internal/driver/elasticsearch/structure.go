@@ -269,7 +269,7 @@ func (c *Conn) dataStreamInfo(ctx context.Context, name string) (*driver.Collect
 	var out struct {
 		DataStreams []dataStreamInfo `json:"data_streams"`
 	}
-	if err := c.callPath(ctx, http.MethodGet, []string{"_data_stream", name}, map[string]string{"expand_wildcards": "all"}, nil, &out); err != nil {
+	if err := c.callPath(ctx, http.MethodGet, []string{"_data_stream", name}, c.flavor.DataStreamQuery("all"), nil, &out); err != nil {
 		if esapi.IsStatus(err, http.StatusNotFound) {
 			return nil, driver.ErrNotFound
 		}
