@@ -78,7 +78,8 @@ jobs:
           curl -fsSL "$PGDG_KEY_URL" -o /tmp/pgdg.asc
           gpg --batch --show-keys --with-colons /tmp/pgdg.asc | grep -q "^fpr:::::::::${PGDG_KEY_FPR}:" || { echo "PGDG 公钥指纹不对" >&2; exit 1; }
           gpg --dearmor -o /usr/share/keyrings/pgdg.gpg /tmp/pgdg.asc
-          . /etc/os-release
+          # 只取发行版代号：直接 source /etc/os-release 会把它的 VERSION（"22.04.5 LTS (Jammy Jellyfish)"）盖掉 PG 版本号 VERSION
+          VERSION_CODENAME=$(. /etc/os-release && echo "$VERSION_CODENAME")
           echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" > /etc/apt/sources.list.d/pgdg.list
           apt-get update -qq >/dev/null
           for m in $MAJORS; do
@@ -145,7 +146,8 @@ jobs:
           curl -fsSL "$PGDG_KEY_URL" -o /tmp/pgdg.asc
           gpg --batch --show-keys --with-colons /tmp/pgdg.asc | grep -q "^fpr:::::::::${PGDG_KEY_FPR}:" || { echo "PGDG 公钥指纹不对" >&2; exit 1; }
           gpg --dearmor -o /usr/share/keyrings/pgdg.gpg /tmp/pgdg.asc
-          . /etc/os-release
+          # 只取发行版代号：直接 source /etc/os-release 会把它的 VERSION（"22.04.5 LTS (Jammy Jellyfish)"）盖掉 PG 版本号 VERSION
+          VERSION_CODENAME=$(. /etc/os-release && echo "$VERSION_CODENAME")
           echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" > /etc/apt/sources.list.d/pgdg.list
           apt-get update -qq >/dev/null
           full=$(apt-cache madison "postgresql-client-$MAJOR" | awk -v v="$VERSION" '$3 ~ "^"v"-" {print $3; exit}')
