@@ -129,7 +129,8 @@ func sqlitePrecheck(ctx context.Context, env *RestoreEnv) ([]PrecheckItem, error
 
 type mysqlClientRestorer struct{}
 
-func (mysqlClientRestorer) ID() string { return RestoreMySQLClient }
+func (mysqlClientRestorer) ID() string             { return RestoreMySQLClient }
+func (mysqlClientRestorer) Name() (string, string) { return "mysql 客户端", "mysql client" }
 
 func (mysqlClientRestorer) Available(ctx context.Context, env *Env) (bool, string) {
 	if t := env.s.Tools; t != nil {
@@ -175,6 +176,7 @@ func (mysqlClientRestorer) Restore(ctx context.Context, env *RestoreEnv, src io.
 type lemiRestorer struct{}
 
 func (lemiRestorer) ID() string                                             { return RestoreLemi }
+func (lemiRestorer) Name() (string, string)                                 { return "Lemi 自研导入器", "Lemi importer" }
 func (lemiRestorer) Available(ctx context.Context, env *Env) (bool, string) { return true, "" }
 
 // Restore 用自研导入器执行 SQL（库名映射作用于 CREATE / DROP / ALTER DATABASE 与 USE）。
@@ -184,7 +186,10 @@ func (lemiRestorer) Restore(ctx context.Context, env *RestoreEnv, src io.Reader)
 
 type sqliteFileRestorer struct{}
 
-func (sqliteFileRestorer) ID() string                                             { return RestoreSQLiteFile }
+func (sqliteFileRestorer) ID() string { return RestoreSQLiteFile }
+func (sqliteFileRestorer) Name() (string, string) {
+	return "替换数据库文件", "Replace the database file"
+}
 func (sqliteFileRestorer) Available(ctx context.Context, env *Env) (bool, string) { return true, "" }
 
 // Restore 用快照替换 SQLite 文件（原文件改名保留）。

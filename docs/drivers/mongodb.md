@@ -349,7 +349,7 @@ lemimongo.json              包清单（最后一项）：格式、工具、服�
 - 计划可选库；不选 = 全部用户库（不含 `admin`、`config`、`local`）。
 - 库名映射：目标库名按 MongoDB 规则校验（不含 `/\. "$*<>:|?`，不超过 63 字节），不能两个库还原到同一个目标。
 - 预检：目标库已有集合时要求输入库名确认（还原会先删除同名集合）。
-- 网页版：建计划时库清单取对象树根层的库（非关系库没有 `/databases`）；还原向导里 mongodump 的备份可选 mongorestore 或 Lemi 自研的归档还原，两种都能改库名；备份方式与校验连接的说明按驱动显示（`backup.methodHelp.lemi_mongodb`、`backup.form.verifyConnHelpMongo`）。设置里的工具页目前只管理 MySQL 客户端，MongoDB Database Tools 在第一次用 mongodump 备份时按清单自动下载。
+- 网页版：建计划时库清单取对象树根层的库（非关系库没有 `/databases`）；还原向导里 mongodump 的备份可选 mongorestore 或 Lemi 自研的归档还原，两种都能改库名；备份方式与校验连接的说明按驱动显示（`backup.methodHelp.lemi_mongodb`、`backup.form.verifyConnHelpMongo`）。MongoDB Database Tools 在第一次用 mongodump 备份时按清单自动下载；实例管理员也可以在「设置 → 数据库工具」的 MongoDB 分区下载、删除，或指定服务器上已安装的 mongodump、mongorestore（两个都要指定）。
 
 ## 12. AI 与 MCP
 
