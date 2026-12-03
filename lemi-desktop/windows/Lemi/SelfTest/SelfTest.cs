@@ -108,8 +108,8 @@ internal static class SelfTest
             return;
         }
         Ui.Wait(AppHost.AfterHello(), 60000);
-        // 固定浅色、100%：输出与运行机器的系统设置无关（设置写在临时数据目录里）
-        Ui.Wait(Settings.Set(Json.O("theme", "light", "zoom", 1, "restore_tabs", false)), 30000);
+        // 固定浅色、100%、不联网检查更新：输出与运行机器的设置和网络无关（设置写在临时数据目录里）
+        Ui.Wait(Settings.Set(Json.O("theme", "light", "zoom", 1, "restore_tabs", false, "check_update", false)), 30000);
         Theme.Mode = "light";
         Ui.Wait(Core.ReloadPalette(false), 30000);
         ProbeCore();

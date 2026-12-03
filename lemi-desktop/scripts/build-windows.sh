@@ -17,6 +17,15 @@
 #   ISCC           Inno Setup 编译器路径（默认在 PATH 与 Program Files 里找）
 #   GOPROXY / npm_config_registry  同 scripts/build.sh
 #
+# 前置安装（CI 的 windows-2025 运行器上都有，或由工作流装好）：
+#   Git for Windows（Git Bash，自带 cygpath；打 zip 用 Windows 自带的 tar.exe）
+#   Go（版本见 lemi-service/go.mod；交叉编译 x64 / arm64 两份核心）
+#   Node.js 与 npm（只在不带 --skip-console 时构建前端；CI 用 console 任务的产物并带 --skip-console）
+#   .NET SDK 8 或更新（编译 .NET Framework 4.8 程序靠 NuGet 上的引用程序集，不需要另装 4.8 开发包；首次编译要能访问 nuget.org）
+#   Inno Setup 6.3 或更新（--installer；装了中文语言文件时安装界面有中文）
+# 自测（--selftest）不显示任何窗口、不截屏：输出目录固定为 <OUT>/selftest-<本机架构>（PNG、report.json、ui.log、core.log），
+# 退出码非 0 表示有失败页；CI 再用 lemi-desktop/scripts/check-selftest.sh 检查 report.json。
+#
 # 产物（<输出目录>/）：
 #   Lemi-<版本>-windows-<架构>/          组装好的程序目录：Lemi.exe、Lemi.exe.config、ICSharpCode.AvalonEdit.dll、lemi-core.exe、LICENSE
 #   Lemi-<版本>-windows-<架构>-portable.zip  免安装版（解压即用，数据目录同安装版：%LOCALAPPDATA%\LemiDesktop；
@@ -43,7 +52,7 @@ while [ $# -gt 0 ]; do
     --installer) INSTALLER=1 ;;
     --selftest) SELFTEST=1 ;;
     --lang) TEST_LANG="${2:-zh-CN}"; shift ;;
-    -h|--help) sed -n '4,28p' "$0"; exit 0 ;;
+    -h|--help) sed -n '4,/^set -euo pipefail/p' "$0" | sed '$d'; exit 0 ;;
     *) echo "未知参数：$1" >&2; exit 2 ;;
   esac
   shift
@@ -109,15 +118,17 @@ echo "编译界面 …"
 # ---------- 3. 组装与 zip ----------
 # make_zip <目录名> <zip 文件名>（都在 $OUT 下，zip 里带一层与目录同名的目录）。
 # zip 文件名带 -portable：同一个 Release 里服务器版的 lemi-<版本>-windows-arm64.zip 只差大小写，不区分大小写的文件系统上会互相覆盖
+# 依次用：zip 命令；Windows 自带的 bsdtar（C:\Windows\System32\tar.exe，-a 按扩展名写 zip）。
+# 不用 Compress-Archive：Windows PowerShell 5.1 自带的版本把路径分隔符写成反斜杠，在线升级的解压与别的解压工具都可能不认。
+WIN_TAR=/c/Windows/System32/tar.exe
 make_zip() {
   rm -f "$OUT/$2"
   if command -v zip >/dev/null 2>&1; then
     (cd "$OUT" && zip -q -r -X "$2" "$1")
-  elif command -v powershell.exe >/dev/null 2>&1; then
-    powershell.exe -NoProfile -NonInteractive -Command \
-      "Compress-Archive -Path '$(winpath "$OUT/$1")' -DestinationPath '$(winpath "$OUT/$2")' -CompressionLevel Optimal -Force"
+  elif [ -x "$WIN_TAR" ]; then
+    (cd "$OUT" && "$WIN_TAR" -a -c -f "$2" "$1")
   else
-    echo "没有 zip 也没有 PowerShell，无法打包 $2" >&2; exit 1
+    echo "没有 zip 也没有 Windows 的 tar.exe（Windows 10 1803 起自带），无法打包 $2" >&2; exit 1
   fi
 }
 
