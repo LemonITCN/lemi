@@ -1,5 +1,11 @@
 //! 表结构设计器（与网页版 DesignerTab 一致）：读表结构成草稿，分区编辑列 / 索引 / 外键 / 表选项；
 //! 后端按差异生成 DDL（`/designer`），执行前预览；生产连接执行前再确认。新建表时从一列自增主键 id 开始。
+//! PostgreSQL 另有「约束」分区与专属字段（identity、USING、检查约束、索引方法 / INCLUDE / 部分索引、表空间，
+//! 只读的存储参数、分区与行级安全），界面在 `drivers/postgres/designer_pg.rs`（本模块的子模块 `pg`）。
+
+// PostgreSQL 分支放在驱动目录里，但作为设计器的子模块编译：直接读写草稿与页面的私有字段
+#[path = "drivers/postgres/designer_pg.rs"]
+mod pg;
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -46,6 +52,12 @@ struct ColDraft {
     invisible: bool,
     generated: String,
     generation_expr: String,
+    /// PostgreSQL：identity 方式（by default / always，自增且为空时按 by default）
+    identity: String,
+    /// PostgreSQL：改类型时的 USING 表达式（空 = "列"::新类型）
+    using: String,
+    /// PostgreSQL：serial 列拥有的序列（模式.序列，只读）
+    sequence: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -58,6 +70,22 @@ struct IdxDraft {
     orig_type: String,
     locked: String,
     raw: Value,
+    /// PostgreSQL：索引方法（BTREE / HASH / GIN / GIST / SPGIST / BRIN，同 IndexInfo.type）
+    method: String,
+    /// PostgreSQL：INCLUDE 列（逗号分隔，同 columns）
+    include: String,
+    /// PostgreSQL：部分索引条件（WHERE 后面的部分）
+    cond: String,
+}
+
+/// PostgreSQL 检查约束（网页版 CheckDraft）；inherited 为从父表继承来的（只读、不提交）。
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+struct CheckDraft {
+    orig_name: String,
+    name: String,
+    expr: String,
+    not_valid: bool,
+    inherited: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -80,6 +108,8 @@ struct Opts {
     charset: String,
     collation: String,
     auto_increment: String,
+    /// PostgreSQL：表空间（空 = 不改 / 默认）
+    tablespace: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -89,6 +119,8 @@ struct Draft {
     fks: Vec<FkDraft>,
     opts: Opts,
     pk_order: Vec<String>,
+    /// PostgreSQL 检查约束
+    checks: Vec<CheckDraft>,
 }
 
 fn s(v: &Value, k: &str) -> String {
@@ -104,6 +136,7 @@ fn strs(v: &Value, k: &str) -> Vec<String> {
 }
 
 fn draft_from(info: &Value, dialect: &str) -> Draft {
+    let pg = dialect == "postgres";
     let cols = api::arr(info, "columns")
         .iter()
         .map(|c| {
@@ -137,6 +170,9 @@ fn draft_from(info: &Value, dialect: &str) -> Draft {
                 invisible: api::b(c, "invisible"),
                 generated: s(c, "generated"),
                 generation_expr: s(c, "generation_expr"),
+                identity: if pg { s(c, "identity") } else { String::new() },
+                using: String::new(),
+                sequence: if pg { s(c, "sequence") } else { String::new() },
             }
         })
         .collect::<Vec<_>>();
@@ -153,7 +189,7 @@ fn draft_from(info: &Value, dialect: &str) -> Draft {
             let lens = i.get("lengths").and_then(Value::as_array).cloned().unwrap_or_default();
             let locked = if dialect == "sqlite" && name.starts_with("sqlite_autoindex_") {
                 "auto"
-            } else if cols.iter().any(|c| c == "(表达式)") {
+            } else if cols.iter().any(|c| c == "(表达式)") || (pg && pg::locked(i)) {
                 "expr"
             } else {
                 ""
@@ -167,7 +203,13 @@ fn draft_from(info: &Value, dialect: &str) -> Draft {
                 })
                 .collect::<Vec<_>>()
                 .join(", ");
-            IdxDraft { orig_name: name.clone(), name, kind: kind.into(), columns: col_text, comment: s(i, "comment"), orig_type: s(i, "type"), locked: locked.into(), raw: if locked.is_empty() { Value::Null } else { i.clone() } }
+            let mut d = IdxDraft { orig_name: name.clone(), name, kind: kind.into(), columns: col_text, comment: s(i, "comment"), orig_type: s(i, "type"), locked: locked.into(), raw: if locked.is_empty() { Value::Null } else { i.clone() }, ..Default::default() };
+            if pg {
+                d.method = if t.is_empty() { "BTREE".into() } else { t.clone() };
+                d.include = strs(i, "include").join(", ");
+                d.cond = s(i, "where");
+            }
+            d
         })
         .collect();
     let fks = api::arr(info, "foreign_keys")
@@ -198,8 +240,17 @@ fn draft_from(info: &Value, dialect: &str) -> Draft {
             charset: s(info, "charset"),
             collation: s(info, "collation"),
             auto_increment: { let a = api::i(info, "auto_increment"); if a > 0 { a.to_string() } else { String::new() } },
+            tablespace: if pg { s(info, "tablespace") } else { String::new() },
         },
         pk_order,
+        checks: if pg {
+            api::arr(info, "checks")
+                .iter()
+                .map(|k| CheckDraft { orig_name: s(k, "name"), name: s(k, "name"), expr: s(k, "expr"), not_valid: api::b(k, "not_valid"), inherited: api::b(k, "inherited") })
+                .collect()
+        } else {
+            Vec::new()
+        },
     }
 }
 
@@ -208,7 +259,7 @@ fn new_draft(dialect: &str) -> Draft {
     Draft {
         cols: vec![ColDraft {
             name: "id".into(),
-            type_: if my { "bigint unsigned".into() } else { "INTEGER".into() },
+            type_: if my { "bigint unsigned".into() } else if dialect == "postgres" { "bigint".into() } else { "INTEGER".into() },
             nullable: false,
             def_mode: "none".into(),
             auto_increment: true,
@@ -232,6 +283,7 @@ fn split_list(s: &str) -> Vec<String> {
 /// 草稿 → TableDesign（与网页版 designFromDraft 一致）。
 fn design_from(d: &Draft, dialect: &str, orig_auto: &str) -> Value {
     let my = dialect == "mysql";
+    let pg = dialect == "postgres";
     // 主键列：原主键顺序在前，新加入的按列顺序在后
     let mut pk: Vec<String> = Vec::new();
     for o in &d.pk_order {
@@ -254,6 +306,10 @@ fn design_from(d: &Draft, dialect: &str, orig_auto: &str) -> Value {
         }
         if ix.locked == "expr" {
             indexes.push(ix.raw.clone());
+            continue;
+        }
+        if pg {
+            indexes.push(pg::index_design(ix));
             continue;
         }
         let mut cols = Vec::new();
@@ -280,7 +336,7 @@ fn design_from(d: &Draft, dialect: &str, orig_auto: &str) -> Value {
         indexes.push(json!({"name": ix.name.trim(), "columns": cols, "lengths": lens, "unique": ix.kind == "unique", "primary": false, "type": typ, "comment": if my { ix.comment.clone() } else { String::new() }}));
     }
     let auto = d.opts.auto_increment.trim();
-    json!({
+    let mut out = json!({
         "name": d.opts.name.trim(),
         "comment": d.opts.comment,
         "engine": if my { d.opts.engine.trim() } else { "" },
@@ -295,20 +351,39 @@ fn design_from(d: &Draft, dialect: &str, orig_auto: &str) -> Value {
                 _ => (Value::Null, false),
             };
             let text = my && is_text_type(&c.type_);
-            json!({
+            // PostgreSQL：排序规则只对字符串类型有效，改成数值等类型后不再带上原来的排序规则（同网页版）
+            let pg_text = pg && pg::is_text_type(&c.type_);
+            let mut o = json!({
                 "orig_name": c.orig_name, "name": c.name.trim(), "type": c.type_.trim(), "nullable": if c.primary_key { false } else { c.nullable },
-                "default": def, "default_is_expr": expr, "auto_increment": c.auto_increment, "comment": if my { c.comment.clone() } else { String::new() },
-                "charset": if text { c.charset.trim().to_string() } else { String::new() }, "collation": if text { c.collation.trim().to_string() } else { String::new() },
+                "default": def, "default_is_expr": expr, "auto_increment": c.auto_increment, "comment": if my || pg { c.comment.clone() } else { String::new() },
+                "charset": if text { c.charset.trim().to_string() } else { String::new() },
+                "collation": if text || pg_text { c.collation.trim().to_string() } else { String::new() },
                 "primary_key": c.primary_key, "on_update": if my { c.on_update.trim().to_string() } else { String::new() }, "invisible": my && c.invisible,
                 "generated": c.generated, "generation_expr": c.generation_expr,
-            })
+            });
+            if pg {
+                o["identity"] = json!(if c.auto_increment { if c.identity.is_empty() { "by default" } else { c.identity.as_str() } } else { "" });
+                o["using"] = json!(c.using.trim());
+            }
+            o
         }).collect::<Vec<_>>(),
         "indexes": indexes,
         "foreign_keys": d.fks.iter().map(|f| json!({
             "name": f.name.trim(), "table": "", "columns": split_list(&f.columns), "ref_database": f.ref_database, "ref_table": f.ref_table,
             "ref_columns": split_list(&f.ref_columns), "on_delete": f.on_delete, "on_update": f.on_update,
         })).collect::<Vec<_>>(),
-    })
+    });
+    if pg {
+        // 同网页版：检查约束总是带上（空数组表示删掉全部），继承来的不提交；原文与 not_valid 标记原样提交，服务端取并集
+        out["tablespace"] = json!(d.opts.tablespace.trim());
+        out["checks"] = json!(d
+            .checks
+            .iter()
+            .filter(|k| !k.inherited)
+            .map(|k| json!({"name": k.name.trim(), "expr": k.expr.trim(), "not_valid": k.not_valid}))
+            .collect::<Vec<_>>());
+    }
+    out
 }
 
 /// 提交前的本地检查（后端还会再检查一遍），返回第一处问题的说明与分区。
@@ -328,7 +403,7 @@ fn validate(d: &Draft, dialect: &str) -> Option<(String, &'static str)> {
         if !seen.insert(n.to_lowercase()) {
             return Some((trf!("designer.err.colDup", name = n), "columns"));
         }
-        if dialect == "mysql" && c.type_.trim().is_empty() {
+        if (dialect == "mysql" || dialect == "postgres") && c.type_.trim().is_empty() {
             return Some((trf!("designer.err.colType", name = n), "columns"));
         }
         if c.def_mode == "expr" && c.def_value.trim().is_empty() {
@@ -358,6 +433,11 @@ fn validate(d: &Draft, dialect: &str) -> Option<(String, &'static str)> {
                 return Some((trf!("designer.err.idxMissing", name = n, col = c), "indexes"));
             }
         }
+        if dialect == "postgres" {
+            if let Some(msg) = pg::validate_index(ix, n, &names) {
+                return Some((msg, "indexes"));
+            }
+        }
     }
     for (i, f) in d.fks.iter().enumerate() {
         let n = if f.name.trim().is_empty() { (i + 1).to_string() } else { f.name.trim().to_string() };
@@ -378,6 +458,12 @@ fn validate(d: &Draft, dialect: &str) -> Option<(String, &'static str)> {
             }
         }
     }
+    for k in &d.checks {
+        if !k.inherited && k.expr.trim().is_empty() {
+            let name = if k.name.trim().is_empty() { "?".to_string() } else { k.name.trim().to_string() };
+            return Some((trf!("postgres.designer.checkExpr", name = name), "constraints"));
+        }
+    }
     None
 }
 
@@ -385,42 +471,119 @@ pub struct DesignerPage {
     root: gtk::Box,
     server: String,
     conn: Conn,
+    /// PostgreSQL：表所在的数据库（catalog），空为连接设置里的默认库
+    catalog: String,
     db: String,
     table: RefCell<String>,
     draft: RefCell<Draft>,
     snapshot: RefCell<Draft>,
     orig_auto: RefCell<String>,
     stack: gtk::Stack,
+    sec: Rc<util::Segmented>,
+    /// 分段按钮的顺序（切换分区时按位置找按钮）
+    sections: Vec<&'static str>,
     cols_box: gtk::Box,
     idx_box: gtk::Box,
     fk_box: gtk::Box,
+    /// PostgreSQL「约束」分区：检查约束（可编辑）与排除约束（只读）
+    cons_box: gtk::Box,
     opts_box: gtk::Box,
+    /// 工具栏里分区按钮后面的标记（PostgreSQL 分区表、分区子表）
+    marks: gtk::Box,
     err: gtk::Label,
     dirty: Cell<bool>,
+    /// 至少载入过一次（自测等待用）
+    loaded: Cell<bool>,
+    /// PostgreSQL：载入时的表结构原样（只读展示：存储参数、分区、行级安全、排除约束、identity 序列参数）
+    info: RefCell<Value>,
+    /// PostgreSQL：本模式里的序列（表达式默认值的候选 nextval(…)）
+    sequences: RefCell<Vec<String>>,
+    /// PostgreSQL：索引用 CONCURRENTLY 创建与删除（执行选项，不算草稿改动；新建表时不用）
+    concurrently: Cell<bool>,
+    /// 自测样例：写死的表结构（Some(Null) 为新建表），不访问网络
+    sample: Option<Value>,
     me: RefCell<Weak<DesignerPage>>,
 }
 
 pub fn open(server: &str, conn: &Conn, db: &str, table: &str) {
-    let Some(wb) = crate::app::workbench() else { return };
-    let key = if table.is_empty() { String::new() } else { format!("designer:{server}:{}:{db}:{table}", conn.id) };
+    open_in(server, conn, "", db, table);
+}
+
+/// 打开设计器；`catalog` 只有 PostgreSQL 用（表所在的数据库，空为连接设置里的默认库）。
+pub fn open_in(server: &str, conn: &Conn, catalog: &str, db: &str, table: &str) {
+    let _ = open_page(server, conn, catalog, db, table);
+}
+
+/// 同 `open_in`，返回设计器页（已经开着时为那一页）。
+pub fn open_page(server: &str, conn: &Conn, catalog: &str, db: &str, table: &str) -> Option<Rc<DesignerPage>> {
+    let wb = crate::app::workbench()?;
+    let key = tab_key(server, &conn.id, catalog, db, table);
     if let Some(ex) = wb.find_key(&key) {
         wb.activate(&ex.id);
-        return;
+        return ex.page.as_any().downcast_ref::<DesignerPage>().and_then(|p| p.me.borrow().upgrade());
     }
-    let page = DesignerPage::new(server, conn, db, table);
-    wb.open(&key, page, false, true);
+    let page = DesignerPage::new(server, conn, catalog, db, table, None);
+    wb.open(&key, page.clone(), false, true);
+    Some(page)
+}
+
+/// 标签键（新建表为空：每次都开新标签）；没有 catalog 时与以前一样。
+fn tab_key(server: &str, conn_id: &str, catalog: &str, db: &str, table: &str) -> String {
+    if table.is_empty() {
+        String::new()
+    } else if catalog.is_empty() {
+        format!("designer:{server}:{conn_id}:{db}:{table}")
+    } else {
+        format!("designer:{server}:{conn_id}:{catalog}:{db}:{table}")
+    }
+}
+
+/// 自测：用写死的表结构（`info` 为 None 时是新建表）在工作区里打开设计器的样例标签，不访问网络。
+/// `sequences` 是表达式默认值候选里的序列（PostgreSQL）。
+pub fn open_sample(server: &str, conn: &Conn, db: &str, info: Option<Value>, section: &str, sequences: &[String]) -> Option<Rc<DesignerPage>> {
+    let wb = crate::app::workbench()?;
+    let table = info.as_ref().map(|v| api::s(v, "name").to_string()).unwrap_or_default();
+    let page = DesignerPage::new(server, conn, "", db, &table, Some(info.unwrap_or(Value::Null)));
+    page.sequences.replace(sequences.to_vec());
+    wb.open(&format!("designer-sample:{}:{table}:{section}", conn.id), page.clone(), false, true);
+    page.show_section(section);
+    Some(page)
 }
 
 impl DesignerPage {
-    fn new(server: &str, conn: &Conn, db: &str, table: &str) -> Rc<Self> {
+    fn new(server: &str, conn: &Conn, catalog: &str, db: &str, table: &str, sample: Option<Value>) -> Rc<Self> {
+        let pg = conn.driver == "postgres";
         let root = util::vbox(0);
         let bar = util::hbox(4);
         bar.add_css_class("lemi-toolbar");
-        let sec = util::Segmented::new(&[("columns", &tr("designer.sec.columns")), ("indexes", &tr("designer.sec.indexes")), ("fks", &tr("designer.sec.fks")), ("options", &tr("designer.sec.options"))], "columns");
+        let mut sections: Vec<&'static str> = vec!["columns", "indexes", "fks"];
+        if pg {
+            sections.push("constraints");
+        }
+        sections.push("options");
+        let sec_labels: Vec<(String, String)> = sections
+            .iter()
+            .map(|s| {
+                let l = match *s {
+                    "columns" => tr("designer.sec.columns"),
+                    "indexes" => tr("designer.sec.indexes"),
+                    "fks" => tr("designer.sec.fks"),
+                    "constraints" => tr("linux.pg.constraints"),
+                    _ => tr("designer.sec.options"),
+                };
+                (s.to_string(), l)
+            })
+            .collect();
+        let sec_opts: Vec<(&str, &str)> = sec_labels.iter().map(|(v, l)| (v.as_str(), l.as_str())).collect();
+        let sec = util::Segmented::new(&sec_opts, "columns");
         bar.append(&sec.widget);
         let add = util::button(Some("plus"), &tr("designer.addColumn"));
         add.add_css_class("flat");
         bar.append(&add);
+        // 没有标记时隐藏（不占工具栏的间距，其他方言的工具栏保持原样）
+        let marks = util::hbox(4);
+        marks.set_visible(false);
+        bar.append(&marks);
         bar.append(&util::spacer());
         if conn.is_prod() {
             bar.append(&util::badge(&tr("explorer.env.prod"), "danger"));
@@ -452,6 +615,8 @@ impl DesignerPage {
         let cols_box = mk("columns");
         let idx_box = mk("indexes");
         let fk_box = mk("fks");
+        // PostgreSQL 才有「约束」分区；其他方言不放进 Stack
+        let cons_box = if pg { mk("constraints") } else { util::vbox(6) };
         let opts_box = mk("options");
         root.append(&stack);
         if conn.is_prod() {
@@ -461,18 +626,28 @@ impl DesignerPage {
             root,
             server: server.into(),
             conn: conn.clone(),
+            catalog: catalog.into(),
             db: db.into(),
             table: RefCell::new(table.into()),
             draft: RefCell::new(Draft::default()),
             snapshot: RefCell::new(Draft::default()),
             orig_auto: RefCell::new(String::new()),
             stack: stack.clone(),
+            sec: sec.clone(),
+            sections,
             cols_box,
             idx_box,
             fk_box,
+            cons_box,
             opts_box,
+            marks,
             err,
             dirty: Cell::new(false),
+            loaded: Cell::new(false),
+            info: RefCell::new(Value::Null),
+            sequences: RefCell::new(Vec::new()),
+            concurrently: Cell::new(false),
+            sample,
             me: RefCell::new(Weak::new()),
         });
         page.me.replace(Rc::downgrade(&page));
@@ -485,6 +660,7 @@ impl DesignerPage {
                     "columns" => tr("designer.addColumn"),
                     "indexes" => tr("designer.addIndex"),
                     "fks" => tr("designer.addFk"),
+                    "constraints" => tr("postgres.designer.addCheck"),
                     _ => String::new(),
                 };
                 add.set_visible(!label.is_empty());
@@ -501,15 +677,21 @@ impl DesignerPage {
             let Some(p) = w.upgrade() else { return };
             {
                 let mut d = p.draft.borrow_mut();
+                let pg = p.conn.driver == "postgres";
                 match st.visible_child_name().as_deref() {
-                    Some("indexes") => d.idx.push(IdxDraft { kind: "index".into(), ..Default::default() }),
+                    Some("indexes") => d.idx.push(IdxDraft { kind: "index".into(), method: if pg { "BTREE".into() } else { String::new() }, ..Default::default() }),
                     Some("fks") => d.fks.push(FkDraft { ref_database: p.db.clone(), ..Default::default() }),
-                    _ => d.cols.push(ColDraft {
-                        type_: if p.conn.driver == "mysql" { "varchar(255)".into() } else { "TEXT".into() },
-                        nullable: true,
-                        def_mode: "none".into(),
-                        ..Default::default()
-                    }),
+                    Some("constraints") => d.checks.push(CheckDraft::default()),
+                    _ => {
+                        let name = if pg { pg::unique_column_name(&d) } else { String::new() };
+                        d.cols.push(ColDraft {
+                            name,
+                            type_: if p.conn.driver == "mysql" { "varchar(255)".into() } else if pg { "text".into() } else { "TEXT".into() },
+                            nullable: true,
+                            def_mode: "none".into(),
+                            ..Default::default()
+                        })
+                    }
                 }
             }
             p.changed();
@@ -565,14 +747,35 @@ impl DesignerPage {
         &self.conn.driver
     }
 
+    fn is_pg(&self) -> bool {
+        self.conn.driver == "postgres"
+    }
+
+    /// 带上 catalog 的查询参数（PostgreSQL 的表在 catalog 下，不带时是连接默认库里同名模式的表）。
+    fn catalog_query(&self) -> Option<Value> {
+        if self.catalog.is_empty() {
+            None
+        } else {
+            Some(json!({"catalog": self.catalog}))
+        }
+    }
+
     async fn load(&self) {
         let table = self.table.borrow().clone();
+        self.err.set_visible(false);
         if table.is_empty() {
             let d = new_draft(self.dialect());
+            self.info.replace(Value::Null);
             self.snapshot.replace(d.clone());
             self.draft.replace(d);
         } else {
-            match api::get(&self.server, &format!("/connections/{}/databases/{}/tables/{}", api::enc(&self.conn.id), api::enc(&self.db), api::enc(&table))).await {
+            let path = format!("/connections/{}/databases/{}/tables/{}", api::enc(&self.conn.id), api::enc(&self.db), api::enc(&table));
+            let res = match (&self.sample, self.catalog_query()) {
+                (Some(v), _) => Ok(v.clone()),
+                (None, Some(q)) => api::get_q(&self.server, &path, q).await,
+                (None, None) => api::get(&self.server, &path).await,
+            };
+            match res {
                 Ok(info) => {
                     if info.get("kind").and_then(Value::as_str) == Some("view") {
                         self.err.set_text(&tr("designer.isView"));
@@ -582,6 +785,7 @@ impl DesignerPage {
                     self.orig_auto.replace(d.opts.auto_increment.clone());
                     self.snapshot.replace(d.clone());
                     self.draft.replace(d);
+                    self.info.replace(info);
                 }
                 Err(e) => {
                     self.err.set_text(&e.text());
@@ -590,8 +794,50 @@ impl DesignerPage {
             }
         }
         self.dirty.set(false);
+        if self.is_pg() {
+            pg::render_marks(self);
+            if self.sample.is_none() {
+                self.load_sequences();
+            }
+        }
         self.render();
+        self.loaded.set(true);
         crate::app::refresh_tabs();
+    }
+
+    /// PostgreSQL：取本模式里的序列（表达式默认值候选 nextval(…)），取不到时只是没有候选。
+    fn load_sequences(&self) {
+        let w = self.me.borrow().clone();
+        let path = format!("/connections/{}/databases/{}/objects", api::enc(&self.conn.id), api::enc(&self.db));
+        let (server, q) = (self.server.clone(), self.catalog_query());
+        glib::spawn_future_local(async move {
+            let r = match q {
+                Some(q) => api::get_q(&server, &path, q).await,
+                None => api::get(&server, &path).await,
+            };
+            let Some(p) = w.upgrade() else { return };
+            if let Ok(v) = r {
+                p.sequences.replace(pg::sequence_names(&v));
+            }
+        });
+    }
+
+    /// 切到某个分区（同时让分段按钮跟着变）。
+    fn show_section(&self, name: &str) {
+        let Some(i) = self.sections.iter().position(|s| *s == name) else { return };
+        let mut child = self.sec.widget.first_child();
+        let mut k = 0;
+        while let Some(c) = child {
+            if k == i {
+                if let Some(b) = c.downcast_ref::<gtk::ToggleButton>() {
+                    b.set_active(true);
+                }
+                break;
+            }
+            child = c.next_sibling();
+            k += 1;
+        }
+        self.stack.set_visible_child_name(name);
     }
 
     fn changed(&self) {
@@ -605,6 +851,10 @@ impl DesignerPage {
     // ---------- 渲染各分区 ----------
 
     fn render(&self) {
+        if self.is_pg() {
+            pg::render(self);
+            return;
+        }
         self.render_cols();
         self.render_idx();
         self.render_fks();
@@ -1089,22 +1339,38 @@ impl DesignerPage {
 
     // ---------- 预览与执行 ----------
 
+    /// 提交给 `/designer` 的请求体：草稿的 TableDesign；PostgreSQL 带上 catalog，修改已有表时带上 CONCURRENTLY 选项。
+    fn payload(&self, d: &Draft, execute: bool) -> Value {
+        let mut design = design_from(d, self.dialect(), &self.orig_auto.borrow());
+        if self.is_pg() && self.concurrently.get() && !self.table.borrow().is_empty() {
+            design["concurrently"] = json!(true);
+        }
+        let mut body = json!({"db": self.db, "table": *self.table.borrow(), "design": design, "execute": execute});
+        if !self.catalog.is_empty() {
+            body["catalog"] = json!(self.catalog);
+        }
+        body
+    }
+
+    async fn fetch_statements(&self, body: &Value) -> Result<Vec<String>, String> {
+        let v = api::post(&self.server, &format!("/connections/{}/designer", api::enc(&self.conn.id)), body.clone()).await.map_err(|e| e.text())?;
+        Ok(api::arr(&v, "statements").iter().filter_map(|x| x.as_str().map(String::from)).collect())
+    }
+
     async fn preview(self: &Rc<Self>, for_exec: bool) {
         let d = self.draft.borrow().clone();
         if let Some((msg, sec)) = validate(&d, self.dialect()) {
             self.err.set_text(&msg);
             self.err.set_visible(true);
-            self.stack.set_visible_child_name(sec);
+            self.show_section(sec);
             return;
         }
         self.err.set_visible(false);
-        let design = design_from(&d, self.dialect(), &self.orig_auto.borrow());
-        let body = json!({"db": self.db, "table": *self.table.borrow(), "design": design, "execute": false});
-        let r = api::post(&self.server, &format!("/connections/{}/designer", api::enc(&self.conn.id)), body.clone()).await;
-        let stmts: Vec<String> = match r {
-            Ok(v) => api::arr(&v, "statements").iter().filter_map(|x| x.as_str().map(String::from)).collect(),
+        let body = self.payload(&d, false);
+        let stmts = match self.fetch_statements(&body).await {
+            Ok(s) => s,
             Err(e) => {
-                util::toast_error(&e.text());
+                util::toast_error(&e);
                 return;
             }
         };
@@ -1112,52 +1378,14 @@ impl DesignerPage {
             util::toast_info(&tr("designer.noChanges"));
             return;
         }
-        let sql = stmts.iter().map(|s| format!("{};", s.trim().trim_end_matches(';'))).collect::<Vec<_>>().join("\n\n");
-        let dlg = dialogs::Dialog::new(None, &if for_exec { tr("designer.confirmExec") } else { tr("designer.previewSql") }, 720);
-        dlg.window.set_default_height(440);
-        let language = ctx().driver(&self.server, &self.conn.driver).map(|x| x.language()).unwrap_or_default();
-        let ed = SqlEditor::new(&language, false);
-        ed.set_text(&sql);
-        ed.root.set_size_request(-1, 280);
-        ed.root.add_css_class("lemi-code-block");
-        dlg.content.append(&ed.root);
-        if self.dialect() == "sqlite" && sql.to_uppercase().contains("RENAME TO") && sql.to_uppercase().contains("INSERT INTO") {
-            dlg.content.append(&util::message_box("info", &tr("designer.rebuildHint")));
-        }
-        let err = util::message_box("error", "");
-        err.set_visible(false);
-        dlg.content.append(&err);
-        let copy = util::button(Some("copy"), &tr("common.copy"));
-        copy.add_css_class("flat");
-        {
-            let sql = sql.clone();
-            copy.connect_clicked(move |_| {
-                util::copy_text(&sql);
-                util::toast_info(&tr("common.copied"));
-            });
-        }
-        dlg.footer_start.append(&copy);
-        let to_console = util::button(Some("terminal"), &tr("designer.toConsole"));
-        to_console.add_css_class("flat");
-        dlg.footer_start.append(&to_console);
-        {
-            let me = self.clone();
-            let sql = sql.clone();
-            let dd = dlg.clone();
-            to_console.connect_clicked(move |_| {
-                crate::features::console::open(&me.server, &me.conn, &me.db, &sql, false);
-                dd.respond("cancel");
-            });
-        }
-        dlg.add_button(&tr("common.close"), "cancel", "");
-        let exec = dlg.add_button(&tr("designer.execute"), "exec", "danger");
-        exec.set_sensitive(self.conn.can_write() && !stmts.is_empty());
+        let (dlg, exec, err) = self.build_preview(&stmts, for_exec);
         loop {
             let r = dlg.run().await;
             if r.as_deref() != Some("exec") {
                 dlg.close();
                 return;
             }
+            let Some(exec) = exec.as_ref() else { continue };
             if self.conn.is_prod() && !dialogs::confirm(Some(&dlg.window), &tr("designer.prodTitle"), &trf!("designer.prodHint", name = self.conn.name), &tr("designer.execute"), true).await {
                 continue;
             }
@@ -1193,6 +1421,137 @@ impl DesignerPage {
                     err.set_visible(true);
                 }
             }
+        }
+    }
+
+    /// 预览对话框（显示出来，由调用方等结果）：语句（只读编辑器）+ 复制 / 在控制台打开 + 关闭 / 执行。
+    /// PostgreSQL 在语句上方加事务与 CONCURRENTLY 的说明；没有语句时同网页版只说明没有修改，不给复制、控制台与执行。
+    fn build_preview(self: &Rc<Self>, stmts: &[String], for_exec: bool) -> (Rc<dialogs::Dialog>, Option<gtk::Button>, gtk::Label) {
+        let pg = self.is_pg();
+        let sql = stmts.iter().map(|s| format!("{};", s.trim().trim_end_matches(';'))).collect::<Vec<_>>().join("\n\n");
+        let dlg = dialogs::Dialog::new(None, &if for_exec { tr("designer.confirmExec") } else { tr("designer.previewSql") }, 720);
+        dlg.window.set_default_height(440);
+        let none = pg && stmts.is_empty();
+        if none {
+            dlg.content.append(&util::empty_state("check", &tr("designer.noChanges"), ""));
+        } else {
+            if pg {
+                pg::preview_hints(&dlg.content, stmts);
+            }
+            let mut language = ctx().driver(&self.server, &self.conn.driver).map(|x| x.language()).unwrap_or_default();
+            if language.is_empty() && pg {
+                language = "sql:postgres".into();
+            }
+            let ed = SqlEditor::new(&language, false);
+            ed.set_text(&sql);
+            ed.root.set_size_request(-1, 280);
+            // PostgreSQL 的对话框放大时语句区跟着变高（其他方言保持原样，不显式设置）
+            if pg {
+                ed.root.set_vexpand(true);
+            }
+            ed.root.add_css_class("lemi-code-block");
+            dlg.content.append(&ed.root);
+        }
+        if self.dialect() == "sqlite" && sql.to_uppercase().contains("RENAME TO") && sql.to_uppercase().contains("INSERT INTO") {
+            dlg.content.append(&util::message_box("info", &tr("designer.rebuildHint")));
+        }
+        let err = util::message_box("error", "");
+        err.set_visible(false);
+        dlg.content.append(&err);
+        if !none {
+            let copy = util::button(Some("copy"), &tr("common.copy"));
+            copy.add_css_class("flat");
+            {
+                let sql = sql.clone();
+                copy.connect_clicked(move |_| {
+                    util::copy_text(&sql);
+                    util::toast_info(&tr("common.copied"));
+                });
+            }
+            dlg.footer_start.append(&copy);
+            let to_console = util::button(Some("terminal"), &tr("designer.toConsole"));
+            to_console.add_css_class("flat");
+            dlg.footer_start.append(&to_console);
+            {
+                let me = self.clone();
+                let sql = sql.clone();
+                let dd = dlg.clone();
+                to_console.connect_clicked(move |_| {
+                    crate::features::console::open(&me.server, &me.conn, &me.db, &sql, false);
+                    dd.respond("cancel");
+                });
+            }
+        }
+        dlg.add_button(&tr("common.close"), "cancel", "");
+        let exec = if none {
+            None
+        } else {
+            let exec = dlg.add_button(&tr("designer.execute"), "exec", "danger");
+            exec.set_sensitive(self.conn.can_write() && !stmts.is_empty());
+            Some(exec)
+        };
+        dlg.window.present();
+        (dlg, exec, err)
+    }
+
+    // ---------- 自测用（drivers::postgres::selftest） ----------
+
+    /// 表结构已经载入（或载入失败）过一次。
+    pub fn is_loaded(&self) -> bool {
+        self.loaded.get()
+    }
+
+    /// 切到某个分区：columns / indexes / fks / constraints / options。
+    pub fn select_section(&self, name: &str) {
+        self.show_section(name);
+    }
+
+    /// 在草稿上做几处写死的示例修改（显示改名、USING、新列、新索引、新约束等状态），见 `pg::sample_edit`。
+    pub fn sample_edit(&self, which: &str) {
+        if self.is_pg() {
+            pg::sample_edit(self, which);
+        }
+        self.changed();
+        self.render();
+    }
+
+    /// 当前草稿提交给 `/designer` 的请求体（不执行）。
+    pub fn design_payload(&self) -> Value {
+        let d = self.draft.borrow().clone();
+        self.payload(&d, false)
+    }
+
+    /// 按当前草稿取服务端生成的语句（不执行）；本地检查不过时返回检查的说明。
+    pub async fn preview_statements(&self) -> Result<Vec<String>, String> {
+        let d = self.draft.borrow().clone();
+        if let Some((msg, _)) = validate(&d, self.dialect()) {
+            return Err(msg);
+        }
+        let body = self.payload(&d, false);
+        self.fetch_statements(&body).await
+    }
+
+    /// 用给定的语句打开预览对话框（不请求服务端），返回对话框窗口。
+    pub fn sample_preview(self: &Rc<Self>, stmts: &[String]) -> gtk::Window {
+        let (dlg, _, _) = self.build_preview(stmts, false);
+        dlg.window.clone()
+    }
+
+    /// PostgreSQL：弹出第 `row` 列（从 0 开始）的「更多属性」气泡并返回它。
+    pub fn sample_more(&self, row: usize) -> Option<gtk::Popover> {
+        if self.is_pg() {
+            pg::popup_more(self, row)
+        } else {
+            None
+        }
+    }
+
+    /// PostgreSQL：弹出第 `row` 列（从 0 开始）表达式默认值的候选菜单（常用函数与本模式序列的 nextval）并返回它。
+    pub fn sample_default_menu(&self, row: usize) -> Option<gtk::Popover> {
+        if self.is_pg() {
+            pg::popup_default(self, row)
+        } else {
+            None
         }
     }
 }
@@ -1234,10 +1593,15 @@ impl TabPage for DesignerPage {
         self.dirty.get()
     }
     fn persist(&self) -> Value {
-        if self.table.borrow().is_empty() {
+        // 自测的样例标签不恢复
+        if self.table.borrow().is_empty() || self.sample.is_some() {
             return Value::Null;
         }
-        json!({"kind": "designer", "server": self.server, "connection_id": self.conn.id, "db": self.db, "table": *self.table.borrow()})
+        let mut v = json!({"kind": "designer", "server": self.server, "connection_id": self.conn.id, "db": self.db, "table": *self.table.borrow()});
+        if !self.catalog.is_empty() {
+            v["catalog"] = json!(self.catalog);
+        }
+        v
     }
     fn as_any(&self) -> &dyn Any {
         self

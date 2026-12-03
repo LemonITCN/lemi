@@ -1,0 +1,13 @@
+{
+ "table": "users",
+ "statements": [
+  "BEGIN",
+  "ALTER TABLE \"app\".\"users\" RENAME COLUMN \"name\" TO \"display_name\"",
+  "ALTER TABLE \"app\".\"users\" ALTER COLUMN \"price\" TYPE numeric(12,2) USING round(price, 2)",
+  "ALTER TABLE \"app\".\"users\" ADD COLUMN \"nickname\" varchar(64)",
+  "COMMENT ON COLUMN \"app\".\"users\".\"nickname\" IS '昵称'",
+  "ALTER TABLE \"app\".\"users\" ADD CONSTRAINT \"nickname_len\" CHECK (length(nickname) <= 32)",
+  "COMMIT",
+  "CREATE INDEX CONCURRENTLY \"users_st_created_idx\" ON \"app\".\"users\" (\"st\", \"created\") INCLUDE (\"email\") WHERE price > 0"
+ ]
+}

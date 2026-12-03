@@ -1,0 +1,223 @@
+{
+ "database": "app",
+ "name": "users",
+ "kind": "table",
+ "comment": "用户表",
+ "engine": "heap",
+ "columns": [
+  {
+   "name": "id",
+   "type": "integer",
+   "data_type": "int4",
+   "kind": "int",
+   "nullable": false,
+   "default": "nextval('app.users_id_seq'::regclass)",
+   "default_is_expr": true,
+   "auto_increment": true,
+   "extra": "serial",
+   "primary_key": true,
+   "sequence": "app.users_id_seq"
+  },
+  {
+   "name": "email",
+   "type": "app.email",
+   "data_type": "email",
+   "kind": "text",
+   "nullable": false,
+   "default": null
+  },
+  {
+   "name": "name",
+   "type": "text",
+   "data_type": "text",
+   "kind": "text",
+   "nullable": true,
+   "default": "anon",
+   "comment": "名字"
+  },
+  {
+   "name": "st",
+   "type": "app.status",
+   "data_type": "status",
+   "kind": "enum",
+   "nullable": true,
+   "default": "new",
+   "enum_values": [
+    "new",
+    "done"
+   ]
+  },
+  {
+   "name": "price",
+   "type": "numeric(10,2)",
+   "data_type": "numeric",
+   "kind": "decimal",
+   "nullable": true,
+   "default": null,
+   "precision": 10,
+   "scale": 2
+  },
+  {
+   "name": "created",
+   "type": "timestamp with time zone",
+   "data_type": "timestamptz",
+   "kind": "datetime",
+   "nullable": false,
+   "default": "now()",
+   "default_is_expr": true
+  },
+  {
+   "name": "full_name",
+   "type": "text",
+   "data_type": "text",
+   "kind": "text",
+   "nullable": true,
+   "default": null,
+   "generated": "stored",
+   "generation_expr": "(name || '!'::text)"
+  },
+  {
+   "name": "ticket",
+   "type": "bigint",
+   "data_type": "int8",
+   "kind": "int",
+   "nullable": true,
+   "default": "nextval('app.counter'::regclass)",
+   "default_is_expr": true,
+   "comment": "排队号"
+  }
+ ],
+ "indexes": [
+  {
+   "name": "users_pkey",
+   "columns": [
+    "id"
+   ],
+   "unique": true,
+   "primary": true,
+   "type": "BTREE",
+   "definition": "CREATE UNIQUE INDEX users_pkey ON app.users USING btree (id)",
+   "constraint": "p"
+  },
+  {
+   "name": "users_brin",
+   "columns": [
+    "created"
+   ],
+   "unique": false,
+   "primary": false,
+   "type": "BRIN",
+   "definition": "CREATE INDEX users_brin ON app.users USING brin (created)"
+  },
+  {
+   "name": "users_email_key",
+   "columns": [
+    "email"
+   ],
+   "unique": true,
+   "primary": false,
+   "type": "BTREE",
+   "definition": "CREATE UNIQUE INDEX users_email_key ON app.users USING btree (email)",
+   "constraint": "u"
+  },
+  {
+   "name": "users_hash",
+   "columns": [
+    "email"
+   ],
+   "unique": false,
+   "primary": false,
+   "type": "HASH",
+   "definition": "CREATE INDEX users_hash ON app.users USING hash (email)"
+  },
+  {
+   "name": "users_lower_name",
+   "columns": [
+    "(表达式)"
+   ],
+   "unique": false,
+   "primary": false,
+   "type": "BTREE",
+   "definition": "CREATE INDEX users_lower_name ON app.users USING btree (lower(name))"
+  },
+  {
+   "name": "users_partial",
+   "columns": [
+    "created"
+   ],
+   "unique": false,
+   "primary": false,
+   "type": "BTREE",
+   "where": "(st = 'new'::app.status)",
+   "include": [
+    "name"
+   ],
+   "definition": "CREATE INDEX users_partial ON app.users USING btree (created) INCLUDE (name) WHERE (st = 'new'::app.status)"
+  }
+ ],
+ "foreign_keys": [],
+ "referenced_by": [
+  {
+   "name": "orders_user_id_fkey",
+   "table": "orders",
+   "columns": [
+    "user_id"
+   ],
+   "ref_database": "app",
+   "ref_table": "users",
+   "ref_columns": [
+    "id"
+   ],
+   "on_delete": "CASCADE",
+   "on_update": "NO ACTION",
+   "database": "app"
+  }
+ ],
+ "triggers": [],
+ "key": [
+  "id"
+ ],
+ "key_kind": "primary",
+ "ddl": "CREATE SEQUENCE IF NOT EXISTS \"app\".\"users_id_seq\" AS integer\n  START WITH 1\n  INCREMENT BY 1\n  MINVALUE 1\n  MAXVALUE 2147483647\n  CACHE 1;\n\nCREATE TABLE \"app\".\"users\" (\n  \"id\" integer DEFAULT nextval('app.users_id_seq'::regclass) NOT NULL,\n  \"email\" app.email NOT NULL,\n  \"name\" text DEFAULT 'anon'::text,\n  \"st\" app.status DEFAULT 'new'::app.status,\n  \"price\" numeric(10,2),\n  \"created\" timestamp with time zone DEFAULT now() NOT NULL,\n  \"full_name\" text GENERATED ALWAYS AS ((name || '!'::text)) STORED,\n  \"ticket\" bigint DEFAULT nextval('app.counter'::regclass),\n  CONSTRAINT \"price_max\" CHECK (price < 100000::numeric) NOT VALID,\n  CONSTRAINT \"users_price_check\" CHECK (price > 0::numeric),\n  CONSTRAINT \"users_pkey\" PRIMARY KEY (id),\n  CONSTRAINT \"users_email_key\" UNIQUE (email)\n)\nWITH (fillfactor=80, autovacuum_enabled=false)\nTABLESPACE \"fast\";\n\nCREATE INDEX users_brin ON app.users USING brin (created);\n\nCREATE INDEX users_hash ON app.users USING hash (email);\n\nCREATE INDEX users_lower_name ON app.users USING btree (lower(name));\n\nCREATE INDEX users_partial ON app.users USING btree (created) INCLUDE (name) WHERE (st = 'new'::app.status);\n\nCOMMENT ON TABLE \"app\".\"users\" IS '用户表';\n\nCOMMENT ON COLUMN \"app\".\"users\".\"name\" IS '名字';\n\nCOMMENT ON COLUMN \"app\".\"users\".\"ticket\" IS '排队号';\n\nALTER TABLE \"app\".\"users\" ENABLE ROW LEVEL SECURITY;\n\nALTER TABLE \"app\".\"users\" FORCE ROW LEVEL SECURITY;\n\nCREATE POLICY \"own\" ON \"app\".\"users\" AS PERMISSIVE FOR SELECT TO PUBLIC USING (true);\n\nCREATE POLICY \"upd\" ON \"app\".\"users\" AS RESTRICTIVE FOR UPDATE TO \"postgres\" USING ((st = 'new'::app.status)) WITH CHECK ((price > (1)::numeric));\n\nALTER SEQUENCE \"app\".\"users_id_seq\" OWNED BY \"app\".\"users\".\"id\";\n",
+ "options": {
+  "access_method": "heap",
+  "autovacuum_enabled": "false",
+  "fillfactor": "80",
+  "relkind": "table"
+ },
+ "tablespace": "fast",
+ "rls": true,
+ "force_rls": true,
+ "policies": [
+  {
+   "name": "own",
+   "command": "SELECT",
+   "permissive": true,
+   "roles": [
+    "public"
+   ],
+   "using": "true"
+  },
+  {
+   "name": "upd",
+   "command": "UPDATE",
+   "permissive": false,
+   "roles": [
+    "postgres"
+   ],
+   "using": "(st = 'new'::app.status)",
+   "with_check": "(price > (1)::numeric)"
+  }
+ ],
+ "checks": [
+  {
+   "name": "price_max",
+   "expr": "CHECK (price < 100000::numeric) NOT VALID",
+   "not_valid": true
+  },
+  {
+   "name": "users_price_check",
+   "expr": "CHECK (price > 0::numeric)"
+  }
+ ]
+}

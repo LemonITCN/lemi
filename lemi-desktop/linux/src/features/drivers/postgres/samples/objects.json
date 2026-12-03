@@ -1,0 +1,19 @@
+{
+ "sequences": [
+  {
+   "name": "counter"
+  },
+  {
+   "name": "orders_id_seq",
+   "detail": "identity · orders.id"
+  },
+  {
+   "name": "orders_ref_no_seq",
+   "detail": "identity · orders.ref_no"
+  },
+  {
+   "name": "users_id_seq",
+   "detail": "owned by users.id"
+  }
+ ]
+}

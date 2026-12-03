@@ -1,0 +1,103 @@
+{
+ "database": "app",
+ "name": "events",
+ "kind": "table",
+ "comment": "事件（按日期分区）",
+ "engine": "partitioned",
+ "columns": [
+  {
+   "name": "id",
+   "type": "bigint",
+   "data_type": "int8",
+   "kind": "int",
+   "nullable": false,
+   "default": null,
+   "primary_key": true
+  },
+  {
+   "name": "at",
+   "type": "date",
+   "data_type": "date",
+   "kind": "date",
+   "nullable": false,
+   "default": null,
+   "primary_key": true
+  },
+  {
+   "name": "kind",
+   "type": "text",
+   "data_type": "text",
+   "kind": "text",
+   "nullable": false,
+   "default": "click"
+  },
+  {
+   "name": "payload",
+   "type": "jsonb",
+   "data_type": "jsonb",
+   "kind": "json",
+   "nullable": true,
+   "default": null
+  }
+ ],
+ "indexes": [
+  {
+   "name": "events_pkey",
+   "columns": [
+    "id",
+    "at"
+   ],
+   "unique": true,
+   "primary": true,
+   "type": "BTREE",
+   "definition": "CREATE UNIQUE INDEX events_pkey ON ONLY app.events USING btree (id, at)",
+   "constraint": "p"
+  },
+  {
+   "name": "events_kind",
+   "columns": [
+    "kind"
+   ],
+   "unique": false,
+   "primary": false,
+   "type": "BTREE",
+   "definition": "CREATE INDEX events_kind ON ONLY app.events USING btree (kind)"
+  }
+ ],
+ "foreign_keys": [],
+ "referenced_by": [],
+ "triggers": [],
+ "key": [
+  "id",
+  "at"
+ ],
+ "key_kind": "primary",
+ "ddl": "CREATE TABLE \"app\".\"events\" (\n  \"id\" bigint NOT NULL,\n  \"at\" date NOT NULL,\n  \"kind\" text DEFAULT 'click'::text NOT NULL,\n  \"payload\" jsonb,\n  CONSTRAINT \"events_id_pos\" CHECK (id > 0),\n  CONSTRAINT \"events_pkey\" PRIMARY KEY (id, at)\n)\nPARTITION BY RANGE (at);\n\nCREATE INDEX events_kind ON ONLY app.events USING btree (kind);\n\nCOMMENT ON TABLE \"app\".\"events\" IS '事件（按日期分区）';\n",
+ "options": {
+  "relkind": "partitioned"
+ },
+ "partition": {
+  "strategy": "range",
+  "key": "RANGE (at)",
+  "children": [
+   {
+    "name": "events_2026",
+    "detail": "FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')"
+   },
+   {
+    "name": "events_2027",
+    "detail": "FOR VALUES FROM ('2027-01-01') TO ('2028-01-01')"
+   },
+   {
+    "name": "events_old",
+    "detail": "DEFAULT"
+   }
+  ]
+ },
+ "checks": [
+  {
+   "name": "events_id_pos",
+   "expr": "CHECK (id > 0)"
+  }
+ ]
+}

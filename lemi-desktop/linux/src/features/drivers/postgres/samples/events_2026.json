@@ -1,0 +1,90 @@
+{
+ "database": "app",
+ "name": "events_2026",
+ "kind": "table",
+ "engine": "heap",
+ "columns": [
+  {
+   "name": "id",
+   "type": "bigint",
+   "data_type": "int8",
+   "kind": "int",
+   "nullable": false,
+   "default": null,
+   "primary_key": true
+  },
+  {
+   "name": "at",
+   "type": "date",
+   "data_type": "date",
+   "kind": "date",
+   "nullable": false,
+   "default": null,
+   "primary_key": true
+  },
+  {
+   "name": "kind",
+   "type": "text",
+   "data_type": "text",
+   "kind": "text",
+   "nullable": false,
+   "default": "click"
+  },
+  {
+   "name": "payload",
+   "type": "jsonb",
+   "data_type": "jsonb",
+   "kind": "json",
+   "nullable": true,
+   "default": null
+  }
+ ],
+ "indexes": [
+  {
+   "name": "events_2026_pkey",
+   "columns": [
+    "id",
+    "at"
+   ],
+   "unique": true,
+   "primary": true,
+   "type": "BTREE",
+   "definition": "CREATE UNIQUE INDEX events_2026_pkey ON app.events_2026 USING btree (id, at)",
+   "constraint": "p"
+  },
+  {
+   "name": "events_2026_kind_idx",
+   "columns": [
+    "kind"
+   ],
+   "unique": false,
+   "primary": false,
+   "type": "BTREE",
+   "definition": "CREATE INDEX events_2026_kind_idx ON app.events_2026 USING btree (kind)"
+  }
+ ],
+ "foreign_keys": [],
+ "referenced_by": [],
+ "triggers": [],
+ "key": [
+  "id",
+  "at"
+ ],
+ "key_kind": "primary",
+ "ddl": "CREATE TABLE \"app\".\"events_2026\" PARTITION OF \"app\".\"events\"\nFOR VALUES FROM ('2026-01-01') TO ('2027-01-01');\n",
+ "options": {
+  "access_method": "heap",
+  "relkind": "table"
+ },
+ "partition": {
+  "parent": "app.events",
+  "bound": "FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')"
+ },
+ "checks": [
+  {
+   "name": "events_id_pos",
+   "expr": "CHECK (id > 0)",
+   "inherited": true
+  }
+ ]
+}
