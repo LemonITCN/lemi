@@ -1,87 +1,274 @@
 import AppKit
 
-/// 偏好设置窗口（docs/desktop.md §9.2、§9.6）：客户端自己的页（通用、编辑器与表格、服务器、对外服务）+ 与网页版设置对应的页
-/// （个人资料、登录与安全、工作空间与成员），服务器相关的页顶部可以切换服务器。
-final class PreferencesWindowController: NSWindowController, NSToolbarDelegate {
-    static var shared: PreferencesWindowController?
-    private var page = "general"
-    var server = "local"
-    private let pages: [(id: String, icon: String, key: String)] = [
-        ("general", "settings", "client.settings.general"), ("editor", "code", "client.settings.editor"), ("servers", "server", "client.settings.servers"),
-        ("account", "user", "settings.account"), ("security", "shield", "settings.security"), ("workspace", "users", "settings.workspace"),
-        ("service", "globe", "service.title"), ("about", "info", "settings.about"),
-    ]
+/// 偏好设置的一页（同网页版 settings 的注册项）：分组 client（本机客户端）/ account（我的账号）/ workspace（当前空间）/ admin（实例管理）。
+/// 各模块自己登记（备份、通知、AI…），窗口按当前服务器的身份与空间角色决定显示哪些。
+struct PrefsPageInfo {
+    let id: String
+    let group: String
+    let icon: String
+    let label: String
+    let order: Int
+    /// 空间页需要的最低空间角色（viewer / member / admin / owner）
+    var minRole: String = "viewer"
+    let make: () -> PrefsPage
+}
 
-    static func show(page: String, server: String) {
+enum PrefsRegistry {
+    static var pages: [PrefsPageInfo] = []
+    static let groups = ["client", "account", "workspace", "admin"]
+
+    static func register(_ p: PrefsPageInfo) {
+        pages.removeAll { $0.id == p.id }
+        pages.append(p)
+    }
+
+    /// 内置页（客户端、账号、空间）
+    static func registerDefaults() {
+        guard pages.isEmpty else { return }
+        register(PrefsPageInfo(id: "general", group: "client", icon: "settings", label: "client.settings.general", order: 10) { GeneralPrefsPage() })
+        register(PrefsPageInfo(id: "editor", group: "client", icon: "code", label: "client.settings.editor", order: 20) { EditorPrefsPage() })
+        register(PrefsPageInfo(id: "servers", group: "client", icon: "server", label: "client.settings.servers", order: 30) { ServersPrefsPage() })
+        register(PrefsPageInfo(id: "service", group: "client", icon: "globe", label: "service.title", order: 40) { ServicePrefsPage() })
+        register(PrefsPageInfo(id: "about", group: "client", icon: "info", label: "settings.about", order: 99) { AboutPrefsPage() })
+        register(PrefsPageInfo(id: "account", group: "account", icon: "user", label: "settings.account", order: 10) { AccountPrefsPage() })
+        register(PrefsPageInfo(id: "security", group: "account", icon: "shield", label: "settings.security", order: 20) { SecurityPrefsPage() })
+        register(PrefsPageInfo(id: "workspace", group: "workspace", icon: "settings", label: "settings.workspace", order: 10) { WorkspacePrefsPage() })
+        AdminPages.register()
+        AISettingsPages.register()
+        NotifyPages.register()
+        BackupSettingsPages.register()
+    }
+
+    static func groupTitle(_ g: String) -> String {
+        switch g {
+        case "client": return tr("mac.prefs.groupClient")
+        case "account": return tr("settings.groupAccount")
+        case "workspace": return tr("settings.groupWorkspace")
+        default: return tr("settings.groupAdmin")
+        }
+    }
+}
+
+/// 偏好设置窗口（docs/desktop.md §9.2、§9.6）：左边按组列出页，右边是页。账号、空间与实例管理的页属于某台服务器（侧栏顶部选服务器），
+/// 空间的页属于某个空间（再选空间）；实例管理只对实例管理员显示，空间页按空间角色显示。
+final class PreferencesWindowController: NSWindowController, NSOutlineViewDataSource, NSOutlineViewDelegate {
+    static var shared: PreferencesWindowController?
+    private(set) var page = "general"
+    var server = "local"
+    var ws = ""
+    private let split = NSSplitViewController()
+    private let outline = NSOutlineView()
+    private let serverPopup = NSPopUpButton()
+    private let wsPopup = NSPopUpButton()
+    private var nodes: [Node] = []
+
+    final class Node: NSObject {
+        let group: String
+        let info: PrefsPageInfo?
+        var children: [Node] = []
+        init(group: String, info: PrefsPageInfo?) { self.group = group; self.info = info }
+    }
+
+    static func show(page: String, server: String, ws: String? = nil) {
         let c = shared ?? PreferencesWindowController()
         shared = c
         c.server = server
+        if let ws { c.ws = ws } else if Store.shared.context?.server == server, let w = Store.shared.context?.ws { c.ws = w }
+        c.reload()
         c.select(page)
         if NSApp.activationPolicy() != .prohibited { c.showWindow(nil); c.window?.makeKeyAndOrderFront(nil) }
     }
 
     init(offscreen: Bool = false) {
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 540), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: offscreen)
+        PrefsRegistry.registerDefaults()
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 920, height: 620), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                         backing: .buffered, defer: offscreen)
         w.isReleasedWhenClosed = false
+        w.minSize = NSSize(width: 760, height: 480)
+        w.titlebarAppearsTransparent = true
         super.init(window: w)
-        let tb = NSToolbar(identifier: "LemiPrefs")
-        tb.delegate = self
-        tb.displayMode = .iconAndLabel
-        w.toolbar = tb
-        if #available(macOS 11.0, *) { w.toolbarStyle = .preference }
+        // 侧栏：服务器、空间、页的清单
+        let side = NSViewController()
+        for p in [serverPopup, wsPopup] {
+            p.controlSize = .small
+            p.font = Theme.smallFont
+            p.target = self
+        }
+        serverPopup.action = #selector(serverChanged)
+        wsPopup.action = #selector(wsChanged)
+        let col = NSTableColumn(identifier: .init("page"))
+        outline.addTableColumn(col)
+        outline.outlineTableColumn = col
+        outline.headerView = nil
+        outline.style = .sourceList
+        outline.floatsGroupRows = false
+        outline.rowSizeStyle = .medium
+        outline.dataSource = self
+        outline.delegate = self
+        let scroll = NSScrollView()
+        scroll.documentView = outline
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        let pickers = vstack([serverPopup, wsPopup], spacing: 6)
+        pickers.edgeInsets = NSEdgeInsets(top: 40, left: 12, bottom: 4, right: 12)
+        for p in [serverPopup, wsPopup] {
+            p.translatesAutoresizingMaskIntoConstraints = false
+            p.widthAnchor.constraint(equalTo: pickers.widthAnchor, constant: -24).isActive = true
+        }
+        let sv = vstack([pickers, scroll], spacing: 4)
+        for x in sv.arrangedSubviews { x.translatesAutoresizingMaskIntoConstraints = false; x.widthAnchor.constraint(equalTo: sv.widthAnchor).isActive = true }
+        scroll.setContentHuggingPriority(.init(1), for: .vertical)
+        side.view = sv
+        let sideItem = NSSplitViewItem(sidebarWithViewController: side)
+        sideItem.minimumThickness = 200
+        sideItem.maximumThickness = 280
+        sideItem.canCollapse = false
+        split.addSplitViewItem(sideItem)
+        let placeholder = NSViewController()
+        placeholder.view = NSView()
+        split.addSplitViewItem(NSSplitViewItem(viewController: placeholder))
+        w.contentViewController = split
+        w.setContentSize(NSSize(width: 920, height: 620))
+        split.splitView.setPosition(220, ofDividerAt: 0)
         w.center()
+        Store.shared.serversChanged.on(self) { [weak self] in self?.reload() }
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { pages.map { .init($0.id) } }
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarDefaultItemIdentifiers(toolbar) }
-    func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { toolbarDefaultItemIdentifiers(toolbar) }
+    private var serverInfo: ServerInfo? { Store.shared.server(server) }
 
-    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        guard let p = pages.first(where: { $0.id == id.rawValue }) else { return nil }
-        let i = NSToolbarItem(itemIdentifier: id)
-        i.label = tr(p.key)
-        i.image = Icons.image(p.icon, size: 22)
-        i.target = self
-        i.action = #selector(clicked(_:))
-        return i
+    /// 按当前服务器、空间重建侧栏（服务器的身份、空间角色变了也走这里）
+    func reload() {
+        let servers = Store.shared.servers.filter { $0.isConnected }
+        if !servers.contains(where: { $0.id == server }) { server = servers.first?.id ?? "local" }
+        serverPopup.removeAllItems()
+        for s in servers {
+            serverPopup.addItem(withTitle: s.name)
+            serverPopup.lastItem?.representedObject = s.id
+            serverPopup.lastItem?.image = Icons.image(s.isLocal ? "monitor" : "server", size: 13)
+        }
+        if let i = serverPopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == server }) { serverPopup.selectItem(at: i) }
+        let wss = serverInfo?.workspaces ?? []
+        if !wss.contains(where: { $0.id == ws }) { ws = wss.first?.id ?? "" }
+        wsPopup.removeAllItems()
+        for w in wss { wsPopup.addItem(withTitle: w.name); wsPopup.lastItem?.representedObject = w.id }
+        if let i = wsPopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == ws }) { wsPopup.selectItem(at: i) }
+        wsPopup.isHidden = wss.isEmpty
+        nodes = PrefsRegistry.groups.compactMap { g in
+            let pages = PrefsRegistry.pages.filter { $0.group == g && visible($0) }.sorted { $0.order < $1.order }
+            guard !pages.isEmpty else { return nil }
+            let n = Node(group: g, info: nil)
+            n.children = pages.map { Node(group: g, info: $0) }
+            return n
+        }
+        outline.reloadData()
+        for n in nodes { outline.expandItem(n) }
+        syncSelection()
     }
 
-    @objc private func clicked(_ item: NSToolbarItem) { select(item.itemIdentifier.rawValue) }
+    private func visible(_ p: PrefsPageInfo) -> Bool {
+        guard let s = serverInfo else { return p.group == "client" }
+        switch p.group {
+        case "client": return true
+        case "account": return true
+        case "workspace":
+            guard let w = s.workspace(ws) else { return false }
+            return w.atLeast(p.minRole, isInstanceAdmin: s.isAdmin)
+        default: return s.isAdmin
+        }
+    }
+
+    /// 当前作用域下能看到的页（自测逐页出图用）
+    func pageIDs() -> [String] { nodes.flatMap { $0.children.compactMap { $0.info?.id } } }
 
     func select(_ id: String) {
-        page = id
-        window?.toolbar?.selectedItemIdentifier = .init(id)
-        window?.title = tr(pages.first { $0.id == id }?.key ?? "client.settings.general")
-        let vc: NSViewController
-        switch id {
-        case "editor": vc = EditorPrefsPage()
-        case "servers": vc = ServersPrefsPage()
-        case "account": vc = AccountPrefsPage(server: server)
-        case "security": vc = SecurityPrefsPage(server: server)
-        case "workspace": vc = WorkspacePrefsPage(server: server)
-        case "service": vc = ServicePrefsPage()
-        case "about": vc = AboutPrefsPage()
-        default: vc = GeneralPrefsPage()
-        }
-        window?.contentViewController = vc
-        window?.setContentSize(NSSize(width: 760, height: 540))
+        let all = pageIDs()
+        page = all.contains(id) ? id : (all.first ?? "general")
+        guard let info = PrefsRegistry.pages.first(where: { $0.id == page }) else { return }
+        let vc = info.make()
+        vc.server = server
+        vc.ws = ws
+        let item = NSSplitViewItem(viewController: vc)
+        split.removeSplitViewItem(split.splitViewItems[1])
+        split.addSplitViewItem(item)
+        window?.title = tr(info.label)
+        syncSelection()
     }
 
-    /// 自测：把每一页画出来（窗口不上屏）。
-    func pageIDs() -> [String] { pages.map { $0.id } }
+    private func syncSelection() {
+        for r in 0..<outline.numberOfRows {
+            if let n = outline.item(atRow: r) as? Node, n.info?.id == page {
+                outline.selectRowIndexes([r], byExtendingSelection: false)
+                return
+            }
+        }
+    }
+
+    @objc private func serverChanged() {
+        server = (serverPopup.selectedItem?.representedObject as? String) ?? "local"
+        ws = Store.shared.context?.server == server ? (Store.shared.context?.ws ?? "") : ""
+        reload()
+        select(page)
+    }
+
+    @objc private func wsChanged() {
+        ws = (wsPopup.selectedItem?.representedObject as? String) ?? ""
+        reload()
+        select(page)
+    }
+
+    // MARK: 侧栏
+
+    func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int { (item as? Node)?.children.count ?? nodes.count }
+    func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any { (item as? Node)?.children[index] ?? nodes[index] }
+    func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool { (item as? Node)?.info == nil }
+    func outlineView(_ outlineView: NSOutlineView, isGroupItem item: Any) -> Bool { (item as? Node)?.info == nil }
+    func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool { (item as? Node)?.info != nil }
+    func outlineView(_ outlineView: NSOutlineView, shouldShowOutlineCellForItem item: Any) -> Bool { false }
+
+    func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
+        guard let n = item as? Node else { return nil }
+        let cell = NSTableCellView()
+        let t = NSTextField.label(n.info.map { tr($0.label) } ?? PrefsRegistry.groupTitle(n.group), font: n.info == nil ? Theme.font(11, .semibold) : Theme.font)
+        t.textColor = n.info == nil ? .secondaryLabelColor : .labelColor
+        t.lineBreakMode = .byTruncatingTail
+        cell.textField = t
+        var views: [NSView] = []
+        if let info = n.info {
+            let iv = NSImageView(image: Icons.image(info.icon, size: 15))
+            iv.contentTintColor = Palette.color("accent")
+            cell.imageView = iv
+            views.append(iv)
+        }
+        views.append(t)
+        let h = hstack(views, spacing: 7)
+        cell.addSubview(h)
+        h.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([h.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2), h.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor),
+                                     h.centerYAnchor.constraint(equalTo: cell.centerYAnchor)])
+        return cell
+    }
+
+    func outlineViewSelectionDidChange(_ notification: Notification) {
+        guard let n = outline.item(atRow: outline.selectedRow) as? Node, let id = n.info?.id, id != page else { return }
+        select(id)
+    }
 }
 
 // MARK: - 页的公共部分
 
 class PrefsPage: NSViewController {
     let stack = NSStackView()
+    /// 页所属的服务器与空间（客户端的页不用）
+    var server = "local"
+    var ws = ""
 
     override func loadView() {
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 14
-        stack.edgeInsets = NSEdgeInsets(top: 20, left: 28, bottom: 20, right: 28)
+        stack.edgeInsets = NSEdgeInsets(top: 44, left: 28, bottom: 24, right: 28)
         let scroll = NSScrollView()
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
@@ -94,13 +281,25 @@ class PrefsPage: NSViewController {
         doc.translatesAutoresizingMaskIntoConstraints = false
         scroll.documentView = doc
         doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor).isActive = true
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 760, height: 540))
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 700, height: 620))
         root.pin(scroll)
         view = root
         build()
     }
 
     func build() {}
+
+    /// 清空重画（数据变了）
+    func rebuild() {
+        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        build()
+    }
+
+    var serverInfo: ServerInfo? { Store.shared.server(server) }
+    var workspace: Workspace? { serverInfo?.workspace(ws) }
+    /// 当前空间里至少是某个角色（实例管理员视同空间管理员）
+    func atLeast(_ role: String) -> Bool { workspace?.atLeast(role, isInstanceAdmin: serverInfo?.isAdmin ?? false) ?? false }
+
 
     func section(_ title: String) {
         stack.addArrangedSubview(NSTextField.label(title, font: Theme.font(13, .semibold)))
@@ -463,12 +662,7 @@ final class ServersPrefsPage: PrefsPage, NSTableViewDataSource, NSTableViewDeleg
 // MARK: - 个人资料
 
 final class AccountPrefsPage: PrefsPage {
-    private var server: String
-    init(server: String) { self.server = server; super.init(nibName: nil, bundle: nil) }
-    required init?(coder: NSCoder) { fatalError() }
-
     override func build() {
-        add(serverPicker(server) { [weak self] s in PreferencesWindowController.shared?.server = s; self?.server = s; PreferencesWindowController.shared?.select("account") })
         guard let s = Store.shared.server(server) else { return }
         let u = s.user
         var name = u["display_name"].str, email = u["email"].str, locale = u["locale"].str
@@ -497,14 +691,10 @@ final class AccountPrefsPage: PrefsPage {
 // MARK: - 登录与安全
 
 final class SecurityPrefsPage: PrefsPage, NSTableViewDataSource, NSTableViewDelegate {
-    private var server: String
     private var sessions: [JSON] = []
     private let table = NSTableView()
-    init(server: String) { self.server = server; super.init(nibName: nil, bundle: nil) }
-    required init?(coder: NSCoder) { fatalError() }
 
     override func build() {
-        add(serverPicker(server) { [weak self] s in PreferencesWindowController.shared?.server = s; self?.server = s; PreferencesWindowController.shared?.select("security") })
         guard let s = Store.shared.server(server) else { return }
         if s.isLocal {
             add(NSTextField.wrapping(tr("mac.prefs.localOwner"), font: Theme.font, color: .secondaryLabelColor, width: 640))
@@ -626,24 +816,11 @@ final class SecurityPrefsPage: PrefsPage, NSTableViewDataSource, NSTableViewDele
 // MARK: - 工作空间与成员
 
 final class WorkspacePrefsPage: PrefsPage, NSTableViewDataSource, NSTableViewDelegate {
-    private var server: String
-    private var ws = ""
     private var members: [JSON] = []
     private let table = NSTableView()
-    init(server: String) { self.server = server; super.init(nibName: nil, bundle: nil) }
-    required init?(coder: NSCoder) { fatalError() }
 
     override func build() {
-        add(serverPicker(server) { [weak self] s in PreferencesWindowController.shared?.server = s; self?.server = s; PreferencesWindowController.shared?.select("workspace") })
-        guard let s = Store.shared.server(server) else { return }
-        let list = s.workspaces
-        ws = (Store.shared.context?.server == server ? Store.shared.context?.ws : nil) ?? list.first?.id ?? ""
-        guard let w = s.workspace(ws) else { return }
-        add(hstack([NSTextField.label(tr("shell.workspaces") + "：", font: Theme.font), popup(list.map { ($0.id, $0.name) }, selected: ws) { [weak self] id in
-            guard let self else { return }
-            Store.shared.setContext(server: self.server, ws: id)
-            PreferencesWindowController.shared?.select("workspace")
-        }], spacing: 6))
+        guard let s = Store.shared.server(server), let w = s.workspace(ws) else { return }
         section(tr("settings.wsBasic"))
         var name = w.name, desc = w.description
         let msg = MessageBar()

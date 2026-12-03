@@ -404,9 +404,11 @@ enum SelfTest {
         ClientSettings.shared.update(["check_update": false])
         let p = PreferencesWindowController(offscreen: true)
         PreferencesWindowController.shared = p
+        if let c = Store.shared.context { p.server = c.server; p.ws = c.ws }
+        p.reload()
         for id in p.pageIDs() {
             p.select(id)
-            await settle(500)
+            await settle(900)
             if let v = p.window?.contentView { _ = snapshot(v, "prefs-" + id) }
         }
         // 关于页「有新版本」的样子：套一份检查结果（发布说明经 md.parse 渲染）
