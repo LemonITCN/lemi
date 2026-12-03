@@ -45,8 +45,44 @@ type Method = func(ctx context.Context, params json.RawMessage) (any, error)
 var env = struct {
 	sync.RWMutex
 	theme string
+	lang  string // 界面语言（zh-CN / en）：语句分类原因、报告导出的少量文字
 	m     *scene.Metrics
-}{theme: "light", m: scene.DefaultMetrics()}
+}{theme: "light", lang: "zh-CN", m: scene.DefaultMetrics()}
+
+// SetLang 记下界面语言（zh-CN / en）：客户端核心在启动、core.hello 与改了语言设置后调用。
+// 各方法参数里显式给了 lang 时以参数为准。
+func SetLang(lang string) {
+	l := normUILang(lang)
+	if l == "" {
+		return
+	}
+	env.Lock()
+	env.lang = l
+	env.Unlock()
+}
+
+func normUILang(l string) string {
+	l = strings.ToLower(strings.TrimSpace(l))
+	switch {
+	case l == "":
+		return ""
+	case strings.HasPrefix(l, "en"):
+		return "en"
+	case strings.HasPrefix(l, "zh"):
+		return "zh-CN"
+	}
+	return ""
+}
+
+// uiLang 取界面语言：参数里给了就用参数，否则用 SetLang 记下的。
+func uiLang(param string) string {
+	if l := normUILang(param); l != "" {
+		return l
+	}
+	env.RLock()
+	defer env.RUnlock()
+	return env.lang
+}
 
 // SetEnv 记下当前主题（light / dark）与界面字体度量（§4.3 的 metrics）。theme 为空时不改主题；
 // metrics 为空或解析失败时保留原来的度量（core.set_theme 可以只换主题）。
@@ -373,7 +409,7 @@ func renderReportHTML(_ context.Context, p json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, apperr.Bad("%s", err.Error())
 	}
-	return map[string]any{"html": report.HTML(r, themeFor(in.Theme), in.Lang, time.Local)}, nil
+	return map[string]any{"html": report.HTML(r, themeFor(in.Theme), uiLang(in.Lang), time.Local)}, nil
 }
 
 // ---------- Markdown ----------
@@ -429,6 +465,7 @@ func mdParse(_ context.Context, p json.RawMessage) (any, error) {
 
 type langParams struct {
 	Language string `json:"language"`
+	Lang     string `json:"lang"` // 界面语言（lang.classify 的原因用），缺省取 SetLang
 	Text     string `json:"text"`
 	Pos      *int   `json:"pos"`
 	From     *int   `json:"from"`
@@ -511,7 +548,7 @@ func langClassify(_ context.Context, p json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"statements": lang.Classify(in.Language, in.Text)}, nil
+	return map[string]any{"statements": lang.Classify(in.Language, in.Text, uiLang(in.Lang))}, nil
 }
 
 // Complete 是 lang.complete 的纯函数部分（docs/desktop.md §8.8）：schema 是补全快照
