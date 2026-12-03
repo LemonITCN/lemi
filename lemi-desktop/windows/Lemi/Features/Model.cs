@@ -17,6 +17,18 @@ internal sealed class ServerInfo
     /// <summary>明文 http 且不是本机 / 内网地址</summary>
     public bool Insecure;
     public JObj User = new(), Bootstrap = new(), Service = new(), Raw = new();
+    /// <summary>最近套用的状态序号（§4.4「事件与快照按 seq 取新」）；-1 表示还没记下（核心重启后清空）</summary>
+    public long Seq = -1;
+
+    /// <summary>收到的事件或快照该不该套用状态字段：seq 小于已记下的就丢掉，等于或大于就套用（没有 seq 的照旧套用）</summary>
+    public bool AcceptSeq(JObj o)
+    {
+        if (!o.Has("seq")) return true;
+        var seq = (long)o.Num("seq");
+        if (Seq >= 0 && seq < Seq) return false;
+        Seq = seq;
+        return true;
+    }
 
     public bool IsLocal => Kind == "local" || Id == "local";
     public bool Connected => State == "connected";
@@ -45,15 +57,19 @@ internal sealed class ServerInfo
         Name = o.Str("name");
         Url = o.Str("url");
         Color = o.Str("color");
-        State = o.Str("state");
-        Stage = o.Str("stage");
-        Error = o.Str("error");
-        ErrorCode = o.Str("error_code");
-        ErrorExtra = o.ObjOrEmpty("error_extra");
+        // 状态字段按 seq 取新：快照晚于更新的事件到达时不能把状态改回旧的（§4.4）；其余字段照常更新
+        if (AcceptSeq(o))
+        {
+            State = o.Str("state");
+            Stage = o.Str("stage");
+            Error = o.Str("error");
+            ErrorCode = o.Str("error_code");
+            ErrorExtra = o.ObjOrEmpty("error_extra");
+            User = o.ObjOrEmpty("user");
+        }
         RecentUsername = o.Str("username");
         Insecure = o.Bool("insecure");
         Version = o.Str("version");
-        User = o.ObjOrEmpty("user");
         Bootstrap = o.ObjOrEmpty("bootstrap");
         Service = o.ObjOrEmpty("service");
         var list = new List<WorkspaceInfo>();
@@ -232,6 +248,12 @@ internal static class AppState
         ServersChanged.Notify();
     }
 
+    /// <summary>核心进程重启（重新 core.hello）后 seq 从头开始：先清空记下的 seq 再套用 hello 的清单（§4.4）</summary>
+    public static void ResetSeq()
+    {
+        foreach (var s in Servers) s.Seq = -1;
+    }
+
     public static async Task RefreshServers()
     {
         var r = await Core.Obj("servers.list");
@@ -250,6 +272,8 @@ internal static class AppState
             Ui.Run(RefreshServers);
             return;
         }
+        // 事件与快照按 seq 取新（§4.4）：比已套用的旧就丢掉
+        if (!s.AcceptSeq(p)) return;
         var oldState = s.State;
         var oldStage = s.Stage;
         s.State = p.Str("state", s.State);

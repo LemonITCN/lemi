@@ -157,6 +157,7 @@
   "win.tree.createDatabase": "New database",
   "win.tree.drop": "Drop",
   "win.tree.dropDatabase": "Drop database",
+  "win.update.title": "Software update",
   "win.value.badJson": "Not valid JSON",
   "win.value.chars": "{n} characters",
   "win.value.date": "Date",

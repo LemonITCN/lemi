@@ -257,7 +257,85 @@ internal sealed class SettingsWindow : Dialog
             K.FormRow(L.T("client.about.data_dir"), K.Row(6, K.Selectable(Core.DataDir, 12, TK.Text, mono: true),
                 K.IconButton("folder", L.T("client.about.open_data_dir"), () => MainWindow.OpenUrl(Core.DataDir), 13, 22))),
             K.Gap(8),
-            K.Row(8, K.Button(L.T("client.about.diagnostics"), Diagnostics.Show, "pulse"), K.Button(L.T("win.menu.website"), () => MainWindow.OpenUrl("https://github.com/LemonITCN/lemi"), "external-link")));
+            K.Row(8, K.Button(L.T("client.about.diagnostics"), Diagnostics.Show, "pulse"), K.Button(L.T("win.menu.website"), () => MainWindow.OpenUrl("https://github.com/LemonITCN/lemi"), "external-link")),
+            K.Gap(20),
+            UpdateSection());
+    }
+
+    /// <summary>
+    /// 在线升级（§11.4）：打开时按设置自动检查一次；「检查更新」联网查询；有新版本显示版本、时间、更新内容与发布页；
+    /// 能安装时「下载并安装」（进度可取消、验签失败醒目提示），下载好后「安装并重启」（先做退出确认，再交给核心）。
+    /// </summary>
+    private FrameworkElement UpdateSection()
+    {
+        if (Settings.Data.Bool("check_update", true) && !Updates.Checking) Ui.Run(() => Updates.Check(false));
+        var region = new Region(() =>
+        {
+            var last = Updates.Last;
+            var col = K.Col(8);
+            var check = K.Button(L.T("menu.check_update").TrimEnd('…', '.'), () => Ui.Run(() => Updates.Check(true)), "refresh");
+            check.IsEnabled = !Updates.Checking && !Updates.Downloading;
+            var head = K.Row(8, K.Semi(L.T("client.update.current", "version", AppInfo.Version), 12.5), K.Spacer(), Updates.Checking ? K.Row(6, K.Spin(12), K.Muted(L.T("client.update.checking"))) : null, check);
+            col.Children.Add(head);
+            if (Updates.CheckError.Length > 0) col.Children.Add(K.Error(L.T("client.update.failed", "error", Updates.CheckError)));
+            if (last == null) return col;
+            if (!last.Bool("newer"))
+            {
+                if (last.Str("latest").Length > 0) col.Children.Add(K.Row(6, K.Icon("check", 14, TK.Success), K.Text(L.T("client.update.latest"), 12.5, TK.Text2)));
+                if (last.Num("checked_at") > 0) col.Children.Add(K.Faint(L.T("client.update.last_checked", "time", Fmt.Time(last.Num("checked_at"))), 11.5));
+                if (last.Str("error").Length > 0 && Updates.CheckError.Length == 0) col.Children.Add(K.Faint(L.T("client.update.failed", "error", last.Str("error")), 11.5, true));
+                return col;
+            }
+            // 有新版本
+            var title = K.Row(8, K.Icon("download", 15, TK.Accent), K.Semi(L.T("client.update.available", "version", last.Str("latest")), 13),
+                last.Num("published_at") > 0 ? K.Faint(Fmt.Time(last.Num("published_at")), 11.5) : null, K.Spacer(),
+                last.Str("url").Length > 0 ? K.Link(L.T("client.update.view_release"), () => MainWindow.OpenUrl(last.Str("url"))) : null);
+            col.Children.Add(title);
+            if (last.Str("notes").Length > 0)
+            {
+                var md = new MarkdownView { BaseSize = 12.5 };
+                md.SetMarkdown(last.Str("notes"));
+                var notes = K.Box(K.Scroll(K.Pad(md, 10)), TK.BgAlt, 6, TK.Border);
+                notes.MaxHeight = 260;
+                col.Children.Add(K.Col(4, K.Faint(L.T("client.update.notes"), 11.5), notes));
+            }
+            if (!last.Bool("can_install"))
+            {
+                col.Children.Add(K.Text(L.T("client.update.cannot_install", "reason", last.Str("reason")), 12, TK.Warning, wrap: true));
+                return col;
+            }
+            if (Updates.BadSignature)
+                col.Children.Add(K.Box(K.Row(8, K.Icon("warning", 16, TK.Danger), K.Grow(K.Text(L.T("client.update.verify_failed"), 12.5, TK.Danger, FontWeights.SemiBold, wrap: true))),
+                    TK.DangerSoft, 6, null, new Thickness(12, 8, 12, 8)));
+            if (Updates.DownloadError.Length > 0) col.Children.Add(K.Error(L.T("client.update.download_failed", "error", Updates.DownloadError)));
+            if (Updates.ManualCommand.Length > 0)
+            {
+                col.Children.Add(K.Text(L.T("client.update.manual_title"), 12.5, TK.Text, FontWeights.SemiBold));
+                col.Children.Add(K.Text(L.T("client.update.manual_hint"), 12, TK.Text2, wrap: true));
+                col.Children.Add(K.Row(6, K.Grow(K.Selectable(Updates.ManualCommand, 12, TK.Text, mono: true)),
+                    K.Button(L.T("client.update.copy_command"), () => { if (Clipboard2.SetText(Updates.ManualCommand)) Toast.Success(L.T("common.copied")); }, "copy")));
+                return col;
+            }
+            if (Updates.Downloading)
+            {
+                var pct = Updates.Total > 0 ? Math.Floor(Updates.Done * 100 / Updates.Total) : 0;
+                var bar = new ProgressBar { Height = 4, Maximum = 100, Value = pct, IsIndeterminate = Updates.Total <= 0, Width = 280 };
+                col.Children.Add(K.Row(10, K.Text(L.T("client.update.downloading", "percent", pct), 12, TK.Text2), bar,
+                    K.Button(L.T("client.update.cancel"), Updates.Cancel, kind: BtnKind.Ghost)));
+                return col;
+            }
+            if (Updates.DownloadedPath.Length > 0)
+            {
+                if (last.Str("action") == "manual")
+                    col.Children.Add(K.Left(K.Primary(L.T("client.update.download"), () => Ui.Run(Updates.Apply), "download")));
+                else
+                    col.Children.Add(K.Row(8, K.Primary(L.T("client.update.install_restart"), () => Ui.Run(Updates.Apply), "refresh"), K.Info(L.T("client.update.quit_notice"))));
+                return col;
+            }
+            col.Children.Add(K.Left(K.Primary(L.T("client.update.download"), () => Ui.Run(Updates.Download), "download")));
+            return col;
+        }).On(Updates.Changed);
+        return K.Section(L.T("win.update.title"), region);
     }
 
     // ================= 服务器页（与网页版设置相同的接口） =================

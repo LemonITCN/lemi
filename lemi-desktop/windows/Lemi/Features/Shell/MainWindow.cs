@@ -139,7 +139,7 @@ internal sealed class MainWindow : Window
         agentSplit.DragCompleted += (_, _) => { ui["agent"] = agentCol.ActualWidth; UiState.Changed(); };
         body.Children.Add(agentSplit);
 
-        status = new Region(BuildStatus).On(AppState.ServersChanged, AppState.ServiceChanged, Core.StateChanged, Workbench.ActiveChanged, Agent.RunningChanged);
+        status = new Region(BuildStatus).On(AppState.ServersChanged, AppState.ServiceChanged, Core.StateChanged, Workbench.ActiveChanged, Agent.RunningChanged, Updates.Changed);
         status.Height = 24;
         status.SetResourceReference(Border.BackgroundProperty, TK.Chrome);
         status.BorderThickness = new Thickness(0, 1, 0, 0);
@@ -447,6 +447,14 @@ internal sealed class MainWindow : Window
             items.Add(b);
         }
         items.Add(K.Spacer());
+        // 有新版本：状态栏一个不打扰的入口，点开「设置 → 关于」（§11.4）
+        if (Updates.Newer)
+        {
+            var up = new Btn { Padding = new Thickness(6, 0, 6, 0), Height = 22, CornerRadius = new CornerRadius(3),
+                Child = K.Row(5, K.Icon("download", 12, TK.Accent), K.Text(L.T("client.update.available", "version", Updates.Latest), 11.5, TK.Accent)) };
+            up.Click += () => SettingsWindow.Open("about");
+            items.Add(up);
+        }
         if (Agent.IsRunning) items.Add(K.Row(5, K.Spin(10), K.Text(L.T("agent.working"), 11.5, TK.Text2)));
         if (Workbench.Active?.Conn is { } conn)
         {
@@ -794,14 +802,14 @@ internal sealed class MainWindow : Window
 
     private void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
-        if (!Quitting && AppHost.ShouldMinimizeToTray())
+        if (!Quitting && !AppHost.SkipQuitConfirm && AppHost.ShouldMinimizeToTray())
         {
             e.Cancel = true;
             Hide();
             AppHost.ShowTray();
             return;
         }
-        if (!AppHost.ConfirmQuit())
+        if (!AppHost.SkipQuitConfirm && !AppHost.ConfirmQuit())
         {
             e.Cancel = true;
             Quitting = false;

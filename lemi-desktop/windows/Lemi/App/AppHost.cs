@@ -117,6 +117,7 @@ internal static class AppHost
             w.Workbench.ActiveChanged.Watch(App, () => Presence(w.IsActive));
             foreach (var a in PendingArgs) OpenFile(a);
             PendingArgs.Clear();
+            Updates.AfterStart();
         }
         SystemEvents.UserPreferenceChanged += (_, e) =>
         {
@@ -135,6 +136,7 @@ internal static class AppHost
         Theme.Zoom = Settings.Zoom;
         var lang = hello.Str("lang", L.Lang);
         if (lang != L.Lang) await Core.LoadResources(lang, Theme.Dark);
+        AppState.ResetSeq();
         AppState.SetServers(hello.ArrOrEmpty("servers"));
         AppState.Service = AppState.Local?.Service ?? new JObj();
         AppState.ServiceChanged.Notify();
@@ -328,7 +330,9 @@ internal static class AppHost
             var designs = tabs.Count(t => t is DesignerTab && t.Pending != null);
             if (edits + designs > 0) lines.Add(L.T("client.quit.pending_edits", "n", edits + designs));
             if (tx > 0) lines.Add(L.T("client.quit.open_tx", "n", tx));
-            if (w.Agent.IsRunning) lines.Add(L.T("client.quit.running_tasks", "n", 1));
+            // 运行中的任务：智能体对话，以及本机内核上的备份与还原（退出会中断它们；远程服务器上的不受影响）
+            var running = (w.Agent.IsRunning ? 1 : 0) + BackupLive.RunningLocal;
+            if (running > 0) lines.Add(L.T("client.quit.running_tasks", "n", running));
         }
         if (AppState.Service.Bool("enabled")) lines.Add(L.T("client.quit.service_running"));
         if (lines.Count == 0 || !Settings.ConfirmQuit && lines.All(l => l == L.T("client.quit.service_running"))) return true;
@@ -336,6 +340,19 @@ internal static class AppHost
     }
 
     public static void ShowTray() => tray?.Show(true);
+
+    /// <summary>在线升级的「安装并重启」已经确认过：直接退出，不再弹退出确认、不隐藏到托盘</summary>
+    public static bool SkipQuitConfirm;
+
+    public static void QuitNow()
+    {
+        SkipQuitConfirm = true;
+        if (MainWindow.Instance is { } w) w.Quit();
+        else
+        {
+            Shutdown();
+        }
+    }
 
     /// <summary>真正退出：保存、关核心、结束消息循环</summary>
     public static void Shutdown()

@@ -161,6 +161,9 @@ internal static class BackupLive
         Live.Where(kv => kv.Key.StartsWith(server + "/", StringComparison.Ordinal)).Select(kv => kv.Value)
             .Where(p => !p.Bool("done") && p.Str("kind") == kind && p.Str("workspace_id") == ws);
 
+    /// <summary>本机内核上还在进行的备份与还原（退出 Lemi 会中断它们，退出确认里列出）</summary>
+    public static int RunningLocal => Live.Count(kv => kv.Key.StartsWith("local/", StringComparison.Ordinal) && !kv.Value.Bool("done"));
+
     /// <summary>某个计划正在运行的备份</summary>
     public static JObj? ForPlan(string server, string ws, string planId) => Running(server, ws, "backup").FirstOrDefault(p => p.Str("plan_id") == planId);
 }

@@ -157,6 +157,7 @@
   "win.tree.createDatabase": "新建数据库",
   "win.tree.drop": "删除",
   "win.tree.dropDatabase": "删除数据库",
+  "win.update.title": "软件更新",
   "win.value.badJson": "不是有效的 JSON",
   "win.value.chars": "{n} 个字符",
   "win.value.date": "日期",
