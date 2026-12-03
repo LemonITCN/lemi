@@ -392,7 +392,7 @@ final class TableTab: TabController {
             let refDB = fk["ref_database"].str.isEmpty ? db : fk["ref_database"].str
             let refTable = fk["ref_table"].str
             let refCols = fk["ref_columns"].stringArray
-            items.append(menuItem(tr("mac.table.gotoRef", ["table": refTable]), icon: "fk") { [weak self] in
+            items.append(menuItem(tr("client.table.goto_ref", ["table": refTable]), icon: "fk") { [weak self] in
                 self?.openFiltered(cn, db: refDB, table: refTable, cols: refCols, values: v)
             })
         }
@@ -407,7 +407,7 @@ final class TableTab: TabController {
                     self?.openFiltered(cn, db: d, table: t, cols: cols, values: v)
                 })
             }
-            if !sub.isEmpty { items.append(submenuItem(tr("mac.table.referencing"), icon: "relation", sub)) }
+            if !sub.isEmpty { items.append(submenuItem(tr("client.table.referencing"), icon: "relation", sub)) }
         }
         return items
     }
@@ -477,7 +477,7 @@ final class TableTab: TabController {
 
     override func confirmClose() async -> Bool {
         if changes > 0 {
-            return await Dialogs.confirm(tr("mac.close.pendingTitle", ["name": tab.title]), message: tr("table.pending", n: changes), ok: tr("shell.closeTab"), danger: true, in: view.window)
+            return await Dialogs.confirm(tr("client.close.pending_title", ["name": tab.title]), message: tr("table.pending", n: changes), ok: tr("shell.closeTab"), danger: true, in: view.window)
         }
         return true
     }

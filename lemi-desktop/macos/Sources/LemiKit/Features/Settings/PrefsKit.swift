@@ -5,9 +5,10 @@ extension PrefsPage {
     /// 页的内容宽度（左右各留 28）
     var contentInset: CGFloat { 56 }
 
-    /// 灰色说明文字
+    /// 说明：做成最近一个小节标题后面的 i 气泡（界面不铺解释性小字）；页开头还没有小节标题时用页名作标题
     func desc(_ s: String) {
-        addFull(NSTextField.wrapping(s, font: Theme.smallFont, color: .secondaryLabelColor, width: 620))
+        if lastHeader == nil { section(pageTitle) }
+        lastHeader?.addArrangedSubview(InfoButton(s))
     }
 
     /// 占满页宽

@@ -61,6 +61,25 @@ public enum Palette {
 
     public static func syntax(_ type: String) -> NSColor { color("syntax." + type) }
 
+    /// 颜色数组的原文（组装图表 option 的 color 用，例如 chart.monitor 的主色、次色）
+    public static func hexList(_ key: String, dark isDark: Bool, fallback: [String]) -> [String] {
+        let src = isDark ? (dark[key] ?? light[key]) : (light[key] ?? dark[key])
+        let list = src?.arrayValue.compactMap { $0.string } ?? []
+        return list.isEmpty ? fallback : list
+    }
+
+    /// 监控曲线与健康检查延迟曲线的两种颜色（chart.monitor，§8.3）
+    public static func monitorColors(dark isDark: Bool) -> [String] {
+        hexList("chart.monitor", dark: isDark, fallback: isDark ? ["#3987e5", "#d95926"] : ["#2a78d6", "#eb6834"])
+    }
+
+    /// 状态色对应的浅底色（success_soft / danger_soft / warning_soft）；不是这三种状态色时为 nil
+    public static func soft(for c: NSColor) -> NSColor? {
+        // 旧核心的颜色表里没有 *_soft 时返回 nil，由调用方按透明度调浅
+        for k in ["success", "danger", "warning"] where c === color(k) && (light[k + "_soft"] != nil || dark[k + "_soft"] != nil) { return color(k + "_soft") }
+        return nil
+    }
+
     nonisolated final class ColorPair: @unchecked Sendable {
         let light: NSColor, dark: NSColor
         init(light: NSColor, dark: NSColor) { self.light = light; self.dark = dark }
@@ -89,6 +108,9 @@ public enum Palette {
         case "grid_inserted": return NSColor.systemGreen.withAlphaComponent(0.2)
         case "grid_deleted": return NSColor.systemRed.withAlphaComponent(0.16)
         case "grid_null", "health.none": return .tertiaryLabelColor
+        case "success_soft": return NSColor.systemGreen.withAlphaComponent(0.13)
+        case "danger_soft": return NSColor.systemRed.withAlphaComponent(0.11)
+        case "warning_soft": return NSColor.systemOrange.withAlphaComponent(0.14)
         case "env_test": return .systemOrange
         case "env_dev": return .systemGreen
         case "syntax.keyword": return .systemPink

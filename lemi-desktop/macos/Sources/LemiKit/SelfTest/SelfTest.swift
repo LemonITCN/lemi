@@ -287,14 +287,13 @@ enum SelfTest {
         let sftp: JSON = ["id": "selftest", "kind": "sftp", "name": "NAS（SFTP）", "secrets_set": ["password"],
                           "config": ["host": "nas.example.com", "port": 22, "username": "backup", "path": "/volume1/lemi"]]
         await sheetSnapshot(TargetEditorSheet(server: server, workspace: ws, target: sftp, kinds: kinds) {}, size: NSSize(width: 640, height: 600), name: "11g-backup-target")
-        // 百度网盘授权二维码（白底、按格放大）
-        if let img = TargetEditorSheet.qrImage("https://openapi.baidu.com/device?code=selftest", size: 168) {
-            let iv = NSImageView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
-            iv.image = img
-            let box = ColorView(color: .windowBackgroundColor)
-            box.frame = iv.frame
-            box.addSubview(iv)
-            _ = snapshot(box, "11h-backup-qr")
+        // 百度网盘授权二维码：核心 qr.encode 给位图，界面按格画
+        if let q = try? await Core.shared.call("qr.encode", ["text": "https://openapi.baidu.com/device?code=selftest"]) {
+            let v = QRView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
+            v.set(q)
+            _ = snapshot(v, "11h-backup-qr")
+        } else {
+            record("11h-backup-qr", ok: false, error: "qr.encode 不可用")
         }
     }
 

@@ -204,12 +204,16 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
             return (v.sid, v.ws, v.connId)
         }()
         let catalog = (n as? NavNode)?.catalog ?? ""
+        // 非关系库的非根层：过滤框的内容交给服务端按名称过滤（Redis 键模式走 SCAN MATCH，docs/drivers.md §3）
+        let serverFilter = serverFilterFor(n, path: path)
+        if let nv = n as? NavNode { nv.navFilter = serverFilter }
         n.loading = true
         refreshRow(n)
         Task {
             var query = ["path": JSON(path).encoded(), "limit": "500"]
             if !catalog.isEmpty { query["catalog"] = catalog }
             if !cursor.isEmpty { query["cursor"] = cursor }
+            if !serverFilter.isEmpty { query["filter"] = serverFilter }
             var nodes: [JSON] = []
             var next = ""
             do {
@@ -348,6 +352,36 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
     func controlTextDidChange(_ obj: Notification) {
         outline.reloadData()
         if !filter.isEmpty { for r in roots { expandMatches(r) } } else { for r in roots where expandedKeys.contains(r.key) { outline.expandItem(r) } }
+        // 停下 300 ms 后：非关系库展开着的层按新的过滤条件重新取
+        filterDebounce.call { [weak self] in self?.refetchFiltered() }
+    }
+
+    private let filterDebounce = Debouncer(ms: 300)
+
+    /// 过滤框原文（不转小写，交给服务端）
+    private var rawFilter: String { search.stringValue.trimmingCharacters(in: .whitespaces) }
+
+    /// 这一层要带给服务端的过滤条件：非关系库的非根层用过滤框的内容，其余不带（同网页版 serverFilter）
+    private func serverFilterFor(_ n: TreeNode, path: [JSON]) -> String {
+        guard let v = n as? NavNode, !path.isEmpty, let conn = v.conn, !isRelational(v.sid, conn) else { return "" }
+        return rawFilter
+    }
+
+    /// 按别的过滤条件取过的层：展开着的重新取，没展开的清掉（下次展开再取）
+    private func refetchFiltered() {
+        func walk(_ n: TreeNode) {
+            for c in n.children ?? [] {
+                if let v = c as? NavNode, v.children != nil, v.expandable, v.navFilter != serverFilterFor(v, path: v.path.arrayValue) {
+                    v.children = nil
+                    v.nextCursor = ""
+                    outline.reloadItem(v, reloadChildren: true)
+                    if outline.isItemExpanded(v) { load(v) }
+                    continue
+                }
+                walk(c)
+            }
+        }
+        for r in roots { walk(r) }
     }
 
     private func matches(_ n: TreeNode) -> Bool {

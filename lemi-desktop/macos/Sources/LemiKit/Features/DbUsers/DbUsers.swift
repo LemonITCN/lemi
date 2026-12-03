@@ -379,7 +379,8 @@ final class AccountOpSheet: ScrollSheet {
     private func render() {
         form.arrangedSubviews.forEach { $0.removeFromSuperview() }
         buttons.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        if !op["help"].str.isEmpty { note(op["help"].str, color: op["danger"].boolValue ? Palette.color("danger") : .secondaryLabelColor) }
+        if op["danger"].boolValue, !op["help"].str.isEmpty { note(op["help"].str, color: Palette.color("danger")) }
+        if !op["danger"].boolValue, !op["help"].str.isEmpty { form.addArrangedSubview(hstack([NSTextField.label(Monitor.loc(op), font: Theme.font(13, .semibold)), InfoButton(op["help"].str)], spacing: 4)) }
         if step == "form", let f = formView {
             form.addArrangedSubview(f)
             buttons.addArrangedSubview(Button(title: tr("dbusers.previewSql"), primary: true) { [weak self] in self?.preview() })

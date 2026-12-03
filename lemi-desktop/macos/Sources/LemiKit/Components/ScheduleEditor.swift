@@ -6,7 +6,7 @@ enum Schedule {
     static let kinds = ["daily", "weekly", "monthly", "hourly", "cron", "manual"]
 
     static func defaultSpec(time: String = "09:00") -> JSON {
-        ["kind": "daily", "time": JSON(time), "minute": 0, "weekdays": [1], "day": 1, "cron": "0 9 * * 1-5", "timezone": JSON(TimeZone.current.identifier)]
+        ["kind": "daily", "time": JSON(time), "minute": 0, "weekdays": [1], "day": 1, "cron": "0 9 * * 1-5", "timezone": JSON(AppInfo.timezone)]
     }
 
     /// 只留当前类型需要的字段，免得服务端校验到无关字段。

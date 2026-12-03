@@ -130,6 +130,8 @@ final class DesignerTab: TabController {
             case "collation": return JSON(c.collation)
             case "on_update": return JSON(c.onUpdate)
             case "invisible": return JSON(c.invisible)
+            case "identity": return JSON(c.autoInc ? (c.identity.isEmpty ? "by default" : c.identity) : "")
+            case "using": return JSON(c.using)
             default: return .null
             }
         }
@@ -143,12 +145,14 @@ final class DesignerTab: TabController {
             case "nullable": c.nullable = v.boolValue
             case "def_mode": c.defMode = v.str; self.colsTable.reload()
             case "def_value": c.defValue = v.str
-            case "auto": c.autoInc = v.boolValue
+            case "auto": c.autoInc = v.boolValue; self.colsTable.reload()
             case "comment": c.comment = v.str
             case "charset": c.charset = v.str
             case "collation": c.collation = v.str
             case "on_update": c.onUpdate = v.str
             case "invisible": c.invisible = v.boolValue
+            case "identity": c.identity = v.str
+            case "using": c.using = v.str
             default: break
             }
             self.markDirty()
@@ -228,8 +232,22 @@ final class DesignerTab: TabController {
                     .init(id: "invisible", title: tr("designer.col.invisible"), width: 60, kind: .check),
                 ])
                 colsTable.cols = cols
+            } else if dialect == "postgres" {
+                cols.append(contentsOf: pgColumns())
+                colsTable.cols = cols
             }
         }
+    }
+
+    /// PostgreSQL 的列：identity 方式（只对自增列有效）、改类型时的 USING（只对已有列有效）、排序规则
+    private func pgColumns() -> [EditTable.Col] {
+        [
+            .init(id: "identity", title: tr("postgres.designer.identity"), width: 110, kind: .popup,
+                  options: { [("by default", "BY DEFAULT"), ("always", "ALWAYS")] },
+                  enabled: { [weak self] r in self?.draft.cols[r].autoInc ?? false }),
+            .init(id: "using", title: "USING", width: 160, kind: .mono, enabled: { [weak self] r in !(self?.draft.cols[r].origName.isEmpty ?? true) }),
+            .init(id: "collation", title: tr("designer.col.collation"), width: 120, kind: .mono),
+        ]
     }
 
     private func buildOptions() {
@@ -268,10 +286,12 @@ final class DesignerTab: TabController {
             row("auto_increment", tr("designer.opt.autoInc"), draft.autoInc, help: tr("designer.autoIncTip"))
         } else if dialect == "postgres" {
             row("comment", tr("designer.opt.comment"), draft.comment)
+            row("tablespace", tr("postgres.designer.tablespace"), draft.tablespace)
+            row("auto_increment", tr("postgres.designer.restart"), draft.autoInc, help: tr("postgres.designer.restartTip"))
         }
         if grid.numberOfColumns > 0 { grid.column(at: 0).xPlacement = .trailing }
         let note = !isMy && dialect == "sqlite" ? NSTextField.secondary(tr("designer.sqliteOptions")) : NSView()
-        let v = vstack([grid, note], spacing: 12)
+        let v = vstack(dialect == "postgres" ? [grid, checksEditor()] : [grid, note], spacing: 16)
         v.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
         optionsView.addSubview(v)
         v.translatesAutoresizingMaskIntoConstraints = false
@@ -288,9 +308,54 @@ final class DesignerTab: TabController {
         case "charset": self.draft.charset = value
         case "collation": self.draft.collation = value
         case "auto_increment": self.draft.autoInc = value
+        case "tablespace": self.draft.tablespace = value
         default: break
         }
         self.markDirty()
+    }
+
+    /// PostgreSQL 的检查约束：名称（可空）+ 表达式；继承来的只读显示，NOT VALID 的标出来
+    private func checksEditor() -> NSView {
+        let box = NSStackView()
+        box.orientation = .vertical
+        box.alignment = .leading
+        box.spacing = 6
+        let add = Button(title: tr("postgres.designer.addCheck")) { [weak self] in
+            guard let self else { return }
+            self.draft.checks.append(CheckDraft())
+            self.markDirty()
+            self.buildOptions()
+        }
+        add.controlSize = .small
+        add.image = Icons.image("plus", size: Theme.s(11))
+        add.imagePosition = .imageLeading
+        box.addArrangedSubview(hstack([NSTextField.label(tr("postgres.designer.checks"), font: Theme.font(13, .semibold)), add], spacing: 10))
+        if draft.checks.isEmpty { box.addArrangedSubview(NSTextField.label(tr("postgres.designer.noChecks"), font: Theme.font, color: .secondaryLabelColor)) }
+        for (i, k) in draft.checks.enumerated() {
+            let name = NSTextField.input(k.name, placeholder: tr("postgres.designer.checkName"))
+            name.font = Theme.mono(12)
+            name.widthAnchor.constraint(equalToConstant: 180).isActive = true
+            let expr = NSTextField.input(k.expr, placeholder: "price > 0")
+            expr.font = Theme.mono(12)
+            expr.widthAnchor.constraint(equalToConstant: 320).isActive = true
+            for f in [name, expr] { f.isEnabled = !k.inherited }
+            let w1 = FieldWatcher(field: name) { [weak self] v in k.name = v; self?.markDirty() }
+            objc_setAssociatedObject(name, &FieldWatcher.key, w1, .OBJC_ASSOCIATION_RETAIN)
+            let w2 = FieldWatcher(field: expr) { [weak self] v in k.expr = v; self?.markDirty() }
+            objc_setAssociatedObject(expr, &FieldWatcher.key, w2, .OBJC_ASSOCIATION_RETAIN)
+            var views: [NSView] = [name, expr]
+            if k.inherited { views.append(Badge(tr("postgres.designer.inherited"))) } else if k.notValid { views.append(Badge("NOT VALID", color: Palette.color("warning"))) }
+            let del = IconButton(icon: "trash", tooltip: tr("common.delete")) { [weak self] in
+                guard let self else { return }
+                self.draft.checks.remove(at: i)
+                self.markDirty()
+                self.buildOptions()
+            }
+            del.isEnabled = !k.inherited
+            views.append(del)
+            box.addArrangedSubview(hstack(views, spacing: 6))
+        }
+        return box
     }
 
     // MARK: 分区与增删

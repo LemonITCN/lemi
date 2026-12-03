@@ -87,7 +87,7 @@ final class JSONTreeView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        for (id, title, w) in [("k", tr("common.name"), 260.0), ("v", tr("mac.monitor.value"), 420.0), ("t", tr("explorer.actField.type"), 90.0)] {
+        for (id, title, w) in [("k", tr("common.name"), 260.0), ("v", tr("client.monitor.value"), 420.0), ("t", tr("explorer.actField.type"), 90.0)] {
             let c = NSTableColumn(identifier: .init(id))
             c.title = title
             c.width = CGFloat(w)

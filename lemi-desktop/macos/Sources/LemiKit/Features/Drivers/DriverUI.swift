@@ -360,6 +360,11 @@ final class NavActionSheet: ScrollSheet {
 enum PlanResult {
     static func show(_ r: JSON, in window: NSWindow?) {
         guard r.isObject, !(r.object?.pairs.isEmpty ?? true), NSApp.activationPolicy() != .prohibited else { return }
+        // 只有后台任务号（例如 ES 的 reindex）：不是只显示一次的密钥，普通提示即可
+        if let pairs = r.object?.pairs, pairs.count == 1, pairs[0].0 == "task" {
+            Toast.show(L10n.has("es.plan.task") ? tr("es.plan.task", ["task": pairs[0].1.str]) : pairs[0].1.str, in: window)
+            return
+        }
         let a = NSAlert()
         a.messageText = tr("dbusers.resultTitle")
         a.informativeText = tr("dbusers.resultHint")
@@ -431,7 +436,7 @@ final class PlanSheet: ScrollSheet {
         } else if plan.isObject {
             note(tr("explorer.actNothing"))
         }
-        if danger && !stmts.isEmpty {
+        if danger && !confirmName.isEmpty && !stmts.isEmpty {
             typed.font = Theme.mono(12)
             typed.widthAnchor.constraint(equalToConstant: 300).isActive = true
             watch(typed) { [weak self] _ in self?.update() }
@@ -442,7 +447,7 @@ final class PlanSheet: ScrollSheet {
     }
 
     private func update() {
-        run.isEnabled = !plan["statements"].arrayValue.isEmpty && (!danger || typed.stringValue.trimmingCharacters(in: .whitespaces) == confirmName)
+        run.isEnabled = !plan["statements"].arrayValue.isEmpty && (!danger || confirmName.isEmpty || typed.stringValue.trimmingCharacters(in: .whitespaces) == confirmName)
     }
 
     private func execute() {

@@ -155,12 +155,8 @@ final class Updater {
         changed.emit(())
     }
 
-    /// 「检查更新」按钮的文字：菜单项「检查更新…」去掉省略号（按钮不开对话框）
-    static var checkTitle: String {
-        var t = tr("menu.check_update")
-        while let last = t.last, last == "…" || last == "." { t.removeLast() }
-        return t
-    }
+    /// 「检查更新」按钮的文字（不带省略号；菜单仍用 menu.check_update）
+    static var checkTitle: String { tr("client.update.check") }
 }
 
 /// 更新内容（发布说明，Markdown 经 md.parse）：固定宽度，超过 220pt 在框里滚动

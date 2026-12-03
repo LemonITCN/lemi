@@ -751,32 +751,32 @@ public final class DataGridView: NSView {
             let c = visCols[dc]
             let col = model.columns[c]
             if onSort != nil {
-                m.addItem(menuItem(tr("mac.grid.sortAsc"), icon: "arrow-up") { [weak self] in self?.onSort?(col.fieldName, "asc") })
-                m.addItem(menuItem(tr("mac.grid.sortDesc"), icon: "arrow-down") { [weak self] in self?.onSort?(col.fieldName, "desc") })
-                m.addItem(menuItem(tr("mac.grid.sortNone"), enabled: sort != nil) { [weak self] in self?.onSort?(col.fieldName, nil) })
+                m.addItem(menuItem(tr("client.grid.sort_asc"), icon: "arrow-up") { [weak self] in self?.onSort?(col.fieldName, "asc") })
+                m.addItem(menuItem(tr("client.grid.sort_desc"), icon: "arrow-down") { [weak self] in self?.onSort?(col.fieldName, "desc") })
+                m.addItem(menuItem(tr("client.grid.sort_none"), enabled: sort != nil) { [weak self] in self?.onSort?(col.fieldName, nil) })
                 m.addItem(.separator())
             }
-            m.addItem(menuItem(tr("mac.grid.copyColumnName"), icon: "copy") { Clipboard.copy(col.name) })
+            m.addItem(menuItem(tr("client.grid.copy_column_name"), icon: "copy") { Clipboard.copy(col.name) })
             m.addItem(.separator())
-            m.addItem(menuItem(tr("mac.grid.hideColumn"), icon: "eye-off", enabled: visCols.count > 1) { [weak self] in self?.setHidden(c, true) })
+            m.addItem(menuItem(tr("client.grid.hide_column"), icon: "eye-off", enabled: visCols.count > 1) { [weak self] in self?.setHidden(c, true) })
             var items: [NSMenuItem] = model.columns.enumerated().map { (i, cc) in
                 menuItem(cc.name, checked: !hiddenCols.contains(i)) { [weak self] in
                     guard let self else { return }
                     self.setHidden(i, !self.hiddenCols.contains(i))
                 }
             }
-            items.insert(menuItem(tr("mac.grid.showAllColumns"), enabled: !hiddenCols.isEmpty) { [weak self] in self?.showAllColumns() }, at: 0)
+            items.insert(menuItem(tr("client.grid.show_all_columns"), enabled: !hiddenCols.isEmpty) { [weak self] in self?.showAllColumns() }, at: 0)
             items.insert(.separator(), at: 1)
-            m.addItem(submenuItem(tr("mac.grid.columns"), icon: "columns", items))
+            m.addItem(submenuItem(tr("client.grid.columns"), icon: "columns", items))
             if frozenCount == dc + 1 {
-                m.addItem(menuItem(tr("mac.grid.unfreeze")) { [weak self] in self?.setFrozen(0) })
+                m.addItem(menuItem(tr("client.grid.unfreeze")) { [weak self] in self?.setFrozen(0) })
             } else {
-                m.addItem(menuItem(tr("mac.grid.freezeTo", ["name": col.name])) { [weak self] in self?.setFrozen(dc + 1) })
-                if frozen > 0 { m.addItem(menuItem(tr("mac.grid.unfreeze")) { [weak self] in self?.setFrozen(0) }) }
+                m.addItem(menuItem(tr("client.grid.freeze_to", ["name": col.name])) { [weak self] in self?.setFrozen(dc + 1) })
+                if frozen > 0 { m.addItem(menuItem(tr("client.grid.unfreeze")) { [weak self] in self?.setFrozen(0) }) }
             }
             m.addItem(.separator())
         }
-        m.addItem(menuItem(tr("mac.grid.transpose"), icon: "transpose", checked: transposed) { [weak self] in self?.toggleTranspose() })
+        m.addItem(menuItem(tr("client.grid.transpose"), icon: "transpose", checked: transposed) { [weak self] in self?.toggleTranspose() })
         return m
     }
 
@@ -817,7 +817,7 @@ public final class DataGridView: NSView {
             extra.forEach { m.addItem($0) }
         }
         m.addItem(.separator())
-        m.addItem(menuItem(tr("mac.grid.transpose"), icon: "transpose", checked: transposed) { [weak self] in self?.toggleTranspose() })
+        m.addItem(menuItem(tr("client.grid.transpose"), icon: "transpose", checked: transposed) { [weak self] in self?.toggleTranspose() })
         return m
     }
 

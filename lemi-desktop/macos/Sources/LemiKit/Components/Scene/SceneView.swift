@@ -69,8 +69,20 @@ public final class SceneView: NSView {
         CGPoint(x: (p.x - origin.x) / scale, y: (p.y - origin.y) / scale)
     }
 
+    /// 当前悬停的坐标轴提示分段（画指示器）
+    private var activeAxis: Int? { didSet { if activeAxis != oldValue { needsDisplay = true } } }
+
     public override func draw(_ dirtyRect: NSRect) {
         guard let s = scene, let ctx = NSGraphicsContext.current?.cgContext else { return }
+        defer {
+            if let i = activeAxis {
+                ctx.saveGState()
+                ctx.translateBy(x: origin.x, y: origin.y)
+                ctx.scaleBy(x: scale, y: scale)
+                s.drawAxisPointer(i, in: ctx)
+                ctx.restoreGState()
+            }
+        }
         if fit == .zoomPan, drawsBackground {
             (s.background.flatMap { NSColor(cgColor: $0) } ?? NSColor.textBackgroundColor).setFill()
             dirtyRect.fill()
@@ -112,12 +124,21 @@ public final class SceneView: NSView {
     }
 
     public override func mouseMoved(with e: NSEvent) {
+        // 按坐标轴的提示优先：分段里画指示器并显示该段汇总的提示
+        if let s = scene, !s.axisTips.isEmpty, let i = s.axisTip(at: toScene(convert(e.locationInWindow, from: nil))) {
+            activeAxis = i
+            let t = s.axisTips[i].tip
+            if t < s.tips.count { showTip(s.tips[t], at: e) } else { hideTip() }
+            NSCursor.arrow.set()
+            return
+        }
+        activeAxis = nil
         let h = hitAt(e)
         if let t = h?.tip, let s = scene, t < s.tips.count { showTip(s.tips[t], at: e) } else { hideTip() }
         if h?.act != nil { NSCursor.pointingHand.set() } else if fit == .zoomPan && onDragID != nil && h?.id != nil && h?.id != Scene.edgesID { NSCursor.openHand.set() } else { NSCursor.arrow.set() }
     }
 
-    public override func mouseExited(with event: NSEvent) { hideTip(); NSCursor.arrow.set() }
+    public override func mouseExited(with event: NSEvent) { activeAxis = nil; hideTip(); NSCursor.arrow.set() }
 
     public override func mouseDown(with e: NSEvent) {
         hideTip()

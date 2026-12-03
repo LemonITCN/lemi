@@ -21,7 +21,7 @@ final class TargetsSettingsPage: PrefsPage {
 
     override func build() {
         let isAdmin = atLeast("admin")
-        var head: [NSView] = [NSTextField.wrapping(tr("backup.targets.settingsIntro"), font: Theme.smallFont, color: .secondaryLabelColor, width: 480), spacer()]
+        var head: [NSView] = [NSTextField.label(tr("backup.form.targets"), font: Theme.font(13, .semibold)), InfoButton(tr("backup.targets.settingsIntro") + (isAdmin || (serverInfo?.isAdmin ?? false) ? "" : "\n\n" + tr("backup.targets.adminOnly"))), spacer()]
         if isAdmin {
             let b = Button(title: tr("backup.targets.new"), primary: true) { [weak self] in self?.open(nil) }
             b.image = Icons.image("plus", size: Theme.s(12))
@@ -53,7 +53,6 @@ final class TargetsSettingsPage: PrefsPage {
             }
             return listRow(icon: Backup.targetIcon(tg["kind"].str), title: tg["name"].str, sub: sub, trailing: trailing)
         }, empty: tr("backup.targets.empty")))
-        if !isAdmin && !instanceAdmin { desc(tr("backup.targets.adminOnly")) }
     }
 
     private func load() async {

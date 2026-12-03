@@ -73,6 +73,19 @@ enum Monitor {
         }
     }
     static func numeric(_ kind: String) -> Bool { ["int", "bytes", "ms"].contains(kind) }
+
+    /// 指标单位对应引擎的数值格式（docs/desktop.md §8.5 lemi_format）
+    static func lemiFormat(_ d: JSON) -> String {
+        let rate = d["rate"].boolValue
+        switch d["unit"].str {
+        case "bytes": return rate ? "bytes_rate" : "bytes"
+        case "bytes_rate": return "bytes_rate"
+        case "percent": return "percent"
+        case "ms": return "duration_ms"
+        case "ops": return "ops"
+        default: return rate ? "ops" : "compact"
+        }
+    }
 }
 
 /// 一个监控分区（通用元数据或旧接口换算出来的）
@@ -496,7 +509,7 @@ final class MonitorTab: TabController, NSTableViewDataSource, NSTableViewDelegat
 
     /// 表格的列：键值分区两列（名称、值），表格分区按列描述；数值列右对齐、等宽数字
     private func buildTable(kv: Bool) {
-        let cols: [JSON] = kv ? [["key": "__k", "label": JSON(tr("common.name")), "kind": ""], ["key": "__v", "label": JSON(tr("mac.monitor.value")), "kind": ""]] : columns
+        let cols: [JSON] = kv ? [["key": "__k", "label": JSON(tr("common.name")), "kind": ""], ["key": "__v", "label": JSON(tr("client.monitor.value")), "kind": ""]] : columns
         let ids = cols.map { $0["key"].str }
         if table.tableColumns.map({ $0.identifier.rawValue }) != ids {
             for c in table.tableColumns { table.removeTableColumn(c) }
@@ -679,7 +692,7 @@ final class MetricCard: ColorView {
         title.stringValue = group.map { Monitor.loc($0) }.joined(separator: " / ")
         vals.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let colors = dark ? ["#3987e5", "#d95926"] : ["#2a78d6", "#eb6834"]
+        let colors = Palette.monitorColors(dark: dark)
         for (i, d) in group.enumerated() {
             let last = samples.reversed().compactMap { $0.values[d["key"].str] ?? nil }.first
             let dot = NSView()
@@ -695,14 +708,15 @@ final class MetricCard: ColorView {
         f.dateFormat = "HH:mm:ss"
         let labels = samples.map { JSON(f.string(from: Date(timeIntervalSince1970: $0.at / 1000))) }
         let first = group[0]
-        let series: [JSON] = group.enumerated().map { i, d in
+        let series: [JSON] = group.map { d in
             ["type": "line", "name": JSON(Monitor.loc(d)), "showSymbol": false, "smooth": true, "connectNulls": false, "areaStyle": ["opacity": 0.08],
-             "itemStyle": ["color": JSON(colors[i])], "lineStyle": ["color": JSON(colors[i]), "width": 1.6],
+             "lineStyle": ["width": 1.6], "lemi_format": JSON(Monitor.lemiFormat(d)),
              "data": .array(samples.map { s in (s.values[d["key"].str] ?? nil).map { JSON($0) } ?? .null })]
         }
-        var yAxis: JSON = ["type": "value", "min": 0, "splitNumber": 3]
+        // 数值格式交给引擎（lemi_format：字节、速率、百分比、毫秒、紧凑数），颜色取 chart.monitor
+        var yAxis: JSON = ["type": "value", "min": 0, "splitNumber": 3, "lemi_format": JSON(Monitor.lemiFormat(first))]
         if first["unit"].str == "percent" { yAxis["max"] = 100 }
-        let option: JSON = ["grid": ["left": 44, "right": 8, "top": 8, "bottom": 20], "tooltip": ["trigger": "axis"],
+        let option: JSON = ["color": JSON(colors.map { JSON($0) }), "grid": ["left": 52, "right": 8, "top": 8, "bottom": 20], "tooltip": ["trigger": "axis"],
                             "xAxis": ["type": "category", "data": .array(labels), "boundaryGap": false, "axisLabel": ["interval": "auto"]],
                             "yAxis": yAxis, "series": .array(series)]
         seq += 1

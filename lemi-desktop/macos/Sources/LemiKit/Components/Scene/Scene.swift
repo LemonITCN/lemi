@@ -54,6 +54,16 @@ public final class Scene {
     public let tips: [JSON]
     public let acts: [JSON]
     public let camera: JSON
+    /// 按坐标轴的提示（§8.4）：沿基轴首尾相接的分段，鼠标落在分段里时画指示器并显示 tips[tip]
+    public struct AxisTip {
+        public let rect: CGRect
+        public let lineX: CGFloat?
+        public let lineY: CGFloat?
+        public let tip: Int
+    }
+    public let axisTips: [AxisTip]
+    /// 指示器样式：type = line（color、sw、dash）/ shadow（color 填满分段）/ none
+    public let axisPointer: JSON
     public private(set) var hits: [Hit] = []
     /// 每个带 id 的节点（ER 图的表）在场景里的外框
     public private(set) var idBounds: [String: CGRect] = [:]
@@ -65,11 +75,49 @@ public final class Scene {
         tips = j["tips"].arrayValue
         acts = j["acts"].arrayValue
         camera = j["camera"]
+        axisPointer = j["axis_pointer"]
+        axisTips = j["axis_tips"].arrayValue.map { a in
+            let x0 = CGFloat(a["x0"].double ?? 0), x1 = CGFloat(a["x1"].double ?? 0), y0 = CGFloat(a["y0"].double ?? 0), y1 = CGFloat(a["y1"].double ?? 0)
+            return AxisTip(rect: CGRect(x: min(x0, x1), y: min(y0, y1), width: abs(x1 - x0), height: abs(y1 - y0)),
+                           lineX: a["line_x"].double.map { CGFloat($0) }, lineY: a["line_y"].double.map { CGFloat($0) }, tip: a["tip"].intValue)
+        }
         nodes = j["items"].arrayValue.compactMap { Scene.parse($0) }
         collectHits(nodes, dx: 0, dy: 0, inherited: nil)
     }
 
     public var isEmpty: Bool { nodes.isEmpty }
+
+    /// 落在哪个坐标轴提示分段里（分段按坐标排好、互不重叠）
+    public func axisTip(at p: CGPoint) -> Int? { axisTips.firstIndex { $0.rect.contains(p) } }
+
+    /// 画坐标轴提示的指示器（line：竖线或横线；shadow：填满分段；none：不画）
+    public func drawAxisPointer(_ i: Int, in ctx: CGContext) {
+        guard axisTips.indices.contains(i) else { return }
+        let a = axisTips[i]
+        let type = axisPointer["type"].string ?? "line"
+        let color = axisPointer["color"].string.flatMap { Scene.cg($0) } ?? NSColor.tertiaryLabelColor.cgColor
+        ctx.saveGState()
+        defer { ctx.restoreGState() }
+        switch type {
+        case "none": return
+        case "shadow":
+            ctx.setFillColor(color)
+            ctx.fill(a.rect)
+        default:
+            ctx.setStrokeColor(color)
+            ctx.setLineWidth(CGFloat(axisPointer["sw"].double ?? 1))
+            let dash = axisPointer["dash"].arrayValue.compactMap { $0.double }.map { CGFloat($0) }
+            if !dash.isEmpty { ctx.setLineDash(phase: 0, lengths: dash) }
+            if let x = a.lineX {
+                ctx.move(to: CGPoint(x: x, y: a.rect.minY))
+                ctx.addLine(to: CGPoint(x: x, y: a.rect.maxY))
+            } else if let y = a.lineY {
+                ctx.move(to: CGPoint(x: a.rect.minX, y: y))
+                ctx.addLine(to: CGPoint(x: a.rect.maxX, y: y))
+            }
+            ctx.strokePath()
+        }
+    }
     public var is3D: Bool { camera.isObject }
 
     // MARK: 解析
