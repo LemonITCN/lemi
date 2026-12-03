@@ -1,0 +1,11 @@
+{
+ "atomic": false,
+ "count": 1185,
+ "statements": [
+  "SCAN 0 MATCH session:* COUNT 1000 → UNLINK（逐批）"
+ ],
+ "warnings": [
+  "删除后不能撤销",
+  "例如：session:00820、session:00493、session:01100、session:00298、session:00006、session:00852、session:00673、session:00090、session:01114、session:01097"
+ ]
+}

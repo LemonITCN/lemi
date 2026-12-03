@@ -1,0 +1,78 @@
+{
+ "key_info": {
+  "encoding": "listpack",
+  "length": 7,
+  "memory": 200,
+  "ttl": 85099,
+  "type": "hash"
+ },
+ "result": {
+  "affected": 0,
+  "class": {
+   "keyword": "",
+   "kind": "",
+   "returns_rows": false,
+   "tables_complete": false
+  },
+  "columns": [
+   {
+    "db": "0",
+    "kind": "text",
+    "name": "field",
+    "origin": "field",
+    "pk": true,
+    "table": "user:1001",
+    "type": ""
+   },
+   {
+    "db": "0",
+    "kind": "text",
+    "name": "value",
+    "origin": "value",
+    "table": "user:1001",
+    "type": ""
+   }
+  ],
+  "duration_ms": 6,
+  "editable": {
+   "db": "0",
+   "key": [
+    "field"
+   ],
+   "ok": true,
+   "table": "user:1001"
+  },
+  "kind": "rows",
+  "rows": [
+   [
+    "name",
+    "alice"
+   ],
+   [
+    "email",
+    "alice@example.com"
+   ],
+   [
+    "age",
+    "31"
+   ],
+   [
+    "plan",
+    "pro"
+   ],
+   [
+    "city",
+    "Shanghai"
+   ],
+   [
+    "last_login",
+    "2026-12-02T09:41:07Z"
+   ],
+   [
+    "locale",
+    "zh-CN"
+   ]
+  ],
+  "statement": ""
+ }
+}

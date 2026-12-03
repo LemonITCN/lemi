@@ -1,0 +1,8 @@
+{
+ "atomic": false,
+ "statements": [
+  "HSET user:1005 name erin email erin@example.com plan pro",
+  "EXPIRE user:1005 3600"
+ ],
+ "warnings": []
+}

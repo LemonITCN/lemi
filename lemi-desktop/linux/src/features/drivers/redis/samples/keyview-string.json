@@ -1,0 +1,41 @@
+{
+ "key_info": {
+  "encoding": "raw",
+  "length": 197,
+  "memory": 280,
+  "ttl": -1,
+  "type": "string"
+ },
+ "result": {
+  "affected": 0,
+  "class": {
+   "keyword": "",
+   "kind": "",
+   "returns_rows": false,
+   "tables_complete": false
+  },
+  "columns": [
+   {
+    "db": "0",
+    "kind": "text",
+    "name": "value",
+    "origin": "value",
+    "table": "config:app",
+    "type": ""
+   }
+  ],
+  "duration_ms": 9,
+  "editable": {
+   "db": "0",
+   "ok": true,
+   "table": "config:app"
+  },
+  "kind": "rows",
+  "rows": [
+   [
+    "{\n  \"theme\": \"dark\",\n  \"features\": {\n    \"beta\": true,\n    \"limit\": 20,\n    \"regions\": [\n      \"cn-north\",\n      \"ap-east\"\n    ]\n  },\n  \"maintenance\": false,\n  \"owner\": null,\n  \"version\": \"2.4.1\"\n}"
+   ]
+  ],
+  "statement": ""
+ }
+}

@@ -1,0 +1,63 @@
+{
+ "key_info": {
+  "encoding": "raw",
+  "extra": {
+   "json_type": "object"
+  },
+  "length": 142,
+  "memory": 571,
+  "ttl": -1,
+  "type": "ReJSON-RL"
+ },
+ "result": {
+  "affected": 0,
+  "class": {
+   "keyword": "",
+   "kind": "",
+   "returns_rows": false,
+   "tables_complete": false
+  },
+  "columns": [
+   {
+    "db": "0",
+    "kind": "json",
+    "name": "json",
+    "origin": "json",
+    "table": "doc:1",
+    "type": ""
+   }
+  ],
+  "duration_ms": 8,
+  "editable": {
+   "db": "0",
+   "ok": true,
+   "table": "doc:1"
+  },
+  "kind": "rows",
+  "rows": [
+   [
+    {
+     "$json": {
+      "name": "alice",
+      "age": 31,
+      "tags": [
+       "admin",
+       "beta"
+      ],
+      "address": {
+       "city": "Shanghai",
+       "zip": "200000",
+       "geo": [
+        31.23,
+        121.47
+       ]
+      },
+      "active": true,
+      "score": null
+     }
+    }
+   ]
+  ],
+  "statement": ""
+ }
+}

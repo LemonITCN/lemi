@@ -1,0 +1,57 @@
+{
+ "next_cursor": "",
+ "nodes": [
+  {
+   "actions": [
+    "console",
+    "refresh",
+    "new_key",
+    "delete_keys",
+    "flush",
+    "monitor",
+    "users",
+    "backup"
+   ],
+   "count": 1204,
+   "detail": "1,204",
+   "expandable": true,
+   "icon": "database",
+   "key": "0",
+   "kind": "database",
+   "name": "0",
+   "path": [
+    "0"
+   ],
+   "ref": {
+    "db": "0",
+    "type": "database"
+   }
+  },
+  {
+   "actions": [
+    "console",
+    "refresh",
+    "new_key",
+    "delete_keys",
+    "flush",
+    "monitor",
+    "users",
+    "backup"
+   ],
+   "count": 9,
+   "detail": "9",
+   "expandable": true,
+   "icon": "database",
+   "key": "1",
+   "kind": "database",
+   "name": "1",
+   "path": [
+    "1"
+   ],
+   "ref": {
+    "db": "1",
+    "type": "database"
+   }
+  }
+ ]
+}

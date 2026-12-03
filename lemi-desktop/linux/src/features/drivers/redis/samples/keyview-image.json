@@ -1,0 +1,44 @@
+{
+ "key_info": {
+  "encoding": "raw",
+  "length": 506,
+  "memory": 584,
+  "ttl": -1,
+  "type": "string"
+ },
+ "result": {
+  "affected": 0,
+  "class": {
+   "keyword": "",
+   "kind": "",
+   "returns_rows": false,
+   "tables_complete": false
+  },
+  "columns": [
+   {
+    "db": "0",
+    "kind": "text",
+    "name": "value",
+    "origin": "value",
+    "table": "img:logo",
+    "type": ""
+   }
+  ],
+  "duration_ms": 1,
+  "editable": {
+   "db": "0",
+   "ok": true,
+   "table": "img:logo"
+  },
+  "kind": "rows",
+  "rows": [
+   [
+    {
+     "$bin": "iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAABwUlEQVR42u2aV1bCQBhGWY7LEBClirIal+M27Iqi2EWjWLBg7729fc6r/xAImS8kcMg594nJzX+fIDOEQt2rg65fqxdOCNTQP1YYJvg2+PdOGExaNvjXdgRe0tbDexbxWYrADyjDf5Si8BOj4d+3oggCrgPeNvsQBFwN/6puNGFktOcfpr7mht+IwRQtgOB0HPCyHoMpMoDhdDT8s1rIQAawvA0Dntb6wUAGsLx1h39UC1jIAKbbNuBhdQAsZADTbR+wohaQ0AKI7prD36sPmMgAtl8LuFuOg4kMYPu1gNtiHExkANuvBdwUE2AiA9h+LeB6KQEmMoDtrxGQBBM9gOvXAq4Wk2AiA9h+LeCykAQTGcD2awEXhRSYyAC2Xws4X0iBiQxg+2t+G1fn02AhA5hu299CbR9wlk+DhQxguuu+E5zmM2AgA1jehm9kJ3MZMJABLK+j9+Lj2UGYIgMYTse7EhW12BQZwHA2tTdUmcnCBC3A0Odqd+5oOosg4Hpv9FDdHASMdqgPpobgJ5Qzgn0l8gP6SU15chitwNNzsvKEeoiHtOy0ck89jIlv58W74zmYEKhTe2ssByd0/5TRSdcfsGhehJCy9fIAAAAASUVORK5CYII=",
+     "len": 506
+    }
+   ]
+  ],
+  "statement": ""
+ }
+}

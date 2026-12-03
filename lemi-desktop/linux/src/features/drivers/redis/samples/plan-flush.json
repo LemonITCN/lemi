@@ -1,0 +1,10 @@
+{
+ "atomic": true,
+ "count": 9,
+ "statements": [
+  "FLUSHDB ASYNC"
+ ],
+ "warnings": [
+  "清空后不能撤销"
+ ]
+}

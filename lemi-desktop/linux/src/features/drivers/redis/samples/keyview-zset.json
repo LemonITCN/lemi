@@ -1,0 +1,78 @@
+{
+ "key_info": {
+  "encoding": "listpack",
+  "length": 7,
+  "memory": 152,
+  "ttl": -1,
+  "type": "zset"
+ },
+ "result": {
+  "affected": 0,
+  "class": {
+   "keyword": "",
+   "kind": "",
+   "returns_rows": false,
+   "tables_complete": false
+  },
+  "columns": [
+   {
+    "db": "0",
+    "kind": "text",
+    "name": "member",
+    "origin": "member",
+    "pk": true,
+    "table": "board:score",
+    "type": ""
+   },
+   {
+    "db": "0",
+    "kind": "float",
+    "name": "score",
+    "origin": "score",
+    "table": "board:score",
+    "type": ""
+   }
+  ],
+  "duration_ms": 3,
+  "editable": {
+   "db": "0",
+   "key": [
+    "member"
+   ],
+   "ok": true,
+   "table": "board:score"
+  },
+  "kind": "rows",
+  "rows": [
+   [
+    "grace",
+    "990"
+   ],
+   [
+    "frank",
+    "1422.25"
+   ],
+   [
+    "erin",
+    "1750"
+   ],
+   [
+    "dave",
+    "1980"
+   ],
+   [
+    "carol",
+    "2650"
+   ],
+   [
+    "bob",
+    "2875.5"
+   ],
+   [
+    "alice",
+    "3210"
+   ]
+  ],
+  "statement": ""
+ }
+}

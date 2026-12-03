@@ -1,0 +1,74 @@
+{
+ "key_info": {
+  "encoding": "listpack",
+  "length": 6,
+  "memory": 440,
+  "ttl": 2299,
+  "type": "list"
+ },
+ "result": {
+  "affected": 0,
+  "class": {
+   "keyword": "",
+   "kind": "",
+   "returns_rows": false,
+   "tables_complete": false
+  },
+  "columns": [
+   {
+    "db": "0",
+    "kind": "int",
+    "name": "index",
+    "origin": "index",
+    "pk": true,
+    "table": "queue:jobs",
+    "type": ""
+   },
+   {
+    "db": "0",
+    "kind": "text",
+    "name": "value",
+    "origin": "value",
+    "table": "queue:jobs",
+    "type": ""
+   }
+  ],
+  "duration_ms": 1,
+  "editable": {
+   "db": "0",
+   "key": [
+    "index"
+   ],
+   "ok": true,
+   "table": "queue:jobs"
+  },
+  "kind": "rows",
+  "rows": [
+   [
+    "0",
+    "{\"id\": 9001, \"task\": \"export_report\", \"user\": \"alice\"}"
+   ],
+   [
+    "1",
+    "{\"id\": 9002, \"task\": \"send_email\", \"to\": \"bob@example.com\"}"
+   ],
+   [
+    "2",
+    "{\"id\": 9003, \"task\": \"resize_image\", \"file\": \"avatar-1001.png\"}"
+   ],
+   [
+    "3",
+    "{\"id\": 9004, \"task\": \"sync_inventory\", \"warehouse\": \"SH-02\"}"
+   ],
+   [
+    "4",
+    "{\"id\": 9005, \"task\": \"backup\", \"target\": \"s3://lemi-backup\"}"
+   ],
+   [
+    "5",
+    "{\"id\": 9006, \"task\": \"send_sms\", \"phone\": \"+86-138****5678\"}"
+   ]
+  ],
+  "statement": ""
+ }
+}

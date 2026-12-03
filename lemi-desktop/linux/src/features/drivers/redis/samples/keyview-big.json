@@ -1,0 +1,44 @@
+{
+ "key_info": {
+  "encoding": "raw",
+  "length": 219700,
+  "memory": 221232,
+  "ttl": -1,
+  "type": "string"
+ },
+ "result": {
+  "affected": 0,
+  "class": {
+   "keyword": "",
+   "kind": "",
+   "returns_rows": false,
+   "tables_complete": false
+  },
+  "columns": [
+   {
+    "db": "0",
+    "kind": "text",
+    "name": "value",
+    "origin": "value",
+    "table": "big:text",
+    "type": ""
+   }
+  ],
+  "duration_ms": 2,
+  "editable": {
+   "db": "0",
+   "ok": true,
+   "table": "big:text"
+  },
+  "kind": "rows",
+  "rows": [
+   [
+    {
+     "$trunc": "Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 \nLemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 \nLemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 \nLemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 \nLemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 \nLemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 \nLemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 \nLemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 \nLemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 \nLemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 \nLemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 \nLemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 \nLemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 \nLemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 \nLemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 \nLemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 \nLemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 \nLemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 \nLemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 \nLemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 \nLemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 \nLemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 \nLemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 \nLemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 Lemi 大文本示例 \nLemi 大文本示例 Lemi 大文本示",
+     "len": 219700
+    }
+   ]
+  ],
+  "statement": ""
+ }
+}

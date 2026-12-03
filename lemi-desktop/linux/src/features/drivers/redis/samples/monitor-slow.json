@@ -1,0 +1,195 @@
+{
+ "at": 1796283843351,
+ "data": {
+  "columns": [
+   {
+    "key": "id",
+    "label": "ID",
+    "label_en": "ID"
+   },
+   {
+    "key": "time",
+    "kind": "datetime",
+    "label": "时间",
+    "label_en": "Time"
+   },
+   {
+    "key": "duration",
+    "kind": "ms",
+    "label": "耗时",
+    "label_en": "Duration"
+   },
+   {
+    "key": "command",
+    "kind": "text",
+    "label": "命令",
+    "label_en": "Command"
+   },
+   {
+    "key": "client",
+    "label": "客户端",
+    "label_en": "Client"
+   },
+   {
+    "key": "client_name",
+    "label": "客户端名字",
+    "label_en": "Client name"
+   }
+  ],
+  "rows": [
+   {
+    "client": "192.168.65.1:21694",
+    "client_name": "lemi",
+    "command": "scan 0 count 1000",
+    "duration": 0.445,
+    "id": "18",
+    "time": 1796283843
+   },
+   {
+    "client": "192.168.65.1:21694",
+    "client_name": "lemi",
+    "command": "RENAMENX lemi:selftest:hash lemi:selftest:renamed",
+    "duration": 1.487,
+    "id": "17",
+    "time": 1796283843
+   },
+   {
+    "client": "192.168.65.1:21694",
+    "client_name": "lemi",
+    "command": "EXPIRE lemi:selftest:hash 600",
+    "duration": 0.608,
+    "id": "16",
+    "time": 1796283842
+   },
+   {
+    "client": "192.168.65.1:21694",
+    "client_name": "lemi",
+    "command": "HSET lemi:selftest:hash a 1",
+    "duration": 0.373,
+    "id": "15",
+    "time": 1796283842
+   },
+   {
+    "client": "192.168.65.1:21694",
+    "client_name": "lemi",
+    "command": "watch lemi:selftest:hash",
+    "duration": 0.41,
+    "id": "14",
+    "time": 1796283842
+   },
+   {
+    "client": "192.168.65.1:21694",
+    "client_name": "lemi",
+    "command": "exists user:1001",
+    "duration": 0.299,
+    "id": "13",
+    "time": 1796283842
+   },
+   {
+    "client": "192.168.65.1:21694",
+    "client_name": "lemi",
+    "command": "scan 0 match session:* count 1000",
+    "duration": 0.278,
+    "id": "12",
+    "time": 1796283842
+   },
+   {
+    "client": "192.168.65.1:21694",
+    "client_name": "lemi",
+    "command": "exists user:1005",
+    "duration": 0.457,
+    "id": "11",
+    "time": 1796283842
+   },
+   {
+    "client": "192.168.65.1:21694",
+    "client_name": "lemi",
+    "command": "JSON.TYPE doc:1",
+    "duration": 6.457,
+    "id": "10",
+    "time": 1796283842
+   },
+   {
+    "client": "192.168.65.1:21694",
+    "client_name": "lemi",
+    "command": "memory usage doc:1",
+    "duration": 0.319,
+    "id": "9",
+    "time": 1796283842
+   },
+   {
+    "client": "192.168.65.1:21694",
+    "client_name": "lemi",
+    "command": "XINFO STREAM events:login",
+    "duration": 4.204,
+    "id": "8",
+    "time": 1796283842
+   },
+   {
+    "client": "192.168.65.1:21694",
+    "client_name": "lemi",
+    "command": "hscan user:1001 0 count 500",
+    "duration": 0.457,
+    "id": "7",
+    "time": 1796283842
+   },
+   {
+    "client": "192.168.65.1:21694",
+    "client_name": "lemi",
+    "command": "info keyspace",
+    "duration": 0.678,
+    "id": "6",
+    "time": 1796283842
+   },
+   {
+    "client": "192.168.65.1:21694",
+    "client_name": "lemi",
+    "command": "ping",
+    "duration": 0.354,
+    "id": "5",
+    "time": 1796283842
+   },
+   {
+    "client": "192.168.65.1:21694",
+    "client_name": "lemi",
+    "command": "client setname lemi",
+    "duration": 0.357,
+    "id": "4",
+    "time": 1796283842
+   },
+   {
+    "client": "127.0.0.1:49494",
+    "client_name": "report-cron",
+    "command": "EVAL \"local t={} for i=1,200000 do t[i]=i end return #t\" 0",
+    "duration": 2.866,
+    "id": "3",
+    "time": 1796282570
+   },
+   {
+    "client": "127.0.0.1:49494",
+    "client_name": "api-worker",
+    "command": "EVAL \"local n=0 for k=1,600000 do n=n+k end return n\" 0",
+    "duration": 3.579,
+    "id": "2",
+    "time": 1796282570
+   },
+   {
+    "client": "127.0.0.1:49494",
+    "client_name": "api-worker",
+    "command": "SCAN 0 MATCH session:* COUNT 5000",
+    "duration": 0.235,
+    "id": "1",
+    "time": 1796282570
+   },
+   {
+    "client": "127.0.0.1:49494",
+    "client_name": "api-worker",
+    "command": "EVAL \"local i=0 while i<2500000 do i=i+1 end return i\" 0",
+    "duration": 25.504,
+    "id": "0",
+    "time": 1796282570
+   }
+  ]
+ },
+ "generic": true
+}

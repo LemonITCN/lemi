@@ -1,0 +1,853 @@
+{
+ "at": 1796283843348,
+ "data": {
+  "columns": [
+   {
+    "key": "key",
+    "label": "键",
+    "label_en": "Key"
+   },
+   {
+    "key": "db",
+    "label": "逻辑库",
+    "label_en": "DB"
+   },
+   {
+    "key": "type",
+    "label": "类型",
+    "label_en": "Type"
+   },
+   {
+    "key": "bytes",
+    "kind": "bytes",
+    "label": "内存",
+    "label_en": "Memory"
+   },
+   {
+    "key": "length",
+    "kind": "int",
+    "label": "元素个数",
+    "label_en": "Length"
+   },
+   {
+    "key": "ttl",
+    "kind": "int",
+    "label": "剩余秒数",
+    "label_en": "TTL (s)"
+   }
+  ],
+  "rows": [
+   {
+    "bytes": 221232,
+    "db": "0",
+    "key": "big:text",
+    "length": 219700,
+    "ttl": -1,
+    "type": "string"
+   },
+   {
+    "bytes": 8440,
+    "db": "0",
+    "key": "events:login",
+    "length": 6,
+    "ttl": -1,
+    "type": "stream"
+   },
+   {
+    "bytes": 584,
+    "db": "0",
+    "key": "img:logo",
+    "length": 506,
+    "ttl": -1,
+    "type": "string"
+   },
+   {
+    "bytes": 571,
+    "db": "0",
+    "key": "doc:1",
+    "length": 0,
+    "ttl": -1,
+    "type": "ReJSON-RL"
+   },
+   {
+    "bytes": 440,
+    "db": "0",
+    "key": "queue:jobs",
+    "length": 6,
+    "ttl": 2298,
+    "type": "list"
+   },
+   {
+    "bytes": 280,
+    "db": "0",
+    "key": "config:app",
+    "length": 197,
+    "ttl": -1,
+    "type": "string"
+   },
+   {
+    "bytes": 204,
+    "db": "0",
+    "key": "doc:2",
+    "length": 0,
+    "ttl": -1,
+    "type": "ReJSON-RL"
+   },
+   {
+    "bytes": 200,
+    "db": "0",
+    "key": "user:1001",
+    "length": 7,
+    "ttl": 85098,
+    "type": "hash"
+   },
+   {
+    "bytes": 152,
+    "db": "0",
+    "key": "tags:hot",
+    "length": 9,
+    "ttl": -1,
+    "type": "set"
+   },
+   {
+    "bytes": 152,
+    "db": "0",
+    "key": "board:score",
+    "length": 7,
+    "ttl": -1,
+    "type": "zset"
+   },
+   {
+    "bytes": 136,
+    "db": "0",
+    "key": "user:1002",
+    "length": 4,
+    "ttl": -1,
+    "type": "hash"
+   },
+   {
+    "bytes": 136,
+    "db": "0",
+    "key": "user:1004",
+    "length": 4,
+    "ttl": -1,
+    "type": "hash"
+   },
+   {
+    "bytes": 136,
+    "db": "0",
+    "key": "user:1003",
+    "length": 4,
+    "ttl": -1,
+    "type": "hash"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00873",
+    "length": 5,
+    "ttl": 6771,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00129",
+    "length": 5,
+    "ttl": 6027,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00812",
+    "length": 5,
+    "ttl": 6710,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00725",
+    "length": 5,
+    "ttl": 6623,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00781",
+    "length": 5,
+    "ttl": 6679,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00238",
+    "length": 5,
+    "ttl": 6136,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00983",
+    "length": 5,
+    "ttl": 6881,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00847",
+    "length": 5,
+    "ttl": 6745,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00041",
+    "length": 5,
+    "ttl": 5939,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:01114",
+    "length": 5,
+    "ttl": 7012,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00831",
+    "length": 5,
+    "ttl": 6729,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:01040",
+    "length": 5,
+    "ttl": 6938,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:01176",
+    "length": 5,
+    "ttl": 7074,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:01075",
+    "length": 5,
+    "ttl": 6973,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00900",
+    "length": 5,
+    "ttl": 6798,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00514",
+    "length": 5,
+    "ttl": 6412,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00348",
+    "length": 5,
+    "ttl": 6246,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:01117",
+    "length": 5,
+    "ttl": 7015,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:01050",
+    "length": 5,
+    "ttl": 6948,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:01006",
+    "length": 5,
+    "ttl": 6904,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00427",
+    "length": 5,
+    "ttl": 6325,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:01008",
+    "length": 5,
+    "ttl": 6906,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00694",
+    "length": 5,
+    "ttl": 6592,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00916",
+    "length": 5,
+    "ttl": 6814,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:01164",
+    "length": 5,
+    "ttl": 7062,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00140",
+    "length": 5,
+    "ttl": 6038,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00675",
+    "length": 5,
+    "ttl": 6573,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00015",
+    "length": 5,
+    "ttl": 5913,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00544",
+    "length": 5,
+    "ttl": 6442,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00566",
+    "length": 5,
+    "ttl": 6464,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00075",
+    "length": 5,
+    "ttl": 5973,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00654",
+    "length": 5,
+    "ttl": 6552,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00511",
+    "length": 5,
+    "ttl": 6409,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00211",
+    "length": 5,
+    "ttl": 6109,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00407",
+    "length": 5,
+    "ttl": 6305,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00793",
+    "length": 5,
+    "ttl": 6691,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00008",
+    "length": 5,
+    "ttl": 5906,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00298",
+    "length": 5,
+    "ttl": 6196,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00173",
+    "length": 5,
+    "ttl": 6071,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00626",
+    "length": 5,
+    "ttl": 6524,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00059",
+    "length": 5,
+    "ttl": 5957,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00517",
+    "length": 5,
+    "ttl": 6415,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:01027",
+    "length": 5,
+    "ttl": 6925,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:01097",
+    "length": 5,
+    "ttl": 6995,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00548",
+    "length": 5,
+    "ttl": 6446,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:01147",
+    "length": 5,
+    "ttl": 7045,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00055",
+    "length": 5,
+    "ttl": 5953,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00596",
+    "length": 5,
+    "ttl": 6494,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00821",
+    "length": 5,
+    "ttl": 6719,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00341",
+    "length": 5,
+    "ttl": 6239,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00478",
+    "length": 5,
+    "ttl": 6376,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00673",
+    "length": 5,
+    "ttl": 6571,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00852",
+    "length": 5,
+    "ttl": 6750,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00006",
+    "length": 5,
+    "ttl": 5904,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00223",
+    "length": 5,
+    "ttl": 6121,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:01100",
+    "length": 5,
+    "ttl": 6998,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00815",
+    "length": 5,
+    "ttl": 6713,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00634",
+    "length": 5,
+    "ttl": 6532,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00720",
+    "length": 5,
+    "ttl": 6618,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00504",
+    "length": 5,
+    "ttl": 6402,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:01074",
+    "length": 5,
+    "ttl": 6972,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:01123",
+    "length": 5,
+    "ttl": 7021,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:01124",
+    "length": 5,
+    "ttl": 7022,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00738",
+    "length": 5,
+    "ttl": 6636,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00058",
+    "length": 5,
+    "ttl": 5956,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00567",
+    "length": 5,
+    "ttl": 6465,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:01094",
+    "length": 5,
+    "ttl": 6992,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "cache:page:2",
+    "length": 19,
+    "ttl": -1,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00315",
+    "length": 5,
+    "ttl": 6213,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00219",
+    "length": 5,
+    "ttl": 6117,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00806",
+    "length": 5,
+    "ttl": 6704,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00758",
+    "length": 5,
+    "ttl": 6656,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00743",
+    "length": 5,
+    "ttl": 6641,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00631",
+    "length": 5,
+    "ttl": 6529,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00886",
+    "length": 5,
+    "ttl": 6784,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00003",
+    "length": 5,
+    "ttl": 5901,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00776",
+    "length": 5,
+    "ttl": 6674,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00818",
+    "length": 5,
+    "ttl": 6716,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00814",
+    "length": 5,
+    "ttl": 6712,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00736",
+    "length": 5,
+    "ttl": 6634,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00213",
+    "length": 5,
+    "ttl": 6111,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:01154",
+    "length": 5,
+    "ttl": 7052,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:01115",
+    "length": 5,
+    "ttl": 7013,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:01135",
+    "length": 5,
+    "ttl": 7033,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00465",
+    "length": 5,
+    "ttl": 6363,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:01024",
+    "length": 5,
+    "ttl": 6922,
+    "type": "string"
+   },
+   {
+    "bytes": 88,
+    "db": "0",
+    "key": "session:00122",
+    "length": 5,
+    "ttl": 6020,
+    "type": "string"
+   }
+  ],
+  "values": {
+   "by_type": "{\"ReJSON-RL\":{\"count\":2,\"bytes\":775},\"hash\":{\"count\":4,\"bytes\":608},\"list\":{\"count\":1,\"bytes\":440},\"set\":{\"count\":1,\"bytes\":152},\"stream\":{\"count\":1,\"bytes\":8440},\"string\":{\"count\":1194,\"bytes\":326880},\"zset\":{\"count\":1,\"bytes\":152}}",
+   "db": "0",
+   "error": "",
+   "finished_at": "1796283843095",
+   "scanned": "1204",
+   "started_at": "1796283843046",
+   "state": "done",
+   "total": "1204"
+  }
+ },
+ "generic": true
+}

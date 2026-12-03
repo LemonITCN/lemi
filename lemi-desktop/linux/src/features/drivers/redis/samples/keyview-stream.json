@@ -1,0 +1,153 @@
+{
+ "key_info": {
+  "encoding": "stream",
+  "extra": {
+   "entries_added": 6,
+   "first_id": "1764633600000-0",
+   "groups": [
+    {
+     "consumer_list": [],
+     "consumers": 0,
+     "entries_read": null,
+     "lag": 0,
+     "last_delivered_id": "1764633620000-0",
+     "name": "audit",
+     "pending": 0
+    },
+    {
+     "consumer_list": [
+      {
+       "idle_ms": 1301445,
+       "inactive_ms": 1301445,
+       "name": "worker-1",
+       "pending": 2
+      },
+      {
+       "idle_ms": 1301444,
+       "inactive_ms": 1301444,
+       "name": "worker-2",
+       "pending": 0
+      }
+     ],
+     "consumers": 2,
+     "entries_read": 3,
+     "lag": 3,
+     "last_delivered_id": "1764633602000-0",
+     "name": "workers",
+     "pending": 2
+    }
+   ],
+   "last_generated_id": "1764633620000-0",
+   "last_id": "1764633620000-0",
+   "max_deleted_entry_id": "0-0",
+   "radix_tree_keys": 1,
+   "recorded_first_entry_id": "1764633600000-0"
+  },
+  "length": 6,
+  "memory": 8440,
+  "ttl": -1,
+  "type": "stream"
+ },
+ "result": {
+  "affected": 0,
+  "class": {
+   "keyword": "",
+   "kind": "",
+   "returns_rows": false,
+   "tables_complete": false
+  },
+  "columns": [
+   {
+    "db": "0",
+    "kind": "string",
+    "name": "id",
+    "origin": "id",
+    "pk": true,
+    "table": "events:login",
+    "type": ""
+   },
+   {
+    "db": "0",
+    "kind": "json",
+    "name": "fields",
+    "origin": "fields",
+    "table": "events:login",
+    "type": ""
+   }
+  ],
+  "duration_ms": 7,
+  "editable": {
+   "db": "0",
+   "key": [
+    "id"
+   ],
+   "ok": true,
+   "table": "events:login"
+  },
+  "kind": "rows",
+  "rows": [
+   [
+    "1764633600000-0",
+    {
+     "$json": {
+      "uid": "1001",
+      "ip": "10.0.3.17",
+      "agent": "ios/17.5"
+     }
+    }
+   ],
+   [
+    "1764633601000-0",
+    {
+     "$json": {
+      "uid": "1002",
+      "ip": "10.0.3.21",
+      "agent": "android/14"
+     }
+    }
+   ],
+   [
+    "1764633602000-0",
+    {
+     "$json": {
+      "uid": "1003",
+      "ip": "172.16.8.4",
+      "agent": "web/chrome"
+     }
+    }
+   ],
+   [
+    "1764633605000-0",
+    {
+     "$json": {
+      "uid": "1001",
+      "ip": "10.0.3.17",
+      "agent": "web/firefox",
+      "mfa": "totp"
+     }
+    }
+   ],
+   [
+    "1764633611000-0",
+    {
+     "$json": {
+      "uid": "1004",
+      "ip": "192.168.1.20",
+      "agent": "ios/18.1"
+     }
+    }
+   ],
+   [
+    "1764633620000-0",
+    {
+     "$json": {
+      "uid": "1002",
+      "ip": "10.0.3.21",
+      "agent": "android/14"
+     }
+    }
+   ]
+  ],
+  "statement": ""
+ }
+}

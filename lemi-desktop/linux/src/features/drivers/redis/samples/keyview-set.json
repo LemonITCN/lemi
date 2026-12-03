@@ -1,0 +1,69 @@
+{
+ "key_info": {
+  "encoding": "listpack",
+  "length": 9,
+  "memory": 152,
+  "ttl": -1,
+  "type": "set"
+ },
+ "result": {
+  "affected": 0,
+  "class": {
+   "keyword": "",
+   "kind": "",
+   "returns_rows": false,
+   "tables_complete": false
+  },
+  "columns": [
+   {
+    "db": "0",
+    "kind": "text",
+    "name": "member",
+    "origin": "member",
+    "pk": true,
+    "table": "tags:hot",
+    "type": ""
+   }
+  ],
+  "duration_ms": 4,
+  "editable": {
+   "db": "0",
+   "key": [
+    "member"
+   ],
+   "ok": true,
+   "table": "tags:hot"
+  },
+  "kind": "rows",
+  "rows": [
+   [
+    "redis"
+   ],
+   [
+    "golang"
+   ],
+   [
+    "rust"
+   ],
+   [
+    "gtk"
+   ],
+   [
+    "postgres"
+   ],
+   [
+    "mongodb"
+   ],
+   [
+    "elasticsearch"
+   ],
+   [
+    "vue"
+   ],
+   [
+    "kubernetes"
+   ]
+  ],
+  "statement": ""
+ }
+}
