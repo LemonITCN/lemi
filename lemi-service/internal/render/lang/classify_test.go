@@ -143,6 +143,12 @@ func TestClassifyES(t *testing.T) {
 	if len(en) != 1 || en[0].Reason != "Deletes an alias" {
 		t.Fatalf("英文原因：%+v", en)
 	}
+	// 请求体括号没配平时下一个方法行照样是新请求：删索引单独成一条、单独确认，不会被并进上一条的请求体
+	// （上一条请求体不是合法 JSON，服务端分类器判为无法判断 other）
+	two := Classify("es", "POST logs/_search\n{\n  \"query\": {\nDELETE orders", "zh-CN")
+	if len(two) != 2 || two[0].Kind != "other" || two[1].Keyword != "DELETE INDEX" || !two[1].Confirm {
+		t.Fatalf("没配平的请求体后面的请求：%+v", two)
+	}
 	if len(Classify("unknown", "x", "zh-CN")) != 0 {
 		t.Fatal("未知语言应返回空")
 	}

@@ -321,4 +321,38 @@ func TestCompleteES(t *testing.T) {
 	if c, _ := comp(LangES, "# GE|", esSchema(), true); len(c.Items) != 0 {
 		t.Fatalf("注释里不补全：%v", labels(c))
 	}
+	// 上一条请求体括号没配平：方法行照样开始新请求，补全按新请求自己的请求体与路径
+	c, _ = comp(LangES, "POST logs-2026/_search\n{\n  \"query\": {\nGET users/_search\n{\"q|", esSchema(), false)
+	if idx(c, "query") != 0 {
+		t.Fatalf("新请求的请求体根：%v", labels(c))
+	}
+	c, _ = comp(LangES, "POST logs-2026/_search\n{\n  \"query\": {\nGET users/_search\n{\"query\": {\"match\": {\"|", esSchema(), false)
+	if strings.Join(labels(c), ",") != "name,age" {
+		t.Fatalf("新请求的索引字段：%v", labels(c))
+	}
+	c, _ = comp(LangES, "POST logs-2026/_search\n{\n  \"query\": {\nGET users/_s|", esSchema(), false)
+	if idx(c, "_search") != 0 {
+		t.Fatalf("新请求的路径：%v", labels(c))
+	}
+}
+
+// 行尾续行、引号里的换行与服务端 rsyntax 一致：续行后面的参数接着数，引号里的 # 不是注释。
+func TestCompleteRedisMultiline(t *testing.T) {
+	schema := map[string]any{"prefixes": []any{"user:"}, "keys": []any{"user:1"}}
+	c, _ := comp(LangRedis, "MSET a 1 \\\n  |", schema, true)
+	if idx(c, "user:") < 0 {
+		t.Fatalf("续行后 MSET 的第三个参数是键：%v", labels(c))
+	}
+	c, _ = comp(LangRedis, "SET k 'a\n# b' |", schema, true)
+	if idx(c, "EX") < 0 {
+		t.Fatalf("引号里的换行不切断命令：%v", labels(c))
+	}
+	c, _ = comp(LangRedis, "SET k \"x\nGE|", schema, false)
+	if len(c.Items) != 0 {
+		t.Fatalf("没闭合的引号里不给命令：%v", labels(c))
+	}
+	src := "HSET h f1 v1 \\\n  f2 "
+	if s := SignatureAt(LangRedis, src, u16Len(src)); !strings.HasPrefix(s.Label, "HSET") || s.Active < 0 {
+		t.Fatalf("续行后仍有参数提示：%+v", s)
+	}
 }

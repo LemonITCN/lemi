@@ -123,35 +123,21 @@ type mstmt struct {
 	semi int // 分号结束位置（没有时为 -1）
 }
 
-// mongoStatements 按 drivers.md §6 切分：顶层的 ; 或换行分隔完整表达式（括号、字符串、正则、模板字符串配平），
-// 下一行以 . ?. ? && || ?? 开头时属于同一条。
+// mongoStatements 按 docs/drivers/mongodb.md §5.3 切分，与服务端 mshell.Split、网页版 split.ts 同一规则
+// （共用用例 mshell/testdata/split_cases.json）：顶层（不在括号、字符串、模板字符串、正则、注释里）的 ; 结束一条语句；
+// 顶层换行结束一条语句，除非这一行最后一个有效记号没完（运算符、逗号、点、开括号、正则，见 complete），
+// 或者下一个非空、非注释的字符是 .（不是 .5 这样的数字）或 ?.（方法链换行）。
 func mongoStatements(src string, toks []jtok) []mstmt {
 	var out []mstmt
 	depth := 0
 	start, last := -1, -1
 	lastTok := jtok{k: jWS}
-	nextSigAfter := func(i int) (jtok, bool) {
-		for j := i + 1; j < len(toks); j++ {
-			if toks[j].sig() {
-				return toks[j], true
-			}
-		}
-		return jtok{}, false
-	}
-	for i, t := range toks {
+	for _, t := range toks {
 		switch t.k {
 		case jWS:
-			if depth == 0 && start >= 0 && strings.ContainsAny(src[t.s:t.e], "\n\r") && complete(src, lastTok) {
-				nt, ok := nextSigAfter(i)
-				cont := false
-				if ok {
-					ns := src[nt.s:nt.e]
-					cont = ns == "." || ns == "?." || ns == "?" || ns == "&&" || ns == "||" || ns == "??" || ns == ":"
-				}
-				if !cont {
-					out = append(out, mstmt{start, last, -1})
-					start = -1
-				}
+			if depth == 0 && start >= 0 && strings.Contains(src[t.s:t.e], "\n") && complete(src, lastTok) && !mongoNextStartsWithDot(src, t.e) {
+				out = append(out, mstmt{start, last, -1})
+				start = -1
 			}
 			continue
 		case jLineComment, jBlockComment:
@@ -188,17 +174,49 @@ func mongoStatements(src string, toks []jtok) []mstmt {
 	return out
 }
 
-// complete 判断以 t 结尾的表达式在行尾是否可以结束（不是运算符、点号、逗号、冒号等）。
+// complete 判断以 t 结尾的表达式在行尾是否可以结束。与服务端 mshell 按最后一个字符判断的结果相同
+// （. , ( [ { + - * / % = : ? & | ! < > ~ ^ 说明没完）：运算符（最后一个字符都在这些里面，++ 也算）、
+// 除 ) ] } 之外的标点、正则（服务端记作 /）、以 . 结尾的数字都没完。
 func complete(src string, t jtok) bool {
 	switch t.k {
-	case jOp:
-		s := src[t.s:t.e]
-		return s == "++" || s == "--"
+	case jOp, jRegex:
+		return false
 	case jPunct:
 		s := src[t.s:t.e]
 		return s == ")" || s == "]" || s == "}"
+	case jNumber:
+		return !strings.HasSuffix(src[t.s:t.e], ".")
 	}
 	return true
+}
+
+// mongoNextStartsWithDot 从 i 起跳过空白与注释后，下一个字符是不是 .（不是 .5 这样的数字）或 ?.（服务端 nextStartsWithDot）。
+func mongoNextStartsWithDot(src string, i int) bool {
+	n := len(src)
+	for i < n {
+		c := src[i]
+		switch {
+		case c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v':
+			i++
+		case c == '/' && i+1 < n && src[i+1] == '/':
+			for i < n && src[i] != '\n' {
+				i++
+			}
+		case c == '/' && i+1 < n && src[i+1] == '*':
+			end := strings.Index(src[i+2:], "*/")
+			if end < 0 {
+				return false
+			}
+			i += 2 + end + 2
+		case c == '.':
+			return !(i+1 < n && isDigit(src[i+1]))
+		case c == '?' && i+1 < n && src[i+1] == '.':
+			return true
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 func mongoSpans(src string) []span {
