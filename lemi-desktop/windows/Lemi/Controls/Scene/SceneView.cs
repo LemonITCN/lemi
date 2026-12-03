@@ -23,6 +23,8 @@ internal sealed class SceneView : FrameworkElement
     private readonly Popup tipPopup = new() { AllowsTransparency = true, Placement = PlacementMode.Relative, IsHitTestVisible = false };
     private int hoverTip = -1;
 
+    /// <summary>宽度放不下时整体等比缩小（Mermaid 返回自然大小，§8.6）；不放大</summary>
+    public bool FitWidth;
     /// <summary>按 id 平移的条目（ER 图拖动表格时）</summary>
     public readonly Dictionary<string, Vector> Offsets = new();
     /// <summary>替换掉没有 id 的顶层条目（ER 图拖动中用 render.erd_edges 的连线代替原连线）</summary>
@@ -61,13 +63,21 @@ internal sealed class SceneView : FrameworkElement
 
     protected override Size MeasureOverride(Size available)
     {
-        return scene == null ? new Size(0, 0) : new Size(SceneWidth, SceneHeight);
+        if (scene == null) return new Size(0, 0);
+        var s = FitWidth && !double.IsInfinity(available.Width) && SceneWidth > available.Width && SceneWidth > 0 ? available.Width / SceneWidth : 1;
+        return new Size(SceneWidth * s, SceneHeight * s);
     }
+
+    /// <summary>当前缩放（FitWidth 时按实际宽度算）</summary>
+    private double Scale => FitWidth && SceneWidth > 0 && ActualWidth > 0 && ActualWidth < SceneWidth ? ActualWidth / SceneWidth : 1;
 
     protected override void OnRender(DrawingContext dc)
     {
         if (scene == null) return;
+        var s = Scale;
+        if (s < 1) dc.PushTransform(new ScaleTransform(s, s));
         Paint(dc, scene, Offsets, EdgesOverride, HighlightId, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        if (s < 1) dc.Pop();
     }
 
     /// <summary>把整个场景画到 DrawingContext（导出 PNG 也用它）</summary>
@@ -77,17 +87,22 @@ internal sealed class SceneView : FrameworkElement
         var h = scene.Num("h");
         var bg = scene.Str("bg");
         if (bg.Length > 0) dc.DrawRectangle(Theme.BrushOf(Colors2.Parse(bg)), null, new Rect(0, 0, w, h));
-        if (edges != null) DrawItems(dc, edges.ArrOrEmpty("items"), ppd, null, null);
-        DrawItems(dc, scene.ArrOrEmpty("items"), ppd, offsets, edges != null ? "skipNoId" : null, highlight);
+        DrawItems(dc, scene.ArrOrEmpty("items"), ppd, offsets, edges, highlight);
     }
 
-    private static void DrawItems(DrawingContext dc, JArr items, double ppd, Dictionary<string, Vector>? offsets, string? mode, string? highlight = null)
+    /// <summary>顶层条目；ER 图拖动中 id 为 __edges 的连线组换成 render.erd_edges 的结果（§8.6）</summary>
+    private static void DrawItems(DrawingContext dc, JArr items, double ppd, Dictionary<string, Vector>? offsets, JObj? edges, string? highlight = null)
     {
         foreach (var it in items)
         {
             if (it is not JObj o) continue;
             var id = o.Str("id");
-            if (mode == "skipNoId" && id.Length == 0) continue;
+            if (edges != null && id == "__edges")
+            {
+                foreach (var e in edges.ArrOrEmpty("items"))
+                    if (e is JObj eo) DrawItem(dc, eo, ppd);
+                continue;
+            }
             Vector off = default;
             var moved = id.Length > 0 && offsets != null && offsets.TryGetValue(id, out off);
             if (moved) dc.PushTransform(new TranslateTransform(off.X, off.Y));
@@ -135,9 +150,11 @@ internal sealed class SceneView : FrameworkElement
                     dc.PushClip(new RectangleGeometry(new Rect(Json.AsNumber(c[0]), Json.AsNumber(c[1]), Math.Max(0, Json.AsNumber(c[2])), Math.Max(0, Json.AsNumber(c[3])))));
                     pushed++;
                 }
-                if (o.Has("opacity"))
+                // 缺省或 0 视为 1（§8.4）
+                var opacity = o.Num("opacity", 1);
+                if (opacity > 0 && opacity < 1)
                 {
-                    dc.PushOpacity(Math.Max(0, Math.Min(1, o.Num("opacity", 1))));
+                    dc.PushOpacity(opacity);
                     pushed++;
                 }
                 if (o.Has("tx") || o.Has("ty"))
@@ -200,42 +217,65 @@ internal sealed class SceneView : FrameworkElement
         return pen;
     }
 
-    private static FormattedText Format(JObj o, double ppd)
+    /// <summary>
+    /// 文字排版（§8.4 补充约定）：多行按 \n 分行，行高 = 字体行距 × 字号；base 对整块生效（alphabetic 为第一行基线），
+    /// 每行字身在行高里居中；anchor 逐行对齐；max_w 按行截断并加「…」。返回每行的 FormattedText 与左上角。
+    /// </summary>
+    private static List<(FormattedText Ft, Point Origin)> LayoutText(JObj o, double ppd)
     {
+        var result = new List<(FormattedText, Point)>();
         var text = o.Str("s");
+        if (text.Length == 0) return result;
         var size = Math.Max(1, o.Num("size", 12));
         var family = o.Str("font") == "mono" ? Theme.MonoFont : Theme.UiFont;
-        var weight = o.Num("weight", 400) >= 600 ? FontWeights.SemiBold : FontWeights.Normal;
+        var weight = FontWeight.FromOpenTypeWeight((int)Math.Max(1, Math.Min(999, o.Num("weight", 400))));
+        var italic = o.Str("style") == "italic" ? FontStyles.Italic : FontStyles.Normal;
         var color = o.Str("color");
-        var ft = new FormattedText(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, new Typeface(family, FontStyles.Normal, weight, FontStretches.Normal),
-            size, Theme.BrushOf(color.Length > 0 ? Colors2.Parse(color) : Theme.Text), ppd);
+        var brush = Theme.BrushOf(color.Length > 0 ? Colors2.Parse(color) : Theme.Text);
+        var typeface = new Typeface(family, italic, weight, FontStretches.Normal);
         var maxW = o.Num("max_w");
-        if (maxW > 0)
+        var lines = text.Replace("\r\n", "\n").Split('\n');
+        var fts = new List<FormattedText>(lines.Length);
+        foreach (var line in lines)
         {
-            ft.MaxTextWidth = maxW;
-            ft.Trimming = TextTrimming.CharacterEllipsis;
-            ft.MaxLineCount = Math.Max(1, text.Split('\n').Length);
+            var ft = new FormattedText(line, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight, typeface, size, brush, ppd);
+            if (maxW > 0)
+            {
+                ft.MaxTextWidth = maxW;
+                ft.MaxLineCount = 1;
+                ft.Trimming = TextTrimming.CharacterEllipsis;
+            }
+            fts.Add(ft);
         }
-        return ft;
-    }
-
-    private static Point TextOrigin(JObj o, FormattedText ft)
-    {
+        var lineH = family.LineSpacing * size;
+        var blockH = lineH * lines.Length;
         var x = o.Num("x");
         var y = o.Num("y");
-        var width = ft.MaxTextWidth > 0 && ft.MaxTextWidth < 1e6 ? Math.Min(ft.WidthIncludingTrailingWhitespace, ft.MaxTextWidth) : ft.WidthIncludingTrailingWhitespace;
-        x -= o.Str("anchor") switch { "middle" => width / 2, "end" => width, _ => 0 };
-        y -= o.Str("base", "alphabetic") switch { "top" => 0, "middle" => ft.Height / 2, "bottom" => ft.Height, _ => ft.Baseline };
-        return new Point(x, y);
+        var top = o.Str("base", "alphabetic") switch
+        {
+            "top" => y,
+            "middle" => y - blockH / 2,
+            "bottom" => y - blockH,
+            _ => y - ((lineH - fts[0].Height) / 2 + fts[0].Baseline),
+        };
+        var anchor = o.Str("anchor");
+        for (var i = 0; i < fts.Count; i++)
+        {
+            var ft = fts[i];
+            var w = maxW > 0 ? Math.Min(ft.WidthIncludingTrailingWhitespace, maxW) : ft.WidthIncludingTrailingWhitespace;
+            var lx = x - anchor switch { "middle" => w / 2, "end" => w, _ => 0 };
+            result.Add((ft, new Point(lx, top + i * lineH + (lineH - ft.Height) / 2)));
+        }
+        return result;
     }
 
     private static void DrawText(DrawingContext dc, JObj o, double ppd)
     {
-        if (o.Str("s").Length == 0) return;
-        var ft = Format(o, ppd);
+        var lines = LayoutText(o, ppd);
+        if (lines.Count == 0) return;
         var rot = o.Num("rot");
         if (Math.Abs(rot) > 0.01) dc.PushTransform(new RotateTransform(rot, o.Num("x"), o.Num("y")));
-        dc.DrawText(ft, TextOrigin(o, ft));
+        foreach (var (ft, origin) in lines) dc.DrawText(ft, origin);
         if (Math.Abs(rot) > 0.01) dc.Pop();
     }
 
@@ -261,9 +301,13 @@ internal sealed class SceneView : FrameworkElement
             }
             case "text":
             {
-                var ft = Format(o, 1);
-                var p = TextOrigin(o, ft);
-                return new Rect(p.X, p.Y, Math.Max(4, ft.Width), Math.Max(4, ft.Height));
+                Rect? acc = null;
+                foreach (var (ft, origin) in LayoutText(o, 1))
+                {
+                    var r = new Rect(origin.X, origin.Y, Math.Max(4, ft.Width), Math.Max(4, ft.Height));
+                    acc = acc == null ? r : Rect.Union(acc.Value, r);
+                }
+                return acc;
             }
             case "group":
             {
@@ -327,7 +371,12 @@ internal sealed class SceneView : FrameworkElement
         return null;
     }
 
-    private Point ScenePoint(MouseEventArgs e) => e.GetPosition(this);
+    private Point ScenePoint(MouseEventArgs e)
+    {
+        var p = e.GetPosition(this);
+        var s = Scale;
+        return s < 1 ? new Point(p.X / s, p.Y / s) : p;
+    }
 
     private Point? dragStart;
     private JObj? dragCamera;

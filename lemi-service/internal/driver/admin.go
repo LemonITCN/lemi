@@ -17,6 +17,9 @@ type Plan struct {
 	Count *int64 `json:"count,omitempty"`
 	// Warnings 预览时给用户的提醒（例如重建索引会锁表、删除不可撤销）。
 	Warnings []string `json:"warnings,omitempty"`
+	// Result 执行完成后只给这一次执行的人看的结果（新建 API Key 的密钥、后台任务 ID），由步骤的 Run 填写；
+	// 主干原样放进执行响应的 result 字段，不进预览与审计。
+	Result map[string]any `json:"-"`
 }
 
 // PlanStep 是一步操作。

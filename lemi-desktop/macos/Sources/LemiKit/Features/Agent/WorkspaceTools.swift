@@ -134,13 +134,20 @@ enum WorkspaceTools {
         guard !a["connection_id"].str.isEmpty, !sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ToolError(message: tr("wstools.badArgs")) }
         let (c, ws) = try await conn(server, a["connection_id"].str, a["visible_connections"])
         let lang = Store.shared.server(server)?.language(of: c) ?? "sql:mysql"
-        var stmts = [sql]
-        if let r = try? await Core.shared.call("lang.split", ["language": JSON(lang), "text": JSON(sql)]) {
-            let list = r["statements"].arrayValue.map { $0["text"].str }
-            if !list.isEmpty { stmts = list }
+        // 按语言分类（核心 lang.classify，§8.8）：一律禁止的直接拒绝；非只读的请用户确认（真正的只读保证仍在服务端）
+        let ns = sql as NSString
+        var writes: [String] = []
+        if let r = try? await Core.shared.call("lang.classify", ["language": JSON(lang), "text": JSON(sql)]) {
+            for st in r["statements"].arrayValue {
+                let s0 = st["start"].intValue, e0 = st["end"].intValue
+                let text = s0 >= 0 && e0 <= ns.length && e0 > s0 ? ns.substring(with: NSRange(location: s0, length: e0 - s0)) : sql
+                if st["forbidden"].boolValue { throw ToolError(message: st["reason"].string ?? tr("wstools.rejected")) }
+                if !st["read_only"].boolValue { writes.append(text) }
+            }
+        } else if !isReadOnlySQL(sql) {
+            writes = [sql]
         }
         // 写语句：服务端已按档位审批过的带 approved:true；否则在这里请用户确认
-        let writes = stmts.filter { !isReadOnlySQL($0) }
         if !writes.isEmpty && !(a["approved"].boolValue || a["confirmed"].boolValue) {
             let preview = writes.joined(separator: ";\n")
             let ok = await Dialogs.confirm(tr(c.isProd ? "wstools.confirmProdTitle" : "wstools.confirmTitle", ["name": c.name]),

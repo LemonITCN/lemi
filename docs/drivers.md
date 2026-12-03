@@ -199,6 +199,16 @@
 - 对象树改用 `/nav`；控制台编辑器按 `query_language` 选 CodeMirror 语言（PG 方言、JavaScript 风格的 Mongo shell、Redis 命令、ES Dev Tools 格式），补全来自对应接口；结果区支持「表格 / JSON / 树」切换；表格支持 `$json`/`$ext`/`$none`；新增标签：Redis 键视图、集合/索引结构页（索引、校验规则、映射）；监控与账号页按驱动返回的元数据通用渲染，驱动特有面板放在 `src/drivers/<id>/`。
 - 查询语言在 `src/drivers/<驱动 id>/index.ts` 用 `registerLanguage(lang, spec)` 登记（`src/drivers/registry.ts`），spec：`extension(schema?)`（CodeMirror 语言扩展，schema 为补全接口的结构快照）、`split(text)` 与 `statementAt(text, cursor)`（偏移为 UTF-16 下标，规则与服务端同一语言的切分一致）、可选 `format`（可异步，没有时不显示格式化按钮）、`example`、`sql`（SQL 语言才做生产库危险语句确认）、可选 `browseTemplate(table, filter)`（表格页「在控制台打开」的查询）。没有登记的语言按纯文本、整段一条处理。mysql、sqlite、postgres 已登记完整实现，mongodb、redis、elasticsearch 只有注册点（简单切分、无高亮补全），由各驱动负责人补全。
 
+
+### 11.1 前端驱动登记（`lemi-console/src/drivers/`）
+
+每个驱动一个目录 `src/drivers/<id>/index.ts`，在入口里登记两样东西，主界面按连接的驱动取用，没有登记的走通用实现：
+
+- `registerLanguage(query_language, LanguageSpec)`：控制台与表格条件框用。字段：`extension(schema)`（CodeMirror 语言扩展与补全，schema 为补全快照）、`split` / `statementAt`（与服务端同一套切分用例）、`format?`、`example?`、`sql?`（是否 SQL 系，决定引号写法与 SQL 专属功能）、`danger?(stmt)`（返回非空说明时执行前一律弹确认，任何环境都弹，例如 dropDatabase、删除索引）、`browseTemplate?(table, filter)`（「浏览表」生成的查询）、`docView?`（结果区默认视图：table / json / tree）。
+- `registerDriverUI(driverId, DriverUI)`：驱动专属界面。字段：`structure?`（结构标签组件，非关系库的索引 / 校验规则 / 映射页）、`menu?(ctx)`（对象树节点追加的右键菜单项）、`actions?`（覆盖 /nav 动作词表里某个动作的处理，例如 Redis 的 new_key 打开专用对话框）、`rowMenu?(ctx)`（表格行右键追加项，例如「编辑整篇文档」）、`actionFields?(action, node)`（/actions 对话框的字段，可带自己的文案键与 raw 原文传值）、`label?(node)`（对象树节点的显示名，例如 Redis 的库节点 `0` 显示为 `db0`；控制台库下拉、备份选库也按它显示）、`dataView?`（表格标签整个换成驱动的视图，例如 Redis 的键视图）、`monitorPanels?`（通用监控页里按分区 ID 换成驱动的面板，例如 Redis 的大键分析、慢日志）。
+
+原生客户端三端对应的专属视图按同样的划分实现（结构页、对象树菜单、行菜单、动作字段），行为以网页版为准。
+
 ## 12. Go 接口（驱动施工依据）
 
 本节是 `lemi-service/internal/driver` 等包里已经落地的接口，Mongo / Redis / ES（以及 PostgreSQL 的通用部分）照这里实现。代码注释与这里一致；有出入时以代码为准并回来改这里。完整的参考实现是只在测试里注册的内存文档驱动 `internal/driver/drivertest/memdoc`（navigate / query / edit / introspect / ddl / monitor / users 全套），它经 HTTP 的端到端测试在 `internal/conns/generic_test.go`，备份在 `internal/backup/methods_test.go`，智能体工具在 `internal/tools/generic_test.go`。
@@ -375,7 +385,7 @@ type Completer  interface { Completion(ctx context.Context, catalog, db string) 
 type StructureReader interface { Collection(ctx context.Context, catalog, db, name string) (*CollectionInfo, error) }
 type Designer        interface { PlanDesign(ctx context.Context, req DesignRequest) (*Plan, error) }  // DesignRequest{Catalog, Database, Table, Spec json.RawMessage}
 type ObjectAdmin     interface { PlanAction(ctx context.Context, req ActionRequest) (*Plan, error) }  // ActionRequest{Action, Catalog, Database, Table, Params}
-type Plan     struct { Steps []PlanStep; Atomic bool; Count *int64; Warnings []string }
+type Plan     struct { Steps []PlanStep; Atomic bool; Count *int64; Warnings []string; Result any }  // Result：执行后只给执行者看一次的结果（新建 API Key 的密钥、reindex 任务 ID 等），不写审计
 type PlanStep struct { Text string; Run func(ctx context.Context) error }
 ```
 

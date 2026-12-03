@@ -12,18 +12,22 @@ const maxItemTips = 4000
 
 func (c *cart) drawSeries() {
 	slots := c.barSlots()
-	tips := c.r.c.trigger == "item" || (c.r.c.trigger == "axis" && c.axisBase() == nil)
+	// 按坐标轴触发时，汇总在坐标轴提示里的系列不再挂逐项提示；其余系列（例如时间轴上的散点）照常逐项提示
+	axisBase := c.axisTipBase()
+	itemTips := c.r.c.trigger == "item" || (c.r.c.trigger == "axis" && axisBase == nil)
 	total := 0
 	for _, s := range c.series {
 		total += len(s.items)
 	}
-	if total > maxItemTips {
-		tips = false
-	}
+	tooMany := total > maxItemTips
 	// 先画面积与柱，再画折线与散点（折线压在柱子上面，和 ECharts 的默认层级一致）
 	order := append([]*series{}, c.series...)
 	sort.SliceStable(order, func(i, j int) bool { return zOrder(order[i].typ) < zOrder(order[j].typ) })
 	for _, s := range order {
+		tips := itemTips || (c.r.c.trigger == "axis" && !c.onAxisTips(s, axisBase))
+		if tooMany {
+			tips = false
+		}
 		switch s.typ {
 		case "bar":
 			c.drawBars(s, slots[s.idx], tips)
@@ -433,7 +437,7 @@ func (c *cart) drawBars(s *series, slot barSlot, tips bool) {
 			v = it.val(0)
 		}
 		if tips {
-			setTip(el, r.sc.AddTip(scene.Tip{Title: s.name, Rows: []scene.TipRow{{Color: r.itemFill(s, it, i), Label: it.name, Value: c.coordText(val, v)}}}))
+			setTip(el, r.sc.AddTip(scene.Tip{Title: s.name, Rows: []scene.TipRow{{Color: r.itemFill(s, it, i), Label: it.name, Value: c.coordVal(s, val, v, true)}}}))
 		}
 		r.mid = append(r.mid, el)
 		if lb := mergeLabel(s.opt, it); getBool(lb, false, "show") {
@@ -485,7 +489,8 @@ func (r *renderer) labelText(lb obj, s *series, it *item, cval string, pct strin
 func (c *cart) barLabel(s *series, it *item, i int, lb obj, x, y, w, h, v float64, baseY, neg bool, fill string) {
 	r := c.r
 	size, col, weight := textStyle(lb, 12, "", false)
-	text := r.labelText(lb, s, it, fmtNum(v), "")
+	_, valAx, _ := c.axesOf(s)
+	text := r.labelText(lb, s, it, r.labelVal(s, valAx, v), "")
 	if text == "" {
 		return
 	}
@@ -808,7 +813,7 @@ func (c *cart) drawLine(s *series, tips bool) {
 			if baseY {
 				v = it.val(0)
 			}
-			tip := r.sc.AddTip(scene.Tip{Title: s.name, Rows: []scene.TipRow{{Color: r.itemFill(s, it, q.i), Label: it.name, Value: c.coordText(val, v)}}})
+			tip := r.sc.AddTip(scene.Tip{Title: s.name, Rows: []scene.TipRow{{Color: r.itemFill(s, it, q.i), Label: it.name, Value: c.coordVal(s, val, v, true)}}})
 			r.hits = append(r.hits, &scene.Circle{Base: scene.Base{Tip: tip}, CX: q.x, CY: q.y, R: hr})
 		}
 		if lb := mergeLabel(s.opt, it); getBool(lb, false, "show") {
@@ -816,7 +821,7 @@ func (c *cart) drawLine(s *series, tips bool) {
 			if baseY {
 				v = it.val(0)
 			}
-			c.pointLabel(s, it, lb, q.x, q.y, size[1], fmtNum(v), "top")
+			c.pointLabel(s, it, lb, q.x, q.y, size[1], r.labelVal(s, val, v), "top")
 		}
 	}
 	_ = val
@@ -931,12 +936,12 @@ func (c *cart) drawScatter(s *series, tips bool) {
 		if tips {
 			title := s.name
 			label := it.name
-			tip := r.sc.AddTip(scene.Tip{Title: title, Rows: []scene.TipRow{{Color: r.itemFill(s, it, i), Label: label, Value: c.coordText(xa, x) + ", " + c.coordText(ya, y)}}})
+			tip := r.sc.AddTip(scene.Tip{Title: title, Rows: []scene.TipRow{{Color: r.itemFill(s, it, i), Label: label, Value: c.coordVal(s, xa, x, false) + ", " + c.coordVal(s, ya, y, true)}}})
 			setTip(el, tip)
 		}
 		r.mid = append(r.mid, el)
 		if lb := mergeLabel(s.opt, it); getBool(lb, false, "show") {
-			c.pointLabel(s, it, lb, px, py, size[1], c.coordText(ya, y), "top")
+			c.pointLabel(s, it, lb, px, py, size[1], c.coordValLabel(s, ya, y), "top")
 		}
 	}
 }
@@ -1010,7 +1015,7 @@ func (c *cart) drawHeatmap(s *series, tips bool) {
 		}
 		el := &scene.Rect{X: rx, Y: ry, W: rw, H: rh, Fill: fill, Stroke: bc, SW: bw}
 		if tips {
-			tip := r.sc.AddTip(scene.Tip{Title: s.name, Rows: []scene.TipRow{{Color: fill, Label: c.coordText(xa, x) + " / " + c.coordText(ya, y), Value: fmtValue(v)}}})
+			tip := r.sc.AddTip(scene.Tip{Title: s.name, Rows: []scene.TipRow{{Color: fill, Label: c.coordText(xa, x) + " / " + c.coordText(ya, y), Value: r.tipVal(s, nil, v)}}})
 			el.Tip = tip
 		}
 		r.mid = append(r.mid, el)
@@ -1019,7 +1024,7 @@ func (c *cart) drawHeatmap(s *series, tips bool) {
 			if col == "" {
 				col = scene.Contrast(fill, "#333333", "#ffffff")
 			}
-			text := r.labelText(lb, s, it, fmtNum(v), "")
+			text := r.labelText(lb, s, it, r.labelVal(s, nil, v), "")
 			if r.textW(text, size) <= cw+2 && r.lineH(size) <= ch+4 {
 				r.labels = append(r.labels, &scene.Text{X: px, Y: py, S: text, Size: size, Color: col, Weight: weight, Anchor: "middle", Baseline: "middle"})
 			}
@@ -1095,7 +1100,7 @@ func (c *cart) drawBoxplot(s *series, tips bool) {
 			}
 			rows := []scene.TipRow{{Color: stc, Label: s.name}}
 			for k, nm := range []string{"max", "Q3", "median", "Q1", "min"} {
-				rows = append(rows, scene.TipRow{Label: nm, Value: fmtNum(it.val(5 - k))})
+				rows = append(rows, scene.TipRow{Label: nm, Value: r.tipVal(s, c.valAxisOf(s), it.val(5-k))})
 			}
 			tip := r.sc.AddTip(scene.Tip{Title: title, Rows: rows})
 			var hit *scene.Rect
@@ -1180,8 +1185,8 @@ func (c *cart) drawCandles(s *series, tips bool) {
 			}
 			tip := r.sc.AddTip(scene.Tip{Title: title, Rows: []scene.TipRow{
 				{Color: fill, Label: s.name},
-				{Label: "open", Value: fmtNum(o)}, {Label: "close", Value: fmtNum(cl)},
-				{Label: "lowest", Value: fmtNum(lo)}, {Label: "highest", Value: fmtNum(hi)}}})
+				{Label: "open", Value: r.tipVal(s, c.valAxisOf(s), o)}, {Label: "close", Value: r.tipVal(s, c.valAxisOf(s), cl)},
+				{Label: "lowest", Value: r.tipVal(s, c.valAxisOf(s), lo)}, {Label: "highest", Value: r.tipVal(s, c.valAxisOf(s), hi)}}})
 			body.Tip = tip
 			if len(els) > 1 {
 				if l, ok := els[0].(*scene.Line); ok {

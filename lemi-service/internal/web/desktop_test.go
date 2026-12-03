@@ -128,6 +128,12 @@ func TestInProcessEntry(t *testing.T) {
 	if ip != "local" {
 		t.Fatalf("审计来源应为 local：%q", ip)
 	}
+	// 成功的操作记为成功（调用方没写 OK 时按有没有错误信息判断）
+	var ok bool
+	_ = e.st.GetW(context.Background(), &ok, `SELECT ok FROM audit_log WHERE action = 'workspace.create' ORDER BY id DESC LIMIT 1`)
+	if !ok {
+		t.Fatal("成功的新建空间应记为成功")
+	}
 	// 管理员不能把本机所有者停用或删除
 	if st, out := ac.do("PATCH", "/api/v1/admin/users/"+u.ID, map[string]any{"status": "disabled"}, nil); st != 400 {
 		t.Fatalf("不能停用本机所有者：%d %v", st, out)

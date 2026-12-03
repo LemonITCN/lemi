@@ -277,7 +277,8 @@ func TestEmbeddedStrings(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, k := range []string{"common.ok", "settings.close.quit", "settings.close.tray", "server.local", "errors.auth_required", "auth.login",
-			"client.open_sqlite", "client.local_file", "conn.local_only", "conn.local_only_help", "errors.not_sqlite_file"} {
+			"client.open_sqlite", "client.local_file", "conn.local_only", "conn.local_only_help", "errors.not_sqlite_file",
+			"client.update.check", "client.grid.sort_asc", "client.value.json_invalid", "client.core.not_found", "client.prefs.group_client"} {
 			if s.Strings[k] == "" {
 				t.Errorf("%s 缺少 %s", lang, k)
 			}

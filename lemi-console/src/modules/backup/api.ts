@@ -1,7 +1,11 @@
-// 备份模块共用：接口类型、格式化、实时进度。
+// 备份模块共用：接口类型、格式化、实时进度、库的显示名。
 import { reactive } from 'vue'
 import { on } from '@/lib/realtime'
 import type { Spec } from '@/modules/agent-tasks/schedule'
+import { dbDisplayName } from '@/drivers'
+
+/** 库的显示名（Redis 的逻辑库 0 显示为 db0，见 src/drivers 的 DriverUI.label）。 */
+export const dbLabel = (driver: string | undefined, name: string): string => dbDisplayName(driver, name)
 
 export interface Retention { mode: '' | 'count' | 'days' | 'gfs'; count?: number; days?: number; hourly?: number; daily?: number; weekly?: number; monthly?: number; yearly?: number }
 export interface VerifyConfig { after_backup: boolean; schedule?: Spec | null }

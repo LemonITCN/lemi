@@ -189,6 +189,8 @@ internal sealed class SqlEditor : Grid
         try
         {
             var r = await Core.Obj("lang.statement_at", Json.O("language", QueryLanguage, "text", doc.Text, "pos", Editor.CaretOffset));
+            // 光标附近没有语句（只有空白与注释）：什么也不执行（§8.8）
+            if (r.Has("found") && !r.Bool("found")) return ("", 0, 0);
             var s = Math.Max(0, Math.Min(doc.TextLength, r.Int("start")));
             var e = Math.Max(s, Math.Min(doc.TextLength, r.Int("end", doc.TextLength)));
             return (doc.GetText(s, e - s), s, e);

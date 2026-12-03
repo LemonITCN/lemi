@@ -350,6 +350,22 @@ final class AgentStore {
 
     /// 存储的消息转成渲染项：工具调用与其结果配对；再接上流式草稿。
     var items: [AgentItem] {
+        var out = Self.items(messages: messages)
+        if let d = draft {
+            if !d.reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { out.append(.reasoning(key: d.id + ":r", text: d.reasoning, live: true)) }
+            if !d.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { out.append(.text(key: d.id + ":t", text: d.text)) }
+            for t in d.tools {
+                let done = ["done", "error", "denied", "interrupted", "skipped", "lost"].contains(t.status)
+                let call: JSON = ["call_id": JSON(t.callID), "name": JSON(t.name), "title": JSON(t.title), "args": t.args, "args_text": JSON(t.argsText)]
+                let res: JSON = done ? ["status": JSON(t.status), "text": JSON(t.text), "data": t.data, "duration": t.duration.map { JSON($0) } ?? .null] : ["status": JSON(t.status)]
+                out.append(.tool(key: t.callID, call: call, result: res))
+            }
+        }
+        return out
+    }
+
+    /// 存储的消息转成渲染项（定时任务的运行记录也用它显示完整对话）
+    static func items(messages: [JSON]) -> [AgentItem] {
         var results: [String: JSON] = [:]
         for m in messages where m["role"].str == "tool" {
             for p in m["parts"].arrayValue where p["type"].str == "tool_result" { results[p["call_id"].str] = p }
@@ -381,16 +397,6 @@ final class AgentStore {
                     out.append(.tool(key: cid, call: call, result: res))
                 default: break
                 }
-            }
-        }
-        if let d = draft {
-            if !d.reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { out.append(.reasoning(key: d.id + ":r", text: d.reasoning, live: true)) }
-            if !d.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { out.append(.text(key: d.id + ":t", text: d.text)) }
-            for t in d.tools {
-                let done = ["done", "error", "denied", "interrupted", "skipped", "lost"].contains(t.status)
-                let call: JSON = ["call_id": JSON(t.callID), "name": JSON(t.name), "title": JSON(t.title), "args": t.args, "args_text": JSON(t.argsText)]
-                let res: JSON = done ? ["status": JSON(t.status), "text": JSON(t.text), "data": t.data, "duration": t.duration.map { JSON($0) } ?? .null] : ["status": JSON(t.status)]
-                out.append(.tool(key: t.callID, call: call, result: res))
             }
         }
         return out

@@ -287,8 +287,12 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
         guard !running else { return nil }
         let sql = await sqlFor(scope)
         guard !sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let c = await ensureConn() else { return nil }
-        if c.isProd, await isDangerous(sql) {
-            guard await Dialogs.confirm(tr("console.prodDanger"), message: tr("console.prodDangerHint", ["name": c.name]), ok: tr("console.runAnyway"), danger: true, in: view.window) else { return nil }
+        if c.isProd {
+            let reasons = await dangerReasons(sql)
+            if !reasons.isEmpty {
+                let msg = tr("console.prodDangerHint", ["name": c.name]) + "\n\n" + reasons.prefix(6).joined(separator: "\n")
+                guard await Dialogs.confirm(tr("console.prodDanger"), message: msg, ok: tr("console.runAnyway"), danger: true, in: view.window) else { return nil }
+            }
         }
         running = true
         updateToolbar()
@@ -314,20 +318,19 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
         return results
     }
 
-    private func isDangerous(_ sql: String) async -> Bool {
-        var stmts = [sql]
-        if let r = try? await Core.shared.call("lang.split", ["language": JSON(language), "text": JSON(sql)]) {
-            stmts = r["statements"].arrayValue.map { $0["text"].str }
+    /// 生产库执行前的危险语句（核心 lang.classify 的 dangerous / reason：DROP、TRUNCATE、无 WHERE 的 UPDATE/DELETE 等），
+    /// 每条一行「原因：语句开头」。
+    private func dangerReasons(_ sql: String) async -> [String] {
+        guard let r = try? await Core.shared.call("lang.classify", ["language": JSON(language), "text": JSON(sql)]) else { return [] }
+        let ns = sql as NSString
+        return r["statements"].arrayValue.filter { $0["dangerous"].boolValue || $0["forbidden"].boolValue }.map { st in
+            let s0 = st["start"].intValue, e0 = st["end"].intValue
+            var head = s0 >= 0 && e0 <= ns.length && e0 > s0 ? ns.substring(with: NSRange(location: s0, length: e0 - s0)) : ""
+            head = head.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
+            if head.count > 60 { head = String(head.prefix(60)) + "…" }
+            let reason = st["reason"].string ?? st["keyword"].str
+            return reason.isEmpty ? head : reason + "：" + head
         }
-        let drop = try? NSRegularExpression(pattern: "^\\s*(drop|truncate)\\b", options: [.caseInsensitive])
-        let upd = try? NSRegularExpression(pattern: "^\\s*(update|delete)\\b", options: [.caseInsensitive])
-        let wh = try? NSRegularExpression(pattern: "\\bwhere\\b", options: [.caseInsensitive])
-        for s in stmts {
-            let r = NSRange(location: 0, length: (s as NSString).length)
-            if drop?.firstMatch(in: s, range: r) != nil { return true }
-            if upd?.firstMatch(in: s, range: r) != nil && wh?.firstMatch(in: s, range: r) == nil { return true }
-        }
-        return false
     }
 
     private func cancel() {

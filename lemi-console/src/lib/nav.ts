@@ -33,8 +33,49 @@ export interface NavNode {
   children?: NavNode[]
 }
 
-/** 一层节点（next 非空表示还有下一页）。 */
-export interface NavLevel { nodes: NavNode[]; next: string }
+/**
+ * 一层节点（next 非空表示还有下一页）。filter 是取这一层时传给服务端的名称过滤（非关系库，例如 Redis 的键模式）：
+ * 与当前过滤框的内容相同时，这一层已经由服务端过滤过，本地不再按名称过滤。
+ */
+export interface NavLevel { nodes: NavNode[]; next: string; filter?: string }
+
+/** 文件夹节点的对象数：count，或者没扫完时 detail 里的「37+」。 */
+function folderCount(n: NavNode): number | undefined {
+  if (typeof n.count === 'number') return n.count
+  const m = /^(\d[\d,]*)\+?$/.exec((n.detail || '').trim())
+  return m ? Number(m[1].replace(/,/g, '')) : undefined
+}
+
+/**
+ * 「加载更多」时把下一页并进这一层：同一个键的节点只留一个。分页扫描的文件夹（Redis 键前缀）会在后面的页里再次出现，
+ * 它的对象数按各页累加：还有下一页时写成「N+」，扫描完毕后为准确的 count。
+ */
+export function mergeNodes(cur: NavNode[], next: NavNode[], more: boolean): NavNode[] {
+  const idx = new Map(cur.map((n, i) => [n.key, i]))
+  const out = [...cur]
+  for (const n of next) {
+    const i = idx.get(n.key)
+    if (i === undefined) {
+      idx.set(n.key, out.length)
+      out.push(n)
+      continue
+    }
+    const old = out[i]
+    if (old.kind !== 'folder' || n.kind !== 'folder') continue
+    const a = folderCount(old)
+    const b = folderCount(n)
+    if (a === undefined || b === undefined) continue
+    const sum = a + b
+    out[i] = more ? { ...old, count: undefined, detail: `${sum}+` } : { ...old, count: sum, detail: '' }
+  }
+  return out
+}
+
+/** 这一层是否已经按 q（过滤框的原文）在服务端过滤过。 */
+export function filteredBy(lv: NavLevel, q: string | undefined): boolean {
+  const s = (q || '').trim()
+  return !!s && lv.filter === s
+}
 
 /** 一层的定位：展开节点时传回它的 path 与 ref.catalog。 */
 export interface LevelRef { path: string[]; catalog: string }
@@ -74,12 +115,12 @@ export function nameMatches(n: NavNode, q: string): boolean {
   return !s || n.name.toLowerCase().includes(s)
 }
 
-/** 已加载的若干层里是否有名称匹配的对象（筛选时决定连接是否显示）。 */
+/** 已加载的若干层里是否有名称匹配的对象（筛选时决定连接是否显示）；服务端按这个条件过滤过的层有节点就算匹配。 */
 export function anyMatch(levels: NavLevel[], q: string): boolean {
   const s = q.trim().toLowerCase()
   if (!s) return true
   const hit = (list: NavNode[]): boolean => list.some((n) => (!isContainer(n) && n.name.toLowerCase().includes(s)) || (!!n.children && hit(n.children)))
-  return levels.some((l) => hit(l.nodes))
+  return levels.some((l) => (filteredBy(l, q) && l.nodes.length > 0) || hit(l.nodes))
 }
 
 /** 树上的一行。node：节点；more：这一层还有下一页（「加载更多」）。 */
@@ -109,9 +150,11 @@ export function visibleRows(root: LevelRef, inp: RowsInput): TreeRow[] {
   const q = (inp.filter || '').trim().toLowerCase()
   const walk = (l: LevelRef, lv: NavLevel, depth: number) => {
     const lk = levelKey('', l)
+    // 服务端已经按当前过滤条件过滤过的层（非关系库的键模式等）不再按名称本地过滤
+    const local = q && !filteredBy(lv, inp.filter)
     for (const n of lv.nodes) {
       if (depth === 0 && inp.onlyDatabase && n.kind === 'database' && n.name !== inp.onlyDatabase) continue
-      if (q && !isContainer(n) && !n.name.toLowerCase().includes(q)) continue
+      if (local && !isContainer(n) && !n.name.toLowerCase().includes(q)) continue
       out.push({ id: lk + '|' + n.key, type: 'node', depth, node: n, level: l })
       if (!n.expandable || !inp.expanded(n)) continue
       const cl = childLevel(n)
@@ -208,6 +251,10 @@ export interface ActionField {
   options?: string[]
   value?: string
   placeholder?: string
+  /** json 字段：校验是合法 JSON 后按原文传（字段顺序有意义时，例如 MongoDB 的复合索引键） */
+  raw?: boolean
+  /** 标签的词条键（没有时用 explorer.actField.<key>） */
+  label?: string
 }
 
 /**
@@ -246,7 +293,9 @@ export function actionParams(fields: ActionField[], values: Record<string, strin
       if (!Number.isFinite(n)) throw new Error(f.key)
       out[f.key] = n
     } else if (f.type === 'json') {
-      try { out[f.key] = JSON.parse(raw) } catch { throw new Error(f.key) }
+      let v: unknown
+      try { v = JSON.parse(raw) } catch { throw new Error(f.key) }
+      out[f.key] = f.raw ? raw : v
     } else {
       out[f.key] = f.type === 'textarea' ? values[f.key] : raw
     }

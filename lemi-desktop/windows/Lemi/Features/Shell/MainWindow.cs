@@ -139,7 +139,7 @@ internal sealed class MainWindow : Window
         agentSplit.DragCompleted += (_, _) => { ui["agent"] = agentCol.ActualWidth; UiState.Changed(); };
         body.Children.Add(agentSplit);
 
-        status = new Region(BuildStatus).On(AppState.ServersChanged, AppState.ServiceChanged, Core.StateChanged, Workbench.ActiveChanged, Agent.RunningChanged);
+        status = new Region(BuildStatus).On(AppState.ServersChanged, AppState.ServiceChanged, Core.StateChanged, Workbench.ActiveChanged, Agent.RunningChanged, Updates.Changed);
         status.Height = 24;
         status.SetResourceReference(Border.BackgroundProperty, TK.Chrome);
         status.BorderThickness = new Thickness(0, 1, 0, 0);
@@ -179,6 +179,7 @@ internal sealed class MainWindow : Window
         PreviewDragOver += OnPreviewDragOver;
         PreviewDragEnter += OnPreviewDragOver;
         PreviewDrop += OnPreviewDrop;
+        PreviewDragLeave += OnPreviewDragLeave;
         Closing += OnClosing;
         Closed += (_, _) => AppHost.Shutdown();
         SourceInitialized += (_, _) =>
@@ -230,7 +231,8 @@ internal sealed class MainWindow : Window
                     MenuSpec.Sep,
                     new(L.T("explorer.newConsole"), NewConsole, "terminal", "Ctrl+T"),
                     new(L.T("menu.open_file"), OpenSqlFile, "file", "Ctrl+O"),
-                    new(L.T("win.menu.openSqlite"), OpenSqliteFile, "database", "Ctrl+Shift+O"),
+                    new(L.T("client.open_sqlite"), OpenSqliteFile, "database", "Ctrl+Shift+O"),
+                    new(L.T("client.new_sqlite"), NewSqliteFile),
                     new(L.T("menu.save_file"), () => console?.SaveFile(), "save", "Ctrl+S", console != null),
                     new(L.T("menu.save_as"), () => console?.SaveFile(true), null, "Ctrl+Shift+S", console != null),
                     new(L.T("shell.closeTab"), () => { if (active != null) Workbench.Close(active); }, "close", "Ctrl+W", active != null),
@@ -320,8 +322,19 @@ internal sealed class MainWindow : Window
         var saved = K.IconButton("star", L.T("win.saved.title"), () => ShowSide(new SavedQueriesPanel(this)), 18, 34);
         var settings = K.IconButton("settings", L.T("common.settings") + " (Ctrl+,)", () => SettingsWindow.Open(), 18, 34);
         var top = K.Col(4, explorer, saved);
-        foreach (var r in RailRegistry.Items.Where(x => x.Available))
-            top.Children.Add(K.IconButton(r.Icon, L.T(r.Label), r.Open, 18, 34));
+        var moduleButtons = new List<(Modules.RailItem Item, Btn Button)>();
+        foreach (var r in Modules.Rail)
+        {
+            var item = r;
+            Btn? b = null;
+            b = K.IconButton(r.Icon, L.T(r.Label), () =>
+            {
+                if (item.Panel != null) ShowModulePanel(item);
+                else item.Open?.Invoke(this);
+            }, 18, 34);
+            moduleButtons.Add((item, b));
+            top.Children.Add(b);
+        }
         var g = new Grid { Width = 44 };
         g.SetResourceReference(Grid.BackgroundProperty, TK.Chrome);
         top.Margin = new Thickness(5, 6, 5, 0);
@@ -335,6 +348,7 @@ internal sealed class MainWindow : Window
         {
             explorer.Active = sideHost.Child is Explorer && sideVisible;
             saved.Active = sideHost.Child is SavedQueriesPanel && sideVisible;
+            foreach (var (item, b) in moduleButtons) b.Active = item.Panel != null && sideVisible && Equals(sideHost.Tag, item.Id);
         }
         railSync = Sync;
         return border;
@@ -344,9 +358,43 @@ internal sealed class MainWindow : Window
 
     private void ShowSide(FrameworkElement panel)
     {
-        var same = sideHost.Child?.GetType() == panel.GetType();
+        var same = sideHost.Child?.GetType() == panel.GetType() && sideHost.Tag == null;
         if (same && sideVisible) { ToggleSide(); return; }
-        if (!same) sideHost.Child = panel is Explorer ? Explorer : panel;
+        if (!same)
+        {
+            sideHost.Tag = null;
+            sideHost.Child = panel is Explorer ? Explorer : panel;
+        }
+        if (!sideVisible) ToggleSide();
+        railSync?.Invoke();
+    }
+
+    /// <summary>按活动栏项 Id 打开（侧栏面板或页面）；自测与快捷入口用</summary>
+    public void ShowRail(string id)
+    {
+        if (Modules.Rail.FirstOrDefault(r => r.Id == id) is not { } item) return;
+        if (item.Panel == null)
+        {
+            item.Open?.Invoke(this);
+            return;
+        }
+        if (!(Equals(sideHost.Tag, id) && sideVisible)) ShowModulePanel(item);
+    }
+
+    /// <summary>功能模块的侧栏面板（报告列表等）：再点一次收起；面板按需重建</summary>
+    private void ShowModulePanel(Modules.RailItem item)
+    {
+        if (Equals(sideHost.Tag, item.Id) && sideVisible)
+        {
+            ToggleSide();
+            return;
+        }
+        FrameworkElement panel;
+        try { panel = item.Panel!(this); }
+        catch (Exception e) { panel = K.Margin(K.Error(Errors.Text(e)), 12); }
+        Region.Detach(panel);
+        sideHost.Child = panel;
+        sideHost.Tag = item.Id;
         if (!sideVisible) ToggleSide();
         railSync?.Invoke();
     }
@@ -399,6 +447,14 @@ internal sealed class MainWindow : Window
             items.Add(b);
         }
         items.Add(K.Spacer());
+        // 有新版本：状态栏一个不打扰的入口，点开「设置 → 关于」（§11.4）
+        if (Updates.Newer)
+        {
+            var up = new Btn { Padding = new Thickness(6, 0, 6, 0), Height = 22, CornerRadius = new CornerRadius(3),
+                Child = K.Row(5, K.Icon("download", 12, TK.Accent), K.Text(L.T("client.update.available", "version", Updates.Latest), 11.5, TK.Accent)) };
+            up.Click += () => SettingsWindow.Open("about");
+            items.Add(up);
+        }
         if (Agent.IsRunning) items.Add(K.Row(5, K.Spin(10), K.Text(L.T("agent.working"), 11.5, TK.Text2)));
         if (Workbench.Active?.Conn is { } conn)
         {
@@ -598,27 +654,80 @@ internal sealed class MainWindow : Window
         });
     }
 
+    private static string SqliteFilter => L.T("client.sqlite_filter") + "|*.sqlite;*.sqlite3;*.db;*.db3|" + L.T("client.all_files") + "|*.*";
+
     /// <summary>就地打开电脑上的 SQLite 文件（desktop.md §5.3：只给本机界面用的连接）</summary>
     private void OpenSqliteFile()
     {
-        var dlg = new Microsoft.Win32.OpenFileDialog { Filter = "SQLite|*.sqlite;*.sqlite3;*.db;*.db3|*.*|*.*" };
+        var dlg = new Microsoft.Win32.OpenFileDialog { Title = L.T("client.open_sqlite_title"), Filter = SqliteFilter };
         if (dlg.ShowDialog(this) != true) return;
-        AppHost.OpenFile(dlg.FileName);
+        Ui.Run(() => AppHost.OpenSqlite(dlg.FileName));
     }
 
-    /// <summary>文件拖进窗口：SQLite 文件建本机连接，.sql 在控制台打开（先于编辑器、对象树处理）</summary>
+    /// <summary>新建空的 SQLite 库文件并打开</summary>
+    private void NewSqliteFile()
+    {
+        var dlg = new Microsoft.Win32.SaveFileDialog { Title = L.T("client.new_sqlite_title"), Filter = SqliteFilter, DefaultExt = ".sqlite", FileName = "data.sqlite", OverwritePrompt = true };
+        if (dlg.ShowDialog(this) != true) return;
+        Ui.Run(() => AppHost.NewSqlite(dlg.FileName));
+    }
+
+    // ---------- 拖入打开（§5.3）：SQLite 文件建本机连接，.sql 在控制台打开；拖动中在工作区上显示提示 ----------
+
+    private Border? dropHint;
+
+    private static bool CanOpen(string f) => AppHost.IsSqliteFile(f) || IOPath.GetExtension(f).ToLowerInvariant() is ".sql" or ".txt";
+
     private void OnPreviewDragOver(object sender, DragEventArgs e)
     {
-        if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
-        e.Effects = DragDropEffects.Copy;
+        if (e.Data.GetData(DataFormats.FileDrop) is not string[] files) return;
+        var ok = files.Any(CanOpen);
+        e.Effects = ok ? DragDropEffects.Copy : DragDropEffects.None;
         e.Handled = true;
+        ShowDropHint(ok ? L.T("client.drop_release") : L.T("client.drop_unsupported"), ok);
+    }
+
+    private void OnPreviewDragLeave(object sender, DragEventArgs e)
+    {
+        // 拖到子元素之间也会触发 DragLeave：只在真正离开窗口时收起
+        var p = e.GetPosition(this);
+        if (p.X <= 0 || p.Y <= 0 || p.X >= ActualWidth || p.Y >= ActualHeight) HideDropHint();
     }
 
     private void OnPreviewDrop(object sender, DragEventArgs e)
     {
+        HideDropHint();
         if (e.Data.GetData(DataFormats.FileDrop) is not string[] files) return;
         e.Handled = true;
-        foreach (var f in files.Where(System.IO.File.Exists)) AppHost.OpenFile(f);
+        var open = files.Where(f => System.IO.File.Exists(f) && CanOpen(f)).ToList();
+        if (open.Count == 0)
+        {
+            Toast.Info(L.T("client.drop_unsupported"));
+            return;
+        }
+        foreach (var f in open) AppHost.OpenFile(f);
+    }
+
+    private void ShowDropHint(string text, bool ok)
+    {
+        if (dropHint == null)
+        {
+            dropHint = new Border { IsHitTestVisible = false, CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(2), Margin = new Thickness(24) };
+            dropHint.SetResourceReference(Border.BackgroundProperty, TK.Scrim);
+            toastLayer.Children.Add(dropHint);
+        }
+        dropHint.SetResourceReference(Border.BorderBrushProperty, ok ? TK.Accent : TK.Danger);
+        var label = K.Text(text, 15, TK.Text, FontWeights.SemiBold);
+        var card = K.Box(K.Row(10, K.Icon(ok ? "database" : "warning", 20, ok ? TK.Accent : TK.Danger), label), TK.Elevated, 8, TK.Border, new Thickness(18, 12, 18, 12));
+        card.HorizontalAlignment = HorizontalAlignment.Center;
+        card.VerticalAlignment = VerticalAlignment.Center;
+        dropHint.Child = card;
+        dropHint.Visibility = Visibility.Visible;
+    }
+
+    private void HideDropHint()
+    {
+        if (dropHint != null) dropHint.Visibility = Visibility.Collapsed;
     }
 
     public void ShowExplorer()
@@ -693,14 +802,14 @@ internal sealed class MainWindow : Window
 
     private void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
-        if (!Quitting && AppHost.ShouldMinimizeToTray())
+        if (!Quitting && !AppHost.SkipQuitConfirm && AppHost.ShouldMinimizeToTray())
         {
             e.Cancel = true;
             Hide();
             AppHost.ShowTray();
             return;
         }
-        if (!AppHost.ConfirmQuit())
+        if (!AppHost.SkipQuitConfirm && !AppHost.ConfirmQuit())
         {
             e.Cancel = true;
             Quitting = false;
@@ -910,15 +1019,3 @@ internal sealed class CaptionGlyph : FrameworkElement
 }
 
 /// <summary>活动栏的功能入口（第二轮：备份、健康、定时任务、报告；登记了但 Available=false 时不显示）</summary>
-internal static class RailRegistry
-{
-    internal sealed record Item(string Id, string Icon, string Label, Action Open, bool Available);
-
-    public static readonly List<Item> Items = new()
-    {
-        new("backup", "archive", "backup.title", () => { }, false),
-        new("health", "pulse", "health.title", () => { }, false),
-        new("tasks", "clock", "tasks.title", () => { }, false),
-        new("reports", "report", "reports.title", () => { }, false),
-    };
-}

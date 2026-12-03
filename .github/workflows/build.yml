@@ -5,17 +5,29 @@
 #   服务端      go vet、go test（Linux、macOS、Windows）+ 编译启动冒烟测试
 #   数据库      服务容器起 MySQL 5.7 / 8.0 / 8.4 / 9.x、MariaDB 10.11 / 11.4，跑连接服务、自研导出器、备份的集成测试
 #               服务容器起 PostgreSQL 13–18，跑驱动、自研导出器（含与容器里 pg_dump / psql 交叉）、官方工具调用的集成测试
+#   搜索库      容器起 Elasticsearch 8（开 / 关安全）、9、7.17 与 OpenSearch 2，跑 ES 驱动、自研导出导入与备份的集成测试
+#   文档库      服务容器起 MongoDB 6 / 7 / 8（单机带认证，另起单节点副本集），跑驱动、经 HTTP 的端到端、自研导出器、
+#               与官方 mongodump / mongorestore 交叉、备份还原与校验的集成测试
+#   键值库      容器起 Redis 6 / 7 / 8、Valkey 8（带口令）、3 主集群、主节点 + 哨兵，跑驱动、经 HTTP 的端到端、DUMP 解码、
+#               两种备份格式往返、跨版本按类型重建、还原校验的集成测试
 #   交叉编译    linux-amd64/arm64、darwin-arm64/amd64、windows-amd64/arm64（CGO 关闭，内嵌前端）
 #   macOS       用固定证书签名并自测（没有证书时临时签名）
+#   客户端      三端同时：macOS（swift build / swift test 接真核心、Lemi.app 与 DMG、离屏自测）、
+#               Windows（界面、安装程序与免安装 zip、离屏自测）、Linux x64 与 ARM64（本机编 GTK 4 界面、tar.gz / deb / rpm、Xvfb 自测）；
+#               自测截图与 report.json 上传为构建产物，report.json 有失败项即失败（docs/desktop.md §10、§11）
 #   安全        gitleaks 扫描全部历史、govulncheck
 #   Docker      构建 linux/amd64 + linux/arm64 镜像并自测（不推送）
 # 推送 v* 标签：以上全部通过后
-#   Release「Lemi <版本>」：lemi-<版本>-<系统>-<架构>.tar.gz|zip（lemi(.exe) + README.md + LICENSE）、SHA256SUMS、SHA256SUMS.sig
+#   Release「Lemi <版本>」：lemi-<版本>-<系统>-<架构>.tar.gz|zip（lemi(.exe) + README.md + LICENSE）、
+#     客户端安装包（docs/desktop.md §11.3：DMG、Windows 安装程序与 zip、Linux tar.gz / deb / rpm）、
+#     SHA256SUMS（服务器版与客户端同一份清单）与 SHA256SUMS.sig（服务器版与客户端的在线升级都靠它验签）
 #   镜像 ghcr.io/lemonitcn/lemi:<版本> 与 latest（预发布版本号带 - 的只推版本号，Release 标为预发布）
 #
 # Secrets（维护者本机备份在 ~/.lemi-secrets/，永不更换）
 #   MACOS_CERTIFICATE_P12 / MACOS_CERTIFICATE_PASSWORD / MACOS_SIGN_IDENTITY
 #     Lemi 专用自签名代码签名证书（CN=Lemi Code Signing，2046 年到期）。签名身份固定，macOS 防火墙等授权升级后保留。
+#     服务器版 macOS 程序与客户端 Lemi.app / DMG 用同一张证书；客户端在线升级要求新版本与当前 .app 是同一签名身份。
+#     Windows 客户端暂不做代码签名。
 #     以后换 Developer ID 证书时同名替换这三个 Secrets；要公证再加 APPLE_NOTARY_* 并在 macos 任务里加公证步骤。
 #   LEMI_RELEASE_SIGNING_KEY
 #     发布签名私钥（Ed25519 种子 base64），公钥编在 lemi-service/internal/selfupdate/pubkey.go。
@@ -274,6 +286,180 @@ jobs:
           # 驱动、自研导出器、官方工具调用、经 HTTP 的端到端（对象树、控制台、表格、设计器、监控、账号、导出）、备份还原与还原校验
           go test -count=1 -p 1 -timeout 60m ./internal/driver/postgres/... ./internal/sqldump/ ./internal/dumptools/ ./internal/conns/
 
+  es-test:
+    name: Elasticsearch 集成测试（${{ matrix.name }}）
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Elasticsearch 8 开启安全, key: es8sec, image: 'elasticsearch:8.19.26' }
+          - { name: Elasticsearch 8, key: es8, image: 'elasticsearch:8.19.26' }
+          - { name: Elasticsearch 9, key: es9, image: 'elasticsearch:9.5.7' }
+          - { name: Elasticsearch 7.17, key: es7, image: 'elasticsearch:7.17.28' }
+          - { name: OpenSearch 2, key: os2, image: 'opensearchproject/opensearch:2' }
+    env:
+      # 临时容器的口令按运行号生成，不写死在仓库里
+      ES_PASS: lemi-ci-${{ github.run_id }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: lemi-service
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+          cache-dependency-path: lemi-service/go.sum
+      - name: 启动集群（单节点，堆 512 MB）
+        env:
+          KEY: ${{ matrix.key }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          common=(-d --name lemi-es -p 9200:9200 -e discovery.type=single-node -e cluster.routing.allocation.disk.threshold_enabled=false)
+          case "$KEY" in
+            es8sec) docker run "${common[@]}" -e "ES_JAVA_OPTS=-Xms512m -Xmx512m" -e "ELASTIC_PASSWORD=$ES_PASS" "$IMAGE" ;;
+            os2) docker run "${common[@]}" -e "OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m" -e DISABLE_SECURITY_PLUGIN=true "$IMAGE" ;;
+            *) docker run "${common[@]}" -e "ES_JAVA_OPTS=-Xms512m -Xmx512m" -e xpack.security.enabled=false "$IMAGE" ;;
+          esac
+          ok=0
+          for _ in $(seq 1 90); do
+            if [ "$KEY" = es8sec ]; then
+              curl -fsk -u "elastic:$ES_PASS" "https://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=1s" >/dev/null 2>&1 && { ok=1; break; }
+            else
+              curl -fs "http://127.0.0.1:9200/_cluster/health?wait_for_status=yellow&timeout=1s" >/dev/null 2>&1 && { ok=1; break; }
+            fi
+            sleep 2
+          done
+          if [ "$ok" != 1 ]; then docker logs lemi-es | tail -50; echo "::error::集群没有启动"; exit 1; fi
+          if [ "$KEY" = es8sec ]; then
+            # 用首次启动生成的 HTTP CA 指纹校验证书（与连接表单的「按 CA 证书指纹校验」相同）
+            FP="$(docker exec lemi-es openssl x509 -fingerprint -sha256 -noout -in /usr/share/elasticsearch/config/certs/http_ca.crt | cut -d= -f2)"
+            echo "LEMI_TEST_ES=${KEY}=https://elastic:${ES_PASS}@127.0.0.1:9200?tls=fingerprint:${FP}" >> "$GITHUB_ENV"
+          else
+            echo "LEMI_TEST_ES=${KEY}=http://127.0.0.1:9200" >> "$GITHUB_ENV"
+          fi
+      - name: 集成测试（驱动、经 HTTP 的端到端、智能体工具、自研导出导入往返与 10 万篇大索引、备份还原与还原校验）
+        run: go test -count=1 -p 1 -timeout 30m ./internal/driver/elasticsearch/... ./internal/datadump/elasticsearch/...
+      - name: 清理
+        if: always()
+        run: docker rm -f -v lemi-es >/dev/null 2>&1 || true
+
+  mongo-test:
+    name: MongoDB 集成测试（${{ matrix.major }}）
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        major: ['6', '7', '8']
+    services:
+      mongo:
+        image: mongo:${{ matrix.major }}
+        # 临时容器的 root 口令按运行号生成，不写死在仓库里
+        env:
+          MONGO_INITDB_ROOT_USERNAME: root
+          MONGO_INITDB_ROOT_PASSWORD: lemi-ci-${{ github.run_id }}
+        ports: ['27017:27017']
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok'"
+          --health-interval 5s --health-timeout 10s --health-retries 60
+    env:
+      MAJOR: ${{ matrix.major }}
+      # 单机（带认证）与单节点副本集（事务、副本集监控）；没有设置时对应的测试跳过
+      LEMI_TEST_MONGO: 'mongodb://root:lemi-ci-${{ github.run_id }}@127.0.0.1:27017/?authSource=admin'
+      LEMI_TEST_MONGO_RS: 'mongodb://127.0.0.1:27018/?replicaSet=rs0'
+    defaults:
+      run:
+        shell: bash
+        working-directory: lemi-service
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+          cache-dependency-path: lemi-service/go.sum
+      - name: 等单机就绪并起单节点副本集（服务容器不能带启动参数，副本集另起一个容器）
+        run: |
+          # 镜像初始化期间的临时实例只监听容器里的 127.0.0.1：从宿主机经端口映射连上、认证通过才算真正就绪
+          ok=0
+          for _ in $(seq 1 90); do
+            if docker run --rm --network host "mongo:${MAJOR}" mongosh --quiet "$LEMI_TEST_MONGO" --eval 'db.adminCommand({ ping: 1 }).ok' >/dev/null 2>&1; then ok=1; break; fi
+            sleep 2
+          done
+          [ "$ok" = 1 ] || { echo "::error::MongoDB 单机没有就绪"; exit 1; }
+          docker run -d --name lemi-mongo-rs -p 127.0.0.1:27018:27018 "mongo:${MAJOR}" --replSet rs0 --port 27018 --bind_ip_all
+          ok=0
+          for _ in $(seq 1 60); do
+            if docker exec lemi-mongo-rs mongosh --port 27018 --quiet --eval 'db.runCommand({ ping: 1 }).ok' >/dev/null 2>&1; then ok=1; break; fi
+            sleep 1
+          done
+          [ "$ok" = 1 ] || { docker logs lemi-mongo-rs; echo "::error::副本集容器没有就绪"; exit 1; }
+          docker exec lemi-mongo-rs mongosh --port 27018 --quiet --eval 'rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "127.0.0.1:27018" }] }).ok'
+          ok=0
+          for _ in $(seq 1 60); do
+            if [ "$(docker exec lemi-mongo-rs mongosh --port 27018 --quiet --eval 'db.hello().isWritablePrimary' 2>/dev/null)" = "true" ]; then ok=1; break; fi
+            sleep 1
+          done
+          [ "$ok" = 1 ] || { docker logs lemi-mongo-rs; echo "::error::副本集没有选出主节点"; exit 1; }
+          docker exec lemi-mongo-rs mongosh --port 27018 --quiet --eval 'db.version()'
+      - name: 官方 Database Tools（清单里的版本，按官方 SHA-256 校验）
+        run: |
+          V=$(jq -r '.families.mongo.versions[-1].version' internal/dumptools/manifest.json)
+          # 与 Lemi 分发的 linux-amd64 包同一个官方构建（rhel70，glibc 2.17 起）
+          name="mongodb-database-tools-rhel70-x86_64-${V}.tgz"
+          url="https://fastdl.mongodb.org/tools/db/${name}"
+          sha=$(curl -fsSL --retry 5 --retry-all-errors https://downloads.mongodb.org/tools/db/release.json \
+            | jq -r --arg v "$V" '.versions[] | select(.version == $v) | .downloads[] | select(.name == "rhel70" and .arch == "x86_64") | .archive.sha256' | head -n 1)
+          if ! printf '%s' "$sha" | grep -Eq '^[0-9a-f]{64}$'; then
+            # 不是最新版时 release.json 里没有，改用官方下载站的 .sha256 文件
+            sha=$(curl -fsSL --retry 5 --retry-all-errors "${url}.sha256" | awk '{ print $1 }')
+          fi
+          printf '%s' "$sha" | grep -Eq '^[0-9a-f]{64}$' || { echo "::error::拿不到 ${name} 的官方 SHA-256"; exit 1; }
+          curl -fSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/${name}" "$url"
+          echo "${sha}  $RUNNER_TEMP/${name}" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/mtools"
+          tar -xzf "$RUNNER_TEMP/${name}" -C "$RUNNER_TEMP/mtools" --strip-components=1
+          "$RUNNER_TEMP/mtools/bin/mongodump" --version
+          echo "LEMI_TEST_MONGO_TOOLS=$RUNNER_TEMP/mtools" >> "$GITHUB_ENV"
+      - name: 集成测试（驱动、经 HTTP 的端到端与智能体工具、自研导出器、mongodump 交叉、备份还原与校验）
+        run: go test -count=1 -p 1 -timeout 60m ./internal/driver/mongodb/... ./internal/datadump/mongodb/...
+      - name: 清理副本集容器
+        if: always()
+        run: docker rm -f -v lemi-mongo-rs >/dev/null 2>&1 || true
+
+  redis-test:
+    name: Redis 集成测试（Redis 6 / 7 / 8、Valkey 8、集群、哨兵）
+    runs-on: ubuntu-24.04
+    env:
+      # 临时容器的口令按运行号生成，不写死在仓库里
+      LEMI_TEST_REDIS_PASSWORD: lemi-ci-${{ github.run_id }}
+      # 直接从 Docker Hub 拉官方镜像（脚本在本机默认加镜像加速前缀）
+      REDIS_IMAGE_PREFIX: docker.io/
+    defaults:
+      run:
+        shell: bash
+        working-directory: lemi-service
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+          cache-dependency-path: lemi-service/go.sum
+      - name: 启动测试容器（单机 Redis 6 / 7 / 8 与 Valkey 8，一个容器里的 3 主集群，主节点 + 哨兵）
+        run: |
+          internal/driver/redis/testdata/docker-redis.sh up > "$RUNNER_TEMP/redis-env.sh"
+          # 脚本最后打印 export NAME='值'，转成后续步骤的环境变量
+          sed -n "s/^export \([A-Z_]*\)='\(.*\)'\$/\1=\2/p" "$RUNNER_TEMP/redis-env.sh" >> "$GITHUB_ENV"
+          grep -c '^export ' "$RUNNER_TEMP/redis-env.sh"
+      - name: 集成测试（驱动、经 HTTP 的端到端、DUMP 解码、两种备份格式往返、跨版本重建、还原校验）
+        run: go test -count=1 -p 1 -timeout 30m ./internal/driver/redis/... ./internal/datadump/redis/...
+      - name: 清理
+        if: always()
+        run: internal/driver/redis/testdata/docker-redis.sh down
+
   build:
     name: 交叉编译（6 个平台）
     needs: console
@@ -407,6 +593,210 @@ jobs:
           path: dist/bin/darwin-*
           if-no-files-found: error
 
+  # ---------- 客户端（docs/desktop.md §9–§11）：三端同时，推 main、PR 都跑；推 v* 标签时产物进 Release ----------
+
+  client-macos:
+    name: 客户端 macOS（界面测试、Lemi.app 与 DMG、自测）
+    needs: build
+    # Package.swift 是 swift-tools-version 6.2，要 Xcode 26（与上面的 macOS 任务同一种 runner）
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # 构建号取提交数（CFBundleVersion 要单调递增）
+      - name: 取核心（交叉编译任务的 darwin-arm64 / darwin-amd64，已内嵌前端）
+        uses: actions/download-artifact@v8
+        with:
+          name: bin
+          path: dist/bin
+      - name: 核心可以运行
+        run: |
+          chmod +x dist/bin/darwin-arm64/lemi dist/bin/darwin-amd64/lemi
+          dist/bin/darwin-arm64/lemi version
+          swift --version
+      - name: 界面编译与测试（swift build；swift test 接真核心）
+        working-directory: lemi-desktop/macos
+        run: |
+          swift build
+          LEMI_CORE="$GITHUB_WORKSPACE/dist/bin/darwin-arm64/lemi" swift test
+      - name: 导入签名证书（临时钥匙串）
+        if: env.MACOS_CERTIFICATE_P12 != ''
+        env:
+          IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          KC="$RUNNER_TEMP/sign.keychain-db"
+          KC_PASS="$(uuidgen)"
+          echo "$MACOS_CERTIFICATE_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KC_PASS" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KC_PASS" "$KC"
+          security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KC"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KC_PASS" "$KC" >/dev/null
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/cert.p12"
+          echo "MACOS_SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+      - name: 打包 Lemi.app 与 DMG（有证书用固定证书，PR 临时签名）
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ -z "${MACOS_SIGN_IDENTITY:-}" ]; then
+            echo "::error::发布版本必须用固定证书签名（检查 Secrets MACOS_CERTIFICATE_P12 / MACOS_CERTIFICATE_PASSWORD / MACOS_SIGN_IDENTITY）"
+            exit 1
+          fi
+          OUT="$PWD/dist-client" lemi-desktop/scripts/build-macos.sh --core-dir "$PWD/dist/bin"
+          ls -l dist-client
+      - name: DMG 符合在线升级的要求（docs/desktop.md §11.4：卷里的 Lemi.app、核心版本、签名）
+        run: lemi-desktop/scripts/check-client-packages.sh --only macos dist-client
+      - name: 自测（离屏渲染各页面，窗口不上屏）
+        run: |
+          D="$PWD/dist-client/selftest-macos"
+          rm -rf "$D"
+          set +e
+          dist-client/macos/Lemi.app/Contents/MacOS/Lemi --selftest "$D" > "$RUNNER_TEMP/selftest.log" 2>&1
+          code=$?
+          set -e
+          mkdir -p "$D"
+          cp "$RUNNER_TEMP/selftest.log" "$D/ui.log"
+          tail -n 30 "$D/ui.log" || true
+          echo "自测退出码：${code}"
+      - name: 删除临时钥匙串
+        if: always() && env.MACOS_CERTIFICATE_P12 != ''
+        run: security delete-keychain "$RUNNER_TEMP/sign.keychain-db" || true
+      - name: 上传自测截图与报告
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: selftest-macos
+          path: dist-client/selftest-macos
+          if-no-files-found: warn
+      - name: 检查自测报告（有失败项即失败）
+        run: lemi-desktop/scripts/check-selftest.sh dist-client/selftest-macos
+      - uses: actions/upload-artifact@v7
+        with:
+          name: client-macos
+          path: dist-client/Lemi-*-macos-universal.dmg
+          if-no-files-found: error
+
+  client-windows:
+    name: 客户端 Windows（界面、安装程序与 zip、自测）
+    needs: console
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+          cache-dependency-path: lemi-service/go.sum
+      - name: 取前端（核心内嵌）
+        uses: actions/download-artifact@v8
+        with:
+          name: console-dist
+          path: lemi-service/internal/web/dist
+      - name: 工具（.NET SDK 用 runner 自带的；没有 Inno Setup 6 就用 choco 装）
+        run: |
+          dotnet --version
+          if command -v iscc >/dev/null 2>&1 || [ -x "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ] || [ -x "/c/Program Files/Inno Setup 6/ISCC.exe" ]; then
+            echo "已有 Inno Setup 6"
+          else
+            choco install innosetup -y --no-progress
+          fi
+      - name: 构建核心与界面、安装程序、自测
+        run: OUT="$PWD/dist-client" bash lemi-desktop/scripts/build-windows.sh --skip-console --installer --selftest
+      - name: 上传自测截图与报告
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: selftest-windows
+          path: dist-client/selftest-x64
+          if-no-files-found: warn
+      - name: 检查自测报告（有失败项即失败）
+        if: always()
+        run: lemi-desktop/scripts/check-selftest.sh dist-client/selftest-x64
+      - name: 安装程序与 zip 齐全（zip 的布局在发布任务里用 python3 再核对一遍）
+        run: lemi-desktop/scripts/check-client-packages.sh --only windows-x64 --only windows-arm64 dist-client
+      - uses: actions/upload-artifact@v7
+        with:
+          name: client-windows
+          path: |
+            dist-client/Lemi-*-windows-*-setup.exe
+            dist-client/Lemi-*-windows-*-portable.zip
+          if-no-files-found: error
+
+  client-linux:
+    name: 客户端 Linux（${{ matrix.arch }}：GTK 4 界面、tar.gz / deb / rpm、自测）
+    needs: console
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Ubuntu 22.04：GTK 4.6 / GtkSourceView 5.4 正是要求的最低版本，glibc 2.35 编出来的程序在更新的发行版上都能运行
+          - { arch: x64, runner: ubuntu-22.04 }
+          - { arch: arm64, runner: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+          cache-dependency-path: lemi-service/go.sum
+      - name: 取前端（核心内嵌）
+        uses: actions/download-artifact@v8
+        with:
+          name: console-dist
+          path: lemi-service/internal/web/dist
+      - name: 系统依赖（与 lemi-desktop/linux/docker/build.Dockerfile 同一套，不走 Docker）
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config curl git file xz-utils \
+            libgtk-4-dev libgtksourceview-5-dev \
+            xvfb xauth dbus dbus-x11 at-spi2-core \
+            fonts-noto-cjk fonts-dejavu-core \
+            librsvg2-bin dpkg-dev fakeroot rpm
+      - name: Rust 工具链（runner 没有时装 stable）
+        run: |
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          fi
+      - name: 构建核心与界面、打包、自测（本机编）
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cargo --version
+          OUT="$PWD/dist-client" bash lemi-desktop/scripts/build-linux.sh --no-docker --skip-console --arch "$ARCH" --selftest
+      - name: 上传自测截图与报告
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: selftest-linux-${{ matrix.arch }}
+          path: dist-client/selftest-${{ matrix.arch }}
+          if-no-files-found: warn
+      - name: 检查自测报告（有失败项即失败）
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: lemi-desktop/scripts/check-selftest.sh "dist-client/selftest-$ARCH"
+      - name: 安装包符合在线升级的要求（docs/desktop.md §11.4）
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: lemi-desktop/scripts/check-client-packages.sh --only "linux-$ARCH" dist-client
+      - uses: actions/upload-artifact@v7
+        with:
+          name: client-linux-${{ matrix.arch }}
+          path: |
+            dist-client/Lemi-*-linux-*-portable.tar.gz
+            dist-client/lemi_*.deb
+            dist-client/lemi-*.rpm
+          if-no-files-found: error
+
   gitleaks:
     name: 密钥泄露扫描（全部历史）
     runs-on: ubuntu-24.04
@@ -449,7 +839,7 @@ jobs:
 
   docker:
     name: Docker 镜像（linux/amd64、linux/arm64）
-    needs: [console, test, db-test, pg-test, build, macos, gitleaks, govulncheck]
+    needs: [console, test, db-test, pg-test, es-test, mongo-test, redis-test, build, macos, gitleaks, govulncheck]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -544,7 +934,7 @@ jobs:
   release:
     name: 发布 Release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [console, test, db-test, pg-test, build, macos, gitleaks, govulncheck, docker]
+    needs: [console, test, db-test, pg-test, es-test, mongo-test, redis-test, build, macos, client-macos, client-windows, client-linux, gitleaks, govulncheck, docker]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -566,8 +956,27 @@ jobs:
         with:
           name: bin-darwin-signed
           path: dist/bin
-      - name: 打包（lemi + README.md + LICENSE）与 SHA256SUMS
+      - name: 打包（lemi + README.md + LICENSE）
         run: scripts/build.sh --package-only
+      - name: 取客户端安装包（三端任务的产物）
+        uses: actions/download-artifact@v8
+        with:
+          pattern: client-*
+          path: dist
+          merge-multiple: true
+      - name: SHA256SUMS（服务器版与客户端合成一份清单，签名在下一步）
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          cd dist
+          # 预发布版本的 deb / rpm 文件名里有「~」，GitHub 会改写：先改成「.」，与客户端在线升级找安装包用的名字一致
+          for f in lemi_*~*.deb lemi-*~*.rpm; do
+            [ -e "$f" ] || continue
+            mv -v "$f" "${f//\~/.}"
+          done
+          shopt -s nullglob
+          files=(lemi-"$V"-*.tar.gz lemi-"$V"-*.zip Lemi-"$V"-* lemi_*.deb lemi-*.rpm)
+          sha256sum "${files[@]}" | LC_ALL=C sort -k2 > SHA256SUMS
+          cat SHA256SUMS
       - name: 发布签名（Ed25519，私钥必须与程序内置公钥匹配）
         working-directory: lemi-service
         env:
@@ -579,12 +988,14 @@ jobs:
           fi
           go run ./internal/selfupdate/releasesign sign ../dist/SHA256SUMS
           go run ./internal/selfupdate/releasesign verify ../dist/SHA256SUMS
-      - name: 核对（六个包齐全、版本号、校验和）
+      - name: 核对（服务器版六个包、客户端十一个安装包、版本号、校验和、在线升级要求的包布局）
         run: |
           V="${GITHUB_REF_NAME#v}"
           for p in linux-amd64.tar.gz linux-arm64.tar.gz darwin-arm64.tar.gz darwin-amd64.tar.gz windows-amd64.zip windows-arm64.zip; do
             test -s "dist/lemi-${V}-${p}" || { echo "::error::缺少 lemi-${V}-${p}"; exit 1; }
           done
+          # 客户端：DMG、Windows 安装程序与 zip（x64 / ARM64）、Linux tar.gz / deb / rpm（x64 / ARM64），都在 SHA256SUMS 里
+          lemi-desktop/scripts/check-client-packages.sh --release --version "$V" dist
           mkdir -p "$RUNNER_TEMP/t"
           tar -xzf "$PWD/dist/lemi-${V}-linux-amd64.tar.gz" -C "$RUNNER_TEMP/t"
           out="$("$RUNNER_TEMP/t/lemi" version)"
@@ -598,11 +1009,32 @@ jobs:
         run: |
           TAG="$GITHUB_REF_NAME"
           V="${TAG#v}"
+          PV="${V//-/.}"
           DL="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
           row() { echo "| $1 | [$2]($DL/$2) |"; }
           PREV="$(git describe --tags --abbrev=0 --match 'v*' "$GITHUB_SHA^" 2>/dev/null || true)"
           {
-            echo "## 下载"
+            echo "## 客户端（Lemi 桌面版）"
+            echo
+            echo "| 系统 | 文件 |"
+            echo "|---|---|"
+            row "macOS 12 或更新（Apple 芯片与 Intel 通用）" "Lemi-${V}-macos-universal.dmg"
+            row "Windows 10 1809 或更新 / 11，x64 安装程序" "Lemi-${V}-windows-x64-setup.exe"
+            row "Windows 11，ARM64 安装程序" "Lemi-${V}-windows-arm64-setup.exe"
+            row "Windows，x64 免安装版" "Lemi-${V}-windows-x64-portable.zip"
+            row "Windows，ARM64 免安装版" "Lemi-${V}-windows-arm64-portable.zip"
+            row "Debian / Ubuntu，x64" "lemi_${PV}_amd64.deb"
+            row "Debian / Ubuntu，ARM64" "lemi_${PV}_arm64.deb"
+            row "Fedora / RHEL / openSUSE，x64" "lemi-${PV}.x86_64.rpm"
+            row "Fedora / RHEL / openSUSE，ARM64" "lemi-${PV}.aarch64.rpm"
+            row "Linux 解压版，x64" "Lemi-${V}-linux-x64-portable.tar.gz"
+            row "Linux 解压版，ARM64" "Lemi-${V}-linux-arm64-portable.tar.gz"
+            echo
+            echo "客户端自带本机内核（就是下面的服务器版程序），也能连接远程的 Lemi 服务器。在「设置 → 关于」里在线升级：只安装发布签名有效、版本更新的安装包；用 deb / rpm 装的会给出包管理器命令。Linux 需要 GTK 4.6 与 GtkSourceView 5.4 或更新（Ubuntu 22.04、Debian 12、Fedora 36 起）。"
+            echo
+            echo "macOS 版与服务器版用同一张 Lemi 专用证书签名，同样不能经过苹果公证：首次打开在「系统设置 → 隐私与安全性」底部点「仍要打开」。Windows 安装程序暂未做代码签名，SmartScreen 提示时点「更多信息 → 仍要运行」。"
+            echo
+            echo "## 服务器版"
             echo
             echo "| 系统 | 文件 |"
             echo "|---|---|"
@@ -654,7 +1086,7 @@ jobs:
 
           FLAGS=(--latest)
           case "$V" in *-*) FLAGS=(--prerelease --latest=false) ;; esac
-          FILES=(dist/lemi-"$V"-*.tar.gz dist/lemi-"$V"-*.zip dist/SHA256SUMS dist/SHA256SUMS.sig)
+          FILES=(dist/lemi-"$V"-*.tar.gz dist/lemi-"$V"-*.zip dist/Lemi-"$V"-* dist/lemi_*.deb dist/lemi-*.rpm dist/SHA256SUMS dist/SHA256SUMS.sig)
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${FILES[@]}"
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "Lemi $V" --notes-file "$RUNNER_TEMP/notes.md"

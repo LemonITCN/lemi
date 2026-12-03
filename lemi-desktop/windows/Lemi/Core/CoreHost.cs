@@ -91,13 +91,16 @@ internal static class Core
             proc = p;
             rpc = r;
             Log.Info($"核心已启动（pid {p.Pid}）：{exe}");
-            var hello = await WithTimeout(r.Call("core.hello", Json.O(
+            var helloParams = Json.O(
                 "ui", "windows",
                 "ui_version", AppInfo.Version,
                 "os_version", AppInfo.OsVersion,
                 "lang", lang,
                 "theme", dark ? "dark" : "light",
-                "metrics", Metrics())), 30000, "core.hello");
+                "metrics", Metrics());
+            // 安装方式（在线升级据此选安装包与安装办法，§11.4）；开发运行不报告
+            if (Updates.InstallKind() is { } kind) helloParams["install_kind"] = kind;
+            var hello = await WithTimeout(r.Call("core.hello", helloParams), 30000, "core.hello");
             Hello = hello as JObj ?? new JObj();
             var proto = Hello.Int("protocol", 1);
             if (proto != 1) Log.Info("核心协议版本 " + proto + "，界面按 1 处理");

@@ -58,8 +58,10 @@ final class ActivityBar: NSView {
             let b = IconButton(icon: it.icon, tooltip: tr(it.label), size: 16) { [weak self] in self?.onSelect?(it) }
             return (it, b)
         }
-        for (_, b) in buttons { stack.addArrangedSubview(b) }
+        // order ≥ 1000 的（设置）靠右，其余靠左
+        for (it, b) in buttons where it.order < 1000 { stack.addArrangedSubview(b) }
         stack.addArrangedSubview(spacer())
+        for (it, b) in buttons where it.order >= 1000 { stack.addArrangedSubview(b) }
         refresh()
     }
 

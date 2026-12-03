@@ -202,21 +202,21 @@ internal sealed class ConsoleTab : TabPage
         }
         else (sql, start, end) = await Editor.RunTarget(all);
         if (sql.Trim().Length == 0) return null;
-        // 语句切分（结果与编辑器位置对应、生产库危险语句确认）
+        // 语句切分与分类（结果与编辑器位置对应；生产库的危险语句先确认，§8.8 lang.classify）
         stmtRanges = new List<(int, int)>();
         try
         {
-            var sp = await Core.Obj("lang.split", Json.O("language", Editor.QueryLanguage, "text", sql));
-            foreach (var s in sp.ArrOrEmpty("statements").Objs()) stmtRanges.Add((s.Int("start"), s.Int("end")));
-            if (conn.IsProd && sp.ArrOrEmpty("statements").Objs().Any(s => DangerRe.IsMatch(s.Str("text")) || WriteRe.IsMatch(s.Str("text")) && !WhereRe.IsMatch(s.Str("text"))))
-            {
-                if (!Dialogs.Confirm(L.T("console.prodDanger"), L.T("console.prodDangerHint", "name", conn.Name), L.T("console.runAnyway"), true)) return null;
-            }
+            var cl = await Core.Obj("lang.classify", Json.O("language", Editor.QueryLanguage, "text", sql));
+            var stmts = cl.ArrOrEmpty("statements").Objs().ToList();
+            foreach (var st in stmts) stmtRanges.Add((st.Int("start"), st.Int("end")));
+            if (conn.IsProd && stmts.FirstOrDefault(st => st.Bool("dangerous")) is { } danger
+                && !Dialogs.Confirm(L.T("console.prodDanger"), L.T("console.prodDangerHint", "name", conn.Name) + (danger.Str("reason").Length > 0 ? "\n\n" + danger.Str("reason") : ""),
+                    L.T("console.runAnyway"), true)) return null;
         }
         catch (Exception e)
         {
-            Log.Error("lang.split 失败：" + e.Message);
-            // 切不了语句时生产库照样要确认：按分号粗切检查（宁可多问一次）
+            Log.Error("lang.classify 失败：" + e.Message);
+            // 分不了类时生产库照样要确认：按分号粗切检查（宁可多问一次）
             if (conn.IsProd && sql.Split(';').Any(s => DangerRe.IsMatch(s) || WriteRe.IsMatch(s) && !WhereRe.IsMatch(s))
                 && !Dialogs.Confirm(L.T("console.prodDanger"), L.T("console.prodDangerHint", "name", conn.Name), L.T("console.runAnyway"), true)) return null;
         }
@@ -529,7 +529,7 @@ internal sealed class ConsoleTab : TabPage
         UpdateDirty();
         if (explain != null)
         {
-            resultBody.Child = new ExplainView(explain);
+            resultBody.Child = new ExplainView(explain, Editor.QueryLanguage);
             return;
         }
         if (activeResult >= results.Count)

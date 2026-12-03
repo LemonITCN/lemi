@@ -73,13 +73,48 @@ func (c *ctx) textBox(s string, f scene.Font) (float64, float64) {
 	return c.th.M.TextWidth(s, f), c.th.M.TextHeight(s, f.Size)
 }
 
-// labelWrapW 是节点文字的折行宽度（Mermaid 默认 200）。
-func (c *ctx) labelWrapW() float64 {
-	w := 200.0
+// labelWrapW 是节点与连线文字的折行宽度：按界面字体度量，约 20 个汉字宽（size 为文字字号）；
+// 给了 max_width 时不超过它的 45%（至少 80）。
+func (c *ctx) labelWrapW(size float64) float64 {
+	w := 20 * c.th.M.Width("中", scene.Font{Size: size})
 	if c.maxW > 0 {
 		w = math.Max(80, math.Min(w, c.maxW*0.45))
 	}
 	return w
+}
+
+// compactSpacing 图太扁或太高时收紧长边方向的间距，让自然尺寸紧凑些（界面整体缩小后字不至于太小）：
+// 宽高比超过 2.5 时，长边方向的间距（LR/RL 是层间距，TB/BT 是同层节点间距；太高时反过来）按 √(2.5/比例) 缩小，
+// 最小到原来的 45%、且不小于 16。返回是否改了间距（需要重新布局）。
+func compactSpacing(g *layout.Graph, res *layout.Result) bool {
+	if res == nil || res.W <= 0 || res.H <= 0 {
+		return false
+	}
+	rankAlongX := g.Dir == "LR" || g.Dir == "RL"
+	ratio := res.W / res.H
+	changed := false
+	shrink := func(sep *float64, def, r float64) {
+		if *sep == 0 {
+			*sep = def
+		}
+		k := math.Max(0.45, math.Sqrt(2.5/r))
+		nv := math.Max(16, math.Round(*sep*k))
+		if nv < *sep {
+			*sep = nv
+			changed = true
+		}
+	}
+	switch {
+	case ratio > 2.5 && rankAlongX:
+		shrink(&g.RankSep, 50, ratio)
+	case ratio > 2.5:
+		shrink(&g.NodeSep, 50, ratio)
+	case ratio < 1/2.5 && rankAlongX:
+		shrink(&g.NodeSep, 50, 1/ratio)
+	case ratio < 1/2.5:
+		shrink(&g.RankSep, 50, 1/ratio)
+	}
+	return changed
 }
 
 func text(x, y float64, s string, size float64, color, anchor, base string, bold bool) *scene.Text {

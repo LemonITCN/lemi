@@ -5,6 +5,8 @@ import AppKit
 public final class MainWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, NSSplitViewDelegate {
     let split = NSSplitViewController()
     let sidebar = Sidebar()
+    /// 侧栏宿主：活动栏 + 当前面板（对象树、报告列表……）
+    lazy var sidebarHost = SidebarHost(explorer: sidebar)
     let workspaceVC = WorkspaceViewController()
     let agent = AgentPanel()
     let statusBar = StatusBarView()
@@ -24,7 +26,7 @@ public final class MainWindowController: NSWindowController, NSWindowDelegate, N
         w.delegate = self
         // 侧栏：顶部活动栏 + 面板；「连接」（对象树）是第一项，第二轮的报告、定时任务、备份、健康等模块同样注册进来
         ActivityRegistry.register(ActivityItem(id: "explorer", icon: "database", label: "explorer.title", order: 10, panel: { [sidebar] in sidebar }))
-        sidebarItem = NSSplitViewItem(sidebarWithViewController: SidebarHost(explorer: sidebar))
+        sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebarHost)
         sidebarItem.minimumThickness = 200
         sidebarItem.maximumThickness = 560
         sidebarItem.canCollapse = true

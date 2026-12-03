@@ -61,11 +61,20 @@ internal sealed class ChartBlock : Border
         };
         SizeChanged += (_, _) => { resizeTimer.Stop(); resizeTimer.Start(); };
         Theme.Changed.Watch(this, () => Ui.Run(Render));
-        Loaded += (_, _) => Ui.Run(async () =>
+        // 只在第一次显示时取数据并排版：切标签、换父元素会再次 Loaded，不能每次都重取（滚动位置、图例状态都会丢）
+        var started = false;
+        var fromSnapshot = snapshot != null;
+        Loaded += (_, _) =>
         {
-            await Load();
-            if (chart?.Bool("refreshable") == true && chartId.Length > 0) refresh.Visibility = Visibility.Visible;
-        });
+            if (started) return;
+            started = true;
+            Ui.Run(async () =>
+            {
+                await Load();
+                // 报告快照里的图表不提供刷新（同网页版）
+                if (!fromSnapshot && chart?.Bool("refreshable") == true && chartId.Length > 0) refresh.Visibility = Visibility.Visible;
+            });
+        };
     }
 
     private double AvailableWidth => Math.Max(280, ActualWidth - 22);
@@ -188,7 +197,13 @@ internal sealed class DiagramBlock : Border
         var png = K.IconButton("image", L.T("erd.exportPng"), ExportPng, 13, 22);
         var head = K.Row(4, K.Icon("flowchart", 14, TK.Text2), K.Grow(K.Faint("Mermaid", 11)), copy, png);
         Child = K.Col(6, head, K.Center(K.Spin(16)));
-        Loaded += (_, _) => Ui.Run(Load);
+        var started = false;
+        Loaded += (_, _) =>
+        {
+            if (started) return;
+            started = true;
+            Ui.Run(Load);
+        };
         Theme.Changed.Watch(this, () => Ui.Run(Render));
         SizeChanged += (_, _) =>
         {
@@ -204,7 +219,8 @@ internal sealed class DiagramBlock : Border
             {
                 var r = await Core.Get(server, "/charts/" + diagramId);
                 var c = r.Obj("chart") ?? r;
-                code = c.Str("code", c.Str("diagram"));
+                // 图对象的 code 是 Mermaid 源码；diagram 字段是图的类型（例如 er），不能当源码用
+                code = c.Str("code");
             }
             catch (Exception e)
             {
@@ -230,13 +246,15 @@ internal sealed class DiagramBlock : Border
         lastWidth = ActualWidth;
         try
         {
+            // 返回自然大小（w/h），放不下时整体缩小（§8.6）；max_width 只影响甘特图宽度与长文字折行
             var r = await Core.Obj("render.mermaid", Json.O("code", code, "theme", Theme.ThemeName, "max_width", Math.Max(300, ActualWidth - 22)));
             view.Scene = r.Obj("scene");
-            var sv = new ScrollViewer { Content = view, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
+            view.FitWidth = true;
+            view.HorizontalAlignment = HorizontalAlignment.Left;
             Region.Detach(view);
             if (r.Obj("error") is { } err)
-                SetBody(K.Col(6, sv, K.Error(L.T("win.mermaid.error", "line", err.Int("line"), "message", err.Str("message")))));
-            else SetBody(sv);
+                SetBody(K.Col(6, view, K.Error(L.T("win.mermaid.error", "line", err.Int("line"), "message", err.Str("message")))));
+            else SetBody(view);
         }
         catch (Exception e) { SetBody(K.Error(Errors.Text(e))); }
     }
@@ -267,7 +285,15 @@ internal sealed class ResultTableBlock : Border
         head.Margin = new Thickness(10, 6, 10, 6);
         grid.Height = 120;
         Child = K.Col(0, head, K.HLine(), grid);
-        Loaded += (_, _) => Ui.Run(async () =>
+        var started = false;
+        Loaded += (_, _) =>
+        {
+            if (started) return;
+            started = true;
+            Ui.Run(LoadRows);
+        };
+
+        async Task LoadRows()
         {
             try
             {
@@ -284,6 +310,6 @@ internal sealed class ResultTableBlock : Border
                 grid.Visibility = Visibility.Collapsed;
                 foot.Text = L.T("agent.block.missing") + " · " + Errors.Text(e);
             }
-        });
+        }
     }
 }

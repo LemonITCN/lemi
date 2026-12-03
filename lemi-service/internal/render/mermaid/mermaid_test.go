@@ -259,3 +259,38 @@ func TestHitTips(t *testing.T) {
 		t.Fatalf("饼图应给每个扇区一个提示：%v %d", e, len(sc.Tips))
 	}
 }
+
+// 很扁的 LR 流程图收紧层间距；长标签按度量折行（单行约 20 个汉字宽）。
+func TestCompactAndWrap(t *testing.T) {
+	th := theme.Get("light", nil)
+	raw, err := os.ReadFile("testdata/flowchart-shapes.mmd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, e := Render(string(raw), th, 0)
+	if e != nil || sc.W > 1500 || sc.W < 1000 {
+		t.Fatalf("14 个节点的 LR 链应收紧到约 1460 宽：%v %v", sc.W, e)
+	}
+	wrapped, e := Render("flowchart TD\n A[收到用户提交的退款申请后先核对订单状态、支付渠道与优惠券使用情况再决定后续流程] --> B[短]", th, 0)
+	if e != nil {
+		t.Fatal(e)
+	}
+	lines := 0
+	scene.Walk(wrapped.Items, func(it scene.Item) bool {
+		tx, ok := it.(*scene.Text)
+		if !ok || !strings.HasPrefix(tx.S, "收到") {
+			return true
+		}
+		limit := 20*th.M.Width("中", scene.Font{Size: tx.Size}) + 0.5
+		for _, l := range scene.Lines(tx.S) {
+			lines++
+			if w := th.M.Width(l, scene.Font{Size: tx.Size}); w > limit {
+				t.Errorf("一行 %q 宽 %.1f，超过约 20 个汉字宽 %.1f", l, w, limit)
+			}
+		}
+		return true
+	})
+	if lines < 2 {
+		t.Fatalf("长标签应折成多行：%d", lines)
+	}
+}

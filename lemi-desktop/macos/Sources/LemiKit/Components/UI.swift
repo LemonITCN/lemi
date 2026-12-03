@@ -35,9 +35,6 @@ open class ColorView: FlippedView {
 }
 
 public extension NSView {
-    @discardableResult
-    func add(_ v: NSView) -> NSView { addSubview(v); return v }
-
     /// 用 Auto Layout 贴满父视图（可留边距）。
     func pin(_ v: NSView, insets: NSEdgeInsets = NSEdgeInsets()) {
         v.translatesAutoresizingMaskIntoConstraints = false

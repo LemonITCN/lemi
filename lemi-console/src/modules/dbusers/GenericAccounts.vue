@@ -178,6 +178,8 @@ async function execute() {
     }
     toast.success(t('dbusers.opDone', { op: loc(op) }))
     dlg.open = false
+    // 执行结果（例如新建 API Key 的密钥）只在这里显示一次
+    if (r.result && typeof r.result === 'object' && Object.keys(r.result).length) shown.value = r.result
     await loadAccounts()
     if (!selected.value) {
       selectedKey.value = ''
@@ -191,6 +193,10 @@ async function execute() {
 }
 
 watch(() => dlg.open, (o) => { if (!o) values.value = {} })
+
+/** 执行结果（PlanAccount 的 result，例如新建 API Key 的密钥），只显示这一次 */
+const shown = ref<Record<string, unknown> | null>(null)
+const shownRows = computed(() => Object.entries(shown.value || {}).map(([k, v]) => [k, typeof v === 'string' ? v : JSON.stringify(v)] as [string, string]))
 
 async function copy(text: string) { if (await copyText(text)) toast.success(t('common.copied')) }
 
@@ -296,6 +302,20 @@ const firstRowOp = computed(() => rowOps.value[0])
         </template>
       </template>
     </Modal>
+
+    <Modal :open="!!shown" :title="$t('dbusers.resultTitle')" :width="560" @update:open="(v: boolean) => !v && (shown = null)">
+      <p class="warn-line"><Icon name="warning" :size="14" />{{ $t('dbusers.resultHint') }}</p>
+      <div class="result">
+        <template v-for="[k, v] in shownRows" :key="k">
+          <span class="lm-faint">{{ k }}</span>
+          <code class="lm-mono">{{ v }}</code>
+          <IconBtn icon="copy" :size="14" :label="$t('common.copy')" @click="copy(v)" />
+        </template>
+      </div>
+      <template #footer>
+        <Btn variant="primary" @click="shown = null">{{ $t('common.done') }}</Btn>
+      </template>
+    </Modal>
   </div>
 </template>
 
@@ -342,5 +362,7 @@ const firstRowOp = computed(() => rowOps.value[0])
 .note .lm-icon, .warn-line .lm-icon { margin-top: 2px; flex: none; }
 .warn-line { display: flex; align-items: flex-start; gap: 6px; margin: 0; font-size: 13px; color: var(--warning); line-height: 1.5; }
 .err { margin: 0; padding: 8px 10px; border-radius: var(--radius-m); background: var(--danger-bg); color: var(--danger); font-size: 13px; word-break: break-word; white-space: pre-wrap; }
+.result { display: grid; grid-template-columns: auto 1fr auto; gap: 8px 10px; align-items: center; margin-top: 10px; font-size: 13px; }
+.result code { word-break: break-all; user-select: all; padding: 4px 6px; border-radius: 4px; background: var(--bg-sunken); }
 @media (max-width: 760px) { .d-head { padding: 10px 10px; } .grants { padding: 10px 10px 24px; } .props { padding: 8px 10px 0; } }
 </style>

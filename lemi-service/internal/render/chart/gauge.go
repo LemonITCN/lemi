@@ -157,6 +157,9 @@ func (r *renderer) drawGauge(s *series) {
 			v := minV + (maxV-minV)*float64(i)/float64(split)
 			a := sa + (ea-sa)*float64(i)/float64(split)
 			text := fmtNum(roundTo(v, 6))
+			if s.nf.set() {
+				text = s.nf.one(v)
+			}
 			if f, ok := lb["formatter"].(string); ok {
 				text = strings.ReplaceAll(f, "{value}", text)
 			}
@@ -205,7 +208,7 @@ func (r *renderer) drawGauge(s *series) {
 				col = r.palColor(s.idx)
 			}
 		}
-		tip := r.sc.AddTip(scene.Tip{Title: s.name, Rows: []scene.TipRow{{Color: col, Label: it.name, Value: fmtNum(v)}}})
+		tip := r.sc.AddTip(scene.Tip{Title: s.name, Rows: []scene.TipRow{{Color: col, Label: it.name, Value: r.tipVal(s, nil, v)}}})
 		if showProg {
 			pr := rad
 			if n > 1 {
@@ -242,9 +245,12 @@ func (r *renderer) drawGauge(s *series) {
 				dcol = col
 			}
 			text := fmtNum(roundTo(v, 6))
+			if s.nf.set() {
+				text = s.nf.one(v)
+			}
 			if f, ok := dt["formatter"].(string); ok {
 				text = strings.ReplaceAll(f, "{value}", text)
-				text = applyTpl(text, tplCtx{a: s.name, b: it.name, c: fmtNum(v)})
+				text = applyTpl(text, tplCtx{a: s.name, b: it.name, c: r.labelVal(s, nil, v)})
 			}
 			ox, oy := offsetCenter(dt["offsetCenter"], rad, 0, 0.4, n, idx)
 			r.labels = append(r.labels, &scene.Text{X: cx + ox, Y: cy + oy, S: text, Size: size, Color: dcol, Weight: weight, Anchor: "middle", Baseline: "middle"})

@@ -112,11 +112,16 @@ internal static class WorkspaceTools
         var sql = a.Str("sql");
         if (a.Str("connection_id").Length == 0 || sql.Trim().Length == 0) throw new ToolError(L.T("wstools.badArgs"));
         var c = await ConnOf(server, a.Str("connection_id"), a);
-        var sp = await Core.Obj("lang.split", Json.O("language", c.Language, "text", sql));
-        var stmts = sp.ArrOrEmpty("statements").Objs().Select(s => s.Str("text")).ToList();
+        // 语句分类由核心 lang.classify 统一（docs/desktop.md §8.8，规则同服务端 sqlclass；真正的只读保证在服务端会话层）
+        var cl = await Core.Obj("lang.classify", Json.O("language", c.Language, "text", sql));
+        var stmts = cl.ArrOrEmpty("statements").Objs().ToList();
         if (stmts.Count == 0) throw new ToolError(L.T("wstools.badArgs"));
-        // 写语句：服务端按档位审批过的带 approved:true；否则请用户在这里确认（宁可把只读误判成写入）
-        var writes = stmts.Where(s => !IsReadOnly(s, c.Language)).ToList();
+        string Text(JObj st) => sql.Substring(Math.Max(0, Math.Min(sql.Length, st.Int("start"))), Math.Max(0, Math.Min(sql.Length, st.Int("end")) - Math.Max(0, Math.Min(sql.Length, st.Int("start")))));
+        // 一律禁止的语句（drivers.md §6）直接拒绝，不交给用户确认
+        if (stmts.FirstOrDefault(st => st.Bool("forbidden")) is { } bad)
+            throw new ToolError(bad.Str("reason").Length > 0 ? bad.Str("reason") : Text(bad));
+        // 写语句：服务端按档位审批过的带 approved:true；否则请用户在这里确认
+        var writes = stmts.Where(st => !st.Bool("read_only")).Select(Text).ToList();
         if (writes.Count > 0 && !(a.Bool("approved") || a.Bool("confirmed")))
         {
             var preview = string.Join(";\n", writes);
@@ -130,52 +135,6 @@ internal static class WorkspaceTools
         _ = tab.View;
         var r = await tab.RunForAgent(sql);
         return Json.O("tab_id", tab.Id, "title", tab.Title, "connection_id", c.Id, "db", r.Str("db", db), "in_tx", r.Bool("in_tx"), "results", r["results"]);
-    }
-
-    private static readonly HashSet<string> ReadKeywords = new() { "select", "show", "describe", "desc", "explain", "values", "table", "use", "help" };
-    private static readonly Regex WriteInWith = new(@"\b(insert|update|delete|replace|merge)\b", RegexOptions.IgnoreCase);
-    private static readonly Regex RiskySelect = new(@"\binto\s+(outfile|dumpfile|@)|\bfor\s+update\b|\block\s+in\s+share\s+mode\b", RegexOptions.IgnoreCase);
-    private static readonly HashSet<string> ReadPragmas = new()
-    {
-        "table_info", "table_xinfo", "table_list", "index_list", "index_info", "index_xinfo", "foreign_key_list", "foreign_key_check", "integrity_check", "quick_check",
-        "compile_options", "database_list", "collation_list", "function_list", "module_list", "pragma_list", "page_count", "page_size", "freelist_count", "encoding",
-        "user_version", "schema_version", "journal_mode", "foreign_keys", "application_id", "data_version",
-    };
-
-    /// <summary>粗分一条语句是不是只读（只用于确认提示；真正的只读在数据库会话层强制）。非 SQL 语言一律按写入确认。</summary>
-    public static bool IsReadOnly(string sql, string language)
-    {
-        if (!language.StartsWith("sql", StringComparison.Ordinal)) return false;
-        var s = sql;
-        while (true)
-        {
-            var t = s.TrimStart();
-            if (t.StartsWith("--", StringComparison.Ordinal) || t.StartsWith("#", StringComparison.Ordinal))
-            {
-                var i = t.IndexOf('\n');
-                s = i < 0 ? "" : t.Substring(i + 1);
-                continue;
-            }
-            if (t.StartsWith("/*", StringComparison.Ordinal) && !t.StartsWith("/*!", StringComparison.Ordinal))
-            {
-                var i = t.IndexOf("*/", StringComparison.Ordinal);
-                s = i < 0 ? "" : t.Substring(i + 2);
-                continue;
-            }
-            s = t;
-            break;
-        }
-        var m = Regex.Match(s, "^[A-Za-z]+");
-        if (!m.Success) return false;
-        var kw = m.Value.ToLowerInvariant();
-        if (kw == "with") return !WriteInWith.IsMatch(s) && !RiskySelect.IsMatch(s);
-        if (kw == "select") return !RiskySelect.IsMatch(s);
-        if (kw == "pragma")
-        {
-            var p = Regex.Match(s, @"^pragma\s+(?:\w+\.)?(\w+)", RegexOptions.IgnoreCase);
-            return p.Success && ReadPragmas.Contains(p.Groups[1].Value.ToLowerInvariant()) && s.IndexOf('=') < 0;
-        }
-        return ReadKeywords.Contains(kw);
     }
 
     // ---------- workspace_update_view ----------

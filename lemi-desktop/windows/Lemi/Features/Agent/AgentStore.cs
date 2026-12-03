@@ -541,7 +541,8 @@ internal sealed class AgentStore
                     case "reasoning" when p.Str("text").Trim().Length > 0:
                         outList.Add(new AgentItem("reasoning", key, p.Str("text")));
                         break;
-                    case "tool_call" when p.Str("call_id").Length > 0:
+                    // 计划清单（todo_write）显示在面板顶部的待办里，不单独出卡片（同网页版 MessageList 的 HIDDEN_TOOLS）
+                    case "tool_call" when p.Str("call_id").Length > 0 && p.Str("name") != "todo_write":
                     {
                         results.TryGetValue(p.Str("call_id"), out var r);
                         var call = Json.O("call_id", p.Str("call_id"), "name", p.Str("name"), "title", p.Str("title"), "args", p["args"]);
@@ -556,7 +557,7 @@ internal sealed class AgentStore
         {
             if (d.Reasoning.Trim().Length > 0) outList.Add(new AgentItem("reasoning", d.Id + ":r", d.Reasoning, Live: true));
             if (d.Text.Trim().Length > 0) outList.Add(new AgentItem("text", d.Id + ":t", d.Text, Live: true));
-            foreach (var t in d.Tools)
+            foreach (var t in d.Tools.Where(t => t.Name != "todo_write"))
             {
                 var done = t.Status is "done" or "error" or "denied" or "interrupted" or "skipped" or "lost";
                 var call = Json.O("call_id", t.CallId, "name", t.Name, "title", t.Title, "args", t.Args, "args_text", t.ArgsText);

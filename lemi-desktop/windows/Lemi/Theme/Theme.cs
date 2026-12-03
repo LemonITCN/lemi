@@ -84,18 +84,20 @@ internal static class Theme
         EnvTest = P("env_test", "#c27c0e", "#e0a53a");
         EnvDev = P("env_dev", "#2f8a5b", "#4fb37f");
 
-        Text3 = Colors2.Mix(Text2, Bg, 0.35);
-        BorderStrong = Colors2.Mix(Border, Text, 0.18);
+        // 颜色表里的边框、悬停色是叠在底色上的半透明色；派生色先叠成不透明再算
+        var border = Colors2.Over(Border, Bg);
+        Text3 = Raw.TryGetValue("text_tertiary", out var t3) ? t3 : Colors2.Mix(Text2, Bg, 0.35);
+        BorderStrong = Raw.TryGetValue("border_strong", out var bs) ? bs : Colors2.Mix(border, Text, 0.18);
         Chrome = dark ? Colors2.Mix(BgAlt, Colors.Black, 0.18) : Colors2.Mix(BgAlt, Text, 0.025);
         Elevated = dark ? Colors2.Mix(Bg, Text, 0.07) : Bg;
         Input = dark ? Colors2.Mix(Bg, Text, 0.045) : Bg;
-        Hover = Colors2.WithAlpha(Text, dark ? 0.07 : 0.055);
+        Hover = Raw.TryGetValue("bg_hover", out var hv) ? hv : Colors2.WithAlpha(Text, dark ? 0.07 : 0.055);
         Pressed = Colors2.WithAlpha(Text, dark ? 0.12 : 0.1);
         AccentText = Colors2.Luma(Accent) > 0.6 ? Color.FromRgb(0x1d, 0x22, 0x0a) : Colors.White;
         AccentSoft = Colors2.WithAlpha(Accent, dark ? 0.2 : 0.16);
         DangerSoft = Colors2.WithAlpha(Danger, dark ? 0.16 : 0.1);
         WarningSoft = Colors2.WithAlpha(Warning, dark ? 0.16 : 0.12);
-        GridLine = Colors2.Mix(Border, Bg, dark ? 0.25 : 0.35);
+        GridLine = Colors2.Mix(border, Bg, dark ? 0.25 : 0.35);
         GridHeader = BgAlt;
         CodeBg = Colors2.WithAlpha(Text2, dark ? 0.16 : 0.09);
 

@@ -35,6 +35,7 @@ internal sealed class AgentPanel : Border
         SetResourceReference(BackgroundProperty, TK.Bg);
         messages = new MessageList(this);
         scroller = new ScrollViewer { Content = messages, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false };
+        K.ForwardWheel(scroller);
         scroller.ScrollChanged += (_, e) =>
         {
             if (e.ExtentHeightChange != 0 && stick) scroller.ScrollToEnd();

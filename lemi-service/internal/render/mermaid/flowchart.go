@@ -684,7 +684,7 @@ func (f *flowchart) render(c *ctx) *scene.Scene {
 		}
 		st := f.nodeStyle(c, n)
 		font := scene.Font{Size: st.fontSize, Bold: st.bold}
-		label := c.wrapText(n.label, font, c.labelWrapW())
+		label := c.wrapText(n.label, font, c.labelWrapW(font.Size))
 		tw, tht := c.textBox(label, font)
 		w, h := c.nodeSize(n.shape, tw, tht)
 		infos[id] = &nodeInfo{n: n, label: label, tw: tw, th: tht, st: st, w: w, h: h}
@@ -701,13 +701,16 @@ func (f *flowchart) render(c *ctx) *scene.Scene {
 	for i, e := range f.edges {
 		le := layout.Edge{From: e.from, To: e.to, MinLen: e.length}
 		if e.label != "" {
-			edgeLabel[i] = c.wrapText(e.label, scene.Font{Size: 12}, c.labelWrapW())
+			edgeLabel[i] = c.wrapText(e.label, scene.Font{Size: 12}, c.labelWrapW(12))
 			w, h := c.textBox(edgeLabel[i], scene.Font{Size: 12})
 			le.LabelW, le.LabelH = w+8, h+4
 		}
 		g.Edges = append(g.Edges, le)
 	}
 	res := layout.Layout(g)
+	if compactSpacing(g, res) {
+		res = layout.Layout(g)
+	}
 	b := scene.New(0, 0, "")
 	eb := scene.New(0, 0, "") // 连线先排在这里，子图标题要避开它们
 	var paths [][]scene.Seg

@@ -1,15 +1,21 @@
-// Elasticsearch / OpenSearch 的控制台语言 es（注册点，待 Elasticsearch 驱动负责人补全）。
-// 现在：纯文本编辑，按 Kibana Dev Tools 格式切分：以 HTTP 方法开头的行开始一条请求，之后的 JSON 体都属于它
-// （# 与 // 开头的注释行跳过），没有格式化。
-// 要补的：方法与路径高亮、JSON 体高亮与按映射补全字段名；与服务端完全一致的切分（见 docs/drivers.md §6）；JSON 体格式化；browseTemplate。
-import { registerLanguage, pickAt, splitByLead } from '../registry'
-
-const methodRe = /^(GET|POST|PUT|DELETE|HEAD|PATCH)\s/i
-const split = (text: string) => splitByLead(text, (line) => methodRe.test(line), ['#', '//'])
+// Elasticsearch / OpenSearch 的控制台语言 es（docs/drivers/elasticsearch.md §5、§12）：Kibana Dev Tools 格式
+// （方法 路径 一行 + 可选的 JSON 请求体，# 与 // 注释，三引号字符串），高亮与补全（lang.ts），与服务端一致的切分与格式化（devtools.ts），
+// 执行前需要确认的请求（删除索引、清空、改集群设置、安全与快照写操作）。驱动特有的界面见 ui.ts。
+import { registerLanguage, pickAt } from '../registry'
+import { i18n } from '@/i18n'
+import { browseRequest, dangerOf, formatES, splitES } from './devtools'
+import { esExtension } from './lang'
+import './ui'
 
 registerLanguage('es', {
-  extension: () => [],
-  split,
-  statementAt: (text, cursor) => pickAt(split(text), text, cursor),
+  extension: (schema) => esExtension(schema),
+  split: splitES,
+  statementAt: (text, cursor) => pickAt(splitES(text), text, cursor),
+  format: formatES,
+  danger: (stmt) => {
+    const d = dangerOf(stmt)
+    return d.kind ? (i18n.global.t('es.danger.' + d.kind, { target: d.target || '*' }) as string) : ''
+  },
   example: 'GET _cat/indices?v',
+  browseTemplate: browseRequest,
 })

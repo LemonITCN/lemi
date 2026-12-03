@@ -21,7 +21,7 @@ describe('语言登记与分派', () => {
     const mysql = languageFor('sql:mysql')
     expect(mysql.sql).toBe(true)
     expect(await mysql.format!('select a from t where b = 1')).toMatch(/^SELECT\s+a\s+FROM\s+t\s+WHERE\s+b = 1$/)
-    for (const l of ['mongo', 'redis', 'es']) expect(languageFor(l).format, l).toBeUndefined()
+    for (const l of ['redis']) expect(languageFor(l).format, l).toBeUndefined()
     expect(languageFor('mongo').sql).toBeFalsy()
     const pg = languageFor('sql:postgres')
     expect(pg.sql).toBe(true)
@@ -36,7 +36,7 @@ describe('语言登记与分派', () => {
 
   it('语言扩展可以带结构快照', () => {
     expect(() => languageFor('sql:mysql').extension({ users: ['id', 'name'] })).not.toThrow()
-    expect(languageFor('redis').extension()).toEqual([])
+    expect(() => languageFor('redis').extension({ 'user:1': ['name'] })).not.toThrow()
   })
 
   it('没登记的语言按纯文本处理', () => {

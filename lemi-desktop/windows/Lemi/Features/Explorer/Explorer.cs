@@ -728,6 +728,7 @@ internal sealed class Explorer : Border
                     if (c.Env.Length > 0)
                         items.Add(K.Badge(L.T("explorer.env." + c.Env), c.Env == "prod" ? TK.Danger : c.Env == "test" ? TK.Warning : TK.Success,
                             c.Env == "prod" ? TK.DangerSoft : c.Env == "test" ? TK.WarningSoft : TK.Hover));
+                    if (c.LocalOnly) items.Add(K.Tip(K.Badge(L.T("conn.local_only"), TK.Text2, TK.Hover), L.T("conn.local_only_help")));
                     if (c.ReadOnly || c.Access == "read") items.Add(K.Tip(K.Icon("lock", 12, TK.Text3), L.T("table.readOnly")));
                     if (AppState.Health.TryGetValue(c.Id, out var h)) items.Add(K.Tip(K.Dot(Theme.Health(h), 7), L.TOr("health.status." + h, "health.status.unknown")));
                     break;

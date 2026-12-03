@@ -63,7 +63,8 @@ internal class Dialog : Window
         Body.Padding = new Thickness(18, 4, 18, 16);
         ErrorText = K.Error("");
         ErrorText.Visibility = Visibility.Collapsed;
-        ErrorText.MaxWidth = Math.Max(160, width - 320);
+        // 底部错误与按钮同一行：按钮一般不超过 200 宽，错误文字占其余部分（太窄会挤成很多行）
+        ErrorText.MaxWidth = Math.Max(200, width - 200);
         footerHost = K.Box(K.Row(8, K.Grow(ErrorText), Footer), TK.BgAlt, 0, TK.Border, new Thickness(18, 10, 18, 10), new Thickness(0, 1, 0, 0));
 
         Root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });

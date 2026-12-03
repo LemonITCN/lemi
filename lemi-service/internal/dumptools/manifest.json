@@ -75,6 +75,37 @@
     }
   ],
   "families": {
+    "mongo": {
+      "versions": [
+        {
+          "version": "100.20.1",
+          "series": "100.20",
+          "tag": "tools-mongo-100.20.1",
+          "files": {
+            "linux-amd64": {
+              "name": "mongo-tools-100.20.1-linux-amd64.tar.gz",
+              "sha256": "f2e2c44114c7c86d2282faf95ea2d58eaf1f247526e82f4190fa7f5802adf7c0"
+            },
+            "linux-arm64": {
+              "name": "mongo-tools-100.20.1-linux-arm64.tar.gz",
+              "sha256": "112a1ac91bc4d0b5b1fbf24d88d33f2fcd2c8b997a4137cd9e158fd149888443"
+            },
+            "darwin-arm64": {
+              "name": "mongo-tools-100.20.1-darwin-arm64.tar.gz",
+              "sha256": "68f57c54ab771e090918c09e72ad9d861a36bfde625296ebc66da411f4d87500"
+            },
+            "darwin-amd64": {
+              "name": "mongo-tools-100.20.1-darwin-amd64.tar.gz",
+              "sha256": "733af89cf29f113b7c1a16b42b717434f9b51a62ef4e088ba8d31a22f3fce56d"
+            },
+            "windows-amd64": {
+              "name": "mongo-tools-100.20.1-windows-amd64.tar.gz",
+              "sha256": "95e1bd3ecd9c0d349cc0e8e31853079ff16ed3b462a92a5e5307f985ebbce01a"
+            }
+          }
+        }
+      ]
+    },
     "postgres": {
       "versions": []
     }

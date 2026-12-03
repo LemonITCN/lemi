@@ -16,23 +16,49 @@ internal sealed class SettingsWindow : Dialog
     private string wsId;
     private readonly Region nav, body;
 
-    internal sealed record Page(string Id, string Label, string Icon, string Group, bool PerServer, Func<SettingsWindow, FrameworkElement> Build, bool Available = true);
+    /// <summary>
+    /// 设置的一页（同网页版 SettingsPage）。Group：client（本机客户端）、account（当前服务器上的账号）、workspace（当前工作空间，
+    /// MinRole 为需要的最低角色）、admin（实例管理员才有）、about。同组按 Order 排。功能模块用 AddPage 加页（Modules.RegisterAll）。
+    /// </summary>
+    internal sealed record Page(string Id, string Label, string Icon, string Group, bool PerServer, Func<SettingsWindow, FrameworkElement> Build,
+        bool Available = true, int Order = 0, string? MinRole = null);
 
     public static readonly List<Page> Pages = new()
     {
-        new("general", "client.settings.general", "settings", "client", false, w => w.GeneralPage()),
-        new("editor", "client.settings.editor", "code", "client", false, w => w.EditorPage()),
-        new("grid", "client.settings.grid", "table", "client", false, w => w.GridPage()),
-        new("service", "service.title", "globe", "client", false, w => new ServicePage()),
-        new("account", "settings.account", "user", "server", true, w => w.AccountPage()),
-        new("security", "settings.security", "shield", "server", true, w => w.SecurityPage()),
-        new("workspace", "settings.workspace", "folder", "server", true, w => w.WorkspacePage()),
-        new("members", "settings.members", "users", "server", true, w => w.MembersPage()),
-        // 第二轮：实例管理、审计、模型供应商、MCP、通知与存储目标
-        new("admin-users", "settings.users", "users", "admin", true, _ => new Border(), false),
-        new("admin-system", "settings.system", "server", "admin", true, _ => new Border(), false),
-        new("about", "settings.about", "info", "about", false, w => w.AboutPage()),
+        new("general", "client.settings.general", "settings", "client", false, w => w.GeneralPage(), Order: 10),
+        new("editor", "client.settings.editor", "code", "client", false, w => w.EditorPage(), Order: 20),
+        new("grid", "client.settings.grid", "table", "client", false, w => w.GridPage(), Order: 30),
+        new("service", "service.title", "globe", "client", false, w => new ServicePage(), Order: 40),
+        new("account", "settings.account", "user", "account", true, w => w.AccountPage(), Order: 10),
+        new("security", "settings.security", "shield", "account", true, w => w.SecurityPage(), Order: 20),
+        new("workspace", "settings.workspace", "folder", "workspace", true, w => w.WorkspacePage(), Order: 10, MinRole: "viewer"),
+        new("members", "settings.members", "users", "workspace", true, w => w.MembersPage(), Order: 20, MinRole: "viewer"),
+        new("about", "settings.about", "info", "about", false, w => w.AboutPage(), Order: 99),
     };
+
+    /// <summary>功能模块加设置页（同一 Id 只保留后加的）</summary>
+    public static void AddPage(Page p)
+    {
+        Pages.RemoveAll(x => x.Id == p.Id);
+        Pages.Add(p);
+    }
+
+    /// <summary>页面里用：当前选中的服务器与工作空间</summary>
+    public ServerInfo? CurrentServer => Server;
+    public WorkspaceInfo? CurrentWs => Ws;
+
+    /// <summary>这一页在当前服务器 / 空间 / 角色下能不能看</summary>
+    private bool Visible(Page p)
+    {
+        if (!p.Available) return false;
+        switch (p.Group)
+        {
+            case "account": return Server is { Connected: true } && !(p.Id == "security" && Server.IsLocal);
+            case "workspace": return Server is { Connected: true } && Ws != null && (p.MinRole == null || Ws.AtLeast(p.MinRole));
+            case "admin": return Server is { Connected: true, IsAdmin: true };
+            default: return true;
+        }
+    }
 
     public static void Open(string page = "general", string? server = null, string? ws = null)
     {
@@ -111,8 +137,9 @@ internal sealed class SettingsWindow : Dialog
             b.Click += () => Go(p.Id);
             return b;
         }
+        IEnumerable<Page> Of(string group) => Pages.Where(p => p.Group == group && Visible(p)).OrderBy(p => p.Order);
         Group(L.T("win.settings.client"));
-        foreach (var p in Pages.Where(p => p.Group == "client" && p.Available)) col.Children.Add(Item(p));
+        foreach (var p in Of("client")) col.Children.Add(Item(p));
         Group(L.T("client.settings.servers"));
         var servers = AppState.Servers.Where(s => s.Connected).ToList();
         if (servers.Count > 1)
@@ -121,19 +148,35 @@ internal sealed class SettingsWindow : Dialog
             cb.Margin = new Thickness(12, 2, 12, 6);
             col.Children.Add(cb);
         }
-        foreach (var p in Pages.Where(p => p.Group == "server" && p.Available))
+        Group(L.T("settings.groupAccount"));
+        foreach (var p in Of("account")) col.Children.Add(Item(p));
+        var wsPages = Of("workspace").ToList();
+        if (wsPages.Count > 0)
         {
-            if (p.Id == "security" && Server?.IsLocal == true) continue;
-            col.Children.Add(Item(p));
+            Group(L.T("settings.groupWorkspace"));
+            var spaces = Server?.Workspaces ?? new List<WorkspaceInfo>();
+            if (spaces.Count > 1)
+            {
+                var cb = K.Combo(spaces.Select(w => (w.Id, w.Name)), Ws?.Id ?? "", v => Go(page, null, v), 180);
+                cb.Margin = new Thickness(12, 2, 12, 6);
+                col.Children.Add(cb);
+            }
+            foreach (var p in wsPages) col.Children.Add(Item(p));
+        }
+        var adminPages = Of("admin").ToList();
+        if (adminPages.Count > 0)
+        {
+            Group(L.T("settings.groupAdmin"));
+            foreach (var p in adminPages) col.Children.Add(Item(p));
         }
         Group(L.T("settings.about"));
-        foreach (var p in Pages.Where(p => p.Group == "about")) col.Children.Add(Item(p));
+        foreach (var p in Of("about")) col.Children.Add(Item(p));
         return K.Scroll(col);
     }
 
     private UIElement BuildBody()
     {
-        var p = Pages.FirstOrDefault(x => x.Id == page && x.Available) ?? Pages[0];
+        var p = Pages.FirstOrDefault(x => x.Id == page && Visible(x)) ?? Pages[0];
         FrameworkElement content;
         try { content = p.Build(this); }
         catch (Exception e) { content = K.Error(Errors.Text(e)); }
@@ -214,7 +257,85 @@ internal sealed class SettingsWindow : Dialog
             K.FormRow(L.T("client.about.data_dir"), K.Row(6, K.Selectable(Core.DataDir, 12, TK.Text, mono: true),
                 K.IconButton("folder", L.T("client.about.open_data_dir"), () => MainWindow.OpenUrl(Core.DataDir), 13, 22))),
             K.Gap(8),
-            K.Row(8, K.Button(L.T("client.about.diagnostics"), Diagnostics.Show, "pulse"), K.Button(L.T("win.menu.website"), () => MainWindow.OpenUrl("https://github.com/LemonITCN/lemi"), "external-link")));
+            K.Row(8, K.Button(L.T("client.about.diagnostics"), Diagnostics.Show, "pulse"), K.Button(L.T("win.menu.website"), () => MainWindow.OpenUrl("https://github.com/LemonITCN/lemi"), "external-link")),
+            K.Gap(20),
+            UpdateSection());
+    }
+
+    /// <summary>
+    /// 在线升级（§11.4）：打开时按设置自动检查一次；「检查更新」联网查询；有新版本显示版本、时间、更新内容与发布页；
+    /// 能安装时「下载并安装」（进度可取消、验签失败醒目提示），下载好后「安装并重启」（先做退出确认，再交给核心）。
+    /// </summary>
+    private FrameworkElement UpdateSection()
+    {
+        if (Settings.Data.Bool("check_update", true) && !Updates.Checking) Ui.Run(() => Updates.Check(false));
+        var region = new Region(() =>
+        {
+            var last = Updates.Last;
+            var col = K.Col(8);
+            var check = K.Button(L.T("menu.check_update").TrimEnd('…', '.'), () => Ui.Run(() => Updates.Check(true)), "refresh");
+            check.IsEnabled = !Updates.Checking && !Updates.Downloading;
+            var head = K.Row(8, K.Semi(L.T("client.update.current", "version", AppInfo.Version), 12.5), K.Spacer(), Updates.Checking ? K.Row(6, K.Spin(12), K.Muted(L.T("client.update.checking"))) : null, check);
+            col.Children.Add(head);
+            if (Updates.CheckError.Length > 0) col.Children.Add(K.Error(L.T("client.update.failed", "error", Updates.CheckError)));
+            if (last == null) return col;
+            if (!last.Bool("newer"))
+            {
+                if (last.Str("latest").Length > 0) col.Children.Add(K.Row(6, K.Icon("check", 14, TK.Success), K.Text(L.T("client.update.latest"), 12.5, TK.Text2)));
+                if (last.Num("checked_at") > 0) col.Children.Add(K.Faint(L.T("client.update.last_checked", "time", Fmt.Time(last.Num("checked_at"))), 11.5));
+                if (last.Str("error").Length > 0 && Updates.CheckError.Length == 0) col.Children.Add(K.Faint(L.T("client.update.failed", "error", last.Str("error")), 11.5, true));
+                return col;
+            }
+            // 有新版本
+            var title = K.Row(8, K.Icon("download", 15, TK.Accent), K.Semi(L.T("client.update.available", "version", last.Str("latest")), 13),
+                last.Num("published_at") > 0 ? K.Faint(Fmt.Time(last.Num("published_at")), 11.5) : null, K.Spacer(),
+                last.Str("url").Length > 0 ? K.Link(L.T("client.update.view_release"), () => MainWindow.OpenUrl(last.Str("url"))) : null);
+            col.Children.Add(title);
+            if (last.Str("notes").Length > 0)
+            {
+                var md = new MarkdownView { BaseSize = 12.5 };
+                md.SetMarkdown(last.Str("notes"));
+                var notes = K.Box(K.Scroll(K.Pad(md, 10)), TK.BgAlt, 6, TK.Border);
+                notes.MaxHeight = 260;
+                col.Children.Add(K.Col(4, K.Faint(L.T("client.update.notes"), 11.5), notes));
+            }
+            if (!last.Bool("can_install"))
+            {
+                col.Children.Add(K.Text(L.T("client.update.cannot_install", "reason", last.Str("reason")), 12, TK.Warning, wrap: true));
+                return col;
+            }
+            if (Updates.BadSignature)
+                col.Children.Add(K.Box(K.Row(8, K.Icon("warning", 16, TK.Danger), K.Grow(K.Text(L.T("client.update.verify_failed"), 12.5, TK.Danger, FontWeights.SemiBold, wrap: true))),
+                    TK.DangerSoft, 6, null, new Thickness(12, 8, 12, 8)));
+            if (Updates.DownloadError.Length > 0) col.Children.Add(K.Error(L.T("client.update.download_failed", "error", Updates.DownloadError)));
+            if (Updates.ManualCommand.Length > 0)
+            {
+                col.Children.Add(K.Text(L.T("client.update.manual_title"), 12.5, TK.Text, FontWeights.SemiBold));
+                col.Children.Add(K.Text(L.T("client.update.manual_hint"), 12, TK.Text2, wrap: true));
+                col.Children.Add(K.Row(6, K.Grow(K.Selectable(Updates.ManualCommand, 12, TK.Text, mono: true)),
+                    K.Button(L.T("client.update.copy_command"), () => { if (Clipboard2.SetText(Updates.ManualCommand)) Toast.Success(L.T("common.copied")); }, "copy")));
+                return col;
+            }
+            if (Updates.Downloading)
+            {
+                var pct = Updates.Total > 0 ? Math.Floor(Updates.Done * 100 / Updates.Total) : 0;
+                var bar = new ProgressBar { Height = 4, Maximum = 100, Value = pct, IsIndeterminate = Updates.Total <= 0, Width = 280 };
+                col.Children.Add(K.Row(10, K.Text(L.T("client.update.downloading", "percent", pct), 12, TK.Text2), bar,
+                    K.Button(L.T("client.update.cancel"), Updates.Cancel, kind: BtnKind.Ghost)));
+                return col;
+            }
+            if (Updates.DownloadedPath.Length > 0)
+            {
+                if (last.Str("action") == "manual")
+                    col.Children.Add(K.Left(K.Primary(L.T("client.update.download"), () => Ui.Run(Updates.Apply), "download")));
+                else
+                    col.Children.Add(K.Row(8, K.Primary(L.T("client.update.install_restart"), () => Ui.Run(Updates.Apply), "refresh"), K.Info(L.T("client.update.quit_notice"))));
+                return col;
+            }
+            col.Children.Add(K.Left(K.Primary(L.T("client.update.download"), () => Ui.Run(Updates.Download), "download")));
+            return col;
+        }).On(Updates.Changed);
+        return K.Section(L.T("win.update.title"), region);
     }
 
     // ================= 服务器页（与网页版设置相同的接口） =================
@@ -274,8 +395,11 @@ internal sealed class SettingsWindow : Dialog
                 foreach (var x in r.ArrOrEmpty("sessions").Objs())
                 {
                     var key = x.Str("key");
-                    var name = x.Str("client_name").Length > 0 ? x.Str("client_name") : Device(x.Str("ua"));
-                    var row = K.Row(10, K.Icon(x.Str("client_kind") == "desktop" || name.StartsWith("Lemi", StringComparison.Ordinal) ? "monitor" : "globe", 14, TK.Text2),
+                    // Lemi 客户端登录的会话带 client: {kind, name, platform, version}（desktop.md §6），显示成「Lemi 客户端 · 主机名」
+                    var client = x.Obj("client");
+                    var desktop = client?.Str("kind") == "desktop";
+                    var name = desktop ? L.T("settings.desktopClient", "name", client!.Str("name").Length > 0 ? client.Str("name") : "-") : Device(x.Str("ua"));
+                    var row = K.Row(10, K.Icon(desktop ? "monitor" : "globe", 14, TK.Text2),
                         K.Grow(K.Col(1, K.Row(6, K.Text(name, 12.5, TK.Text), x.Bool("current") ? K.Badge(L.T("settings.thisDevice"), TK.Accent, TK.AccentSoft) : null),
                             K.Faint(x.Str("ip") + " · " + Fmt.Relative(x.Num("last_seen_at")), 11))),
                         x.Bool("current") ? null : K.Button(L.T("settings.signOut"), () => Ui.Run(async () =>
@@ -373,7 +497,7 @@ internal sealed class SettingsWindow : Dialog
             col.Children.Add(K.Section(L.T("settings.wsBasic"),
                 K.FormRow(L.T("common.name"), K.Width(name, 300)),
                 K.FormRow(L.T("common.description"), K.Width(desc, 420)),
-                K.FormRow(L.T("settings.myRole"), K.Text(L.T("settings.roles." + (w.MyRole.Length > 0 ? w.MyRole : "admin")), 12.5)),
+                K.FormRow(L.T("settings.myRole"), K.Text(L.T("settings.roles." + (w.MyRole.Length > 0 ? w.MyRole : "none")), 12.5)),
                 admin ? K.Left(K.Primary(L.T("common.save"), () => Ui.Run(async () =>
                 {
                     try
@@ -387,7 +511,8 @@ internal sealed class SettingsWindow : Dialog
         }
         col.Children.Add(K.Section(L.T("settings.wsNew"), K.Text(L.T("settings.wsNewHint"), 12, TK.Text2, wrap: true),
             K.Left(K.Button(L.T("settings.wsNew"), () => Ui.Run(async () => { await CreateWorkspace(s); nav.Refresh(); body.Refresh(); }), "plus"))));
-        if (w != null && w.AtLeast("owner"))
+        // 删除空间：空间所有者或实例管理员（同网页版）
+        if (w != null && (w.MyRole == "owner" || s.IsAdmin))
             col.Children.Add(K.Section(L.T("settings.wsDelete"), K.Text(L.T("settings.wsDeleteHint"), 12, TK.Text2, wrap: true),
                 K.Left(K.Button(L.T("settings.wsDelete"), () => Ui.Run(async () =>
                 {
@@ -427,7 +552,9 @@ internal sealed class SettingsWindow : Dialog
             {
                 var uid = m.Str("user_id");
                 var self = uid == s.BootUser.Str("id");
-                var role = K.Combo(roles.Select(x => (x, L.T("settings.roles." + x))), m.Str("role"), v => Ui.Run(async () =>
+                // 「所有者」只有空间所有者或实例管理员能给（同网页版）
+                var canOwner = w.MyRole == "owner" || s.IsAdmin;
+                var role = K.Combo(roles.Where(x => x != "owner" || canOwner || m.Str("role") == "owner").Select(x => (x, L.T("settings.roles." + x))), m.Str("role"), v => Ui.Run(async () =>
                 {
                     try { Render((await Core.Put(s.Id, $"/workspaces/{w.Id}/members/{uid}", Json.O("role", v))).ArrOrEmpty("members").Objs().ToList()); }
                     catch (Exception e) { Toast.Error(e); await Load(); }
@@ -455,7 +582,10 @@ internal sealed class SettingsWindow : Dialog
         }
         Ui.Run(Load);
         var add = admin ? K.Button(L.T("settings.addMember"), () => Ui.Run(async () => { await AddMember(s, w); await Load(); }), "plus") : null;
-        return K.Col(10, K.Text(L.T("settings.membersHint"), 12, TK.Text2, wrap: true), add == null ? null : K.Left(add), list);
+        // 角色说明（同网页版）
+        var desc = K.Col(4, roles.Select(r => (UIElement)K.Row(6, K.Text(L.T("settings.roles." + r), 12, TK.Text, FontWeights.SemiBold), K.Grow(K.Text(L.T("settings.roleDesc." + r), 12, TK.Text2, wrap: true)))).ToArray());
+        return K.Col(10, K.Text(L.T("settings.membersHint"), 12, TK.Text2, wrap: true), add == null ? null : K.Left(add), list,
+            K.Section(L.T("settings.rolesTitle"), desc));
     }
 
     private static async Task AddMember(ServerInfo s, WorkspaceInfo w)

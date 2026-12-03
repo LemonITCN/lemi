@@ -17,9 +17,30 @@ internal sealed class FormView : Border
     private readonly string? group;
     public readonly JObj Values;
     private readonly Flex col = new() { Horizontal = false, Spacing = 0 };
-    public double LabelWidth = 132;
-    /// <summary>页面自己渲染的字段（例如 SQLite 文件选择）：返回 null 表示按通用方式渲染</summary>
-    public Func<FormField, FrameworkElement?>? Custom;
+    private double labelWidth = 132;
+    private Func<FormField, FrameworkElement?>? custom;
+
+    /// <summary>标签列宽度（设置后重新排版：构造函数里已经排过一次，对象初始化器里的设置要在这里生效）</summary>
+    public double LabelWidth
+    {
+        get => labelWidth;
+        set
+        {
+            labelWidth = value;
+            Build();
+        }
+    }
+
+    /// <summary>页面自己渲染的字段（例如 SQLite 文件选择）：返回 null 表示按通用方式渲染；设置后重新排版</summary>
+    public Func<FormField, FrameworkElement?>? Custom
+    {
+        get => custom;
+        set
+        {
+            custom = value;
+            Build();
+        }
+    }
     public event Action<string>? Changed;
 
     public FormView(IEnumerable<FormField> fields, JObj values, IEnumerable<string>? secretsSet = null, string? group = null, bool applyDefaults = true)
@@ -55,10 +76,10 @@ internal sealed class FormView : Border
         foreach (var f in fields)
         {
             if (!InGroup(f) || !Visible(f)) continue;
-            var custom = Custom?.Invoke(f);
-            if (custom != null)
+            var own = Custom?.Invoke(f);
+            if (own != null)
             {
-                col.Children.Add(K.FormRow(f.DisplayLabel, custom, f.DisplayHelp.Length > 0 ? f.DisplayHelp : null, LabelWidth, top: true));
+                col.Children.Add(K.FormRow(f.DisplayLabel, own, f.DisplayHelp.Length > 0 ? f.DisplayHelp : null, LabelWidth, top: true));
                 continue;
             }
             if (f.Type == "bool")

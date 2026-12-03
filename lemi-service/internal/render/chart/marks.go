@@ -69,6 +69,7 @@ func (c *cart) seriesStat(s *series, kind string) stat {
 }
 
 func (c *cart) drawMarks() {
+	c.mlLabels, c.pinBoxes = nil, nil
 	for _, s := range c.series {
 		if ma := getObj(s.opt, "markArea"); ma != nil {
 			c.drawMarkArea(s, ma)
@@ -80,6 +81,99 @@ func (c *cart) drawMarks() {
 			c.drawMarkPoint(s, mp)
 		}
 	}
+	c.placeMarkLabels()
+}
+
+// placeMarkLabels 把标记线的标签放到标签层（压在标记点上面）；末端标签碰到标记点的气球时挪到气球右侧，
+// 右侧放不下时改放到线的上方、气球左侧。
+func (c *cart) placeMarkLabels() {
+	r := c.r
+	for _, ml := range c.mlLabels {
+		t := ml.t
+		if ml.end {
+			for _, pb := range c.pinBoxes {
+				x0, y0, w, h := r.m.TextBox(t)
+				if x0 > pb[2] || x0+w < pb[0] || y0 > pb[3] || y0+h < pb[1] {
+					continue
+				}
+				if pb[2]+3+w <= r.w-2 {
+					t.X = pb[2] + 3
+				} else {
+					t.X, t.Y, t.Anchor, t.Baseline = pb[0]-3, ml.y-3, "end", "bottom"
+				}
+			}
+		}
+		r.labels = append(r.labels, t)
+	}
+}
+
+// markLabelText 标记线一个数据项的标签文字与字号；不显示时返回空。
+func (c *cart) markLabelText(s *series, ml, lo obj, value float64) (string, obj) {
+	lb := mergeObj(getObj(ml, "label"), getObj(lo, "label"))
+	if !getBool(lb, true, "show") {
+		return "", lb
+	}
+	cval := c.r.markVal(s, c.valAxisOf(s), value)
+	if f, ok := lb["formatter"].(string); ok {
+		return applyTpl(f, tplCtx{a: s.name, b: getStr(lo, "", "name"), c: cval}), lb
+	}
+	return cval, lb
+}
+
+// markLineRoom 估算标记线末端标签要占的位置（布局时给 grid 留出来，免得被画布边缘裁掉）：
+// 横线的标签在绘图区右侧，竖线的在上方。返回右侧与上方需要的宽、高（从绘图区边缘算起）。
+func (c *cart) markLineRoom() (right, top float64) {
+	r := c.r
+	pins := false
+	for _, s := range c.series {
+		if mp := getObj(s.opt, "markPoint"); mp != nil && len(asArr(mp["data"])) > 0 && getStr(mp, "pin", "symbol") == "pin" {
+			pins = true
+		}
+		ml := getObj(s.opt, "markLine")
+		if ml == nil {
+			continue
+		}
+		_, _, baseY := c.axesOf(s)
+		for _, d := range asArr(ml["data"]) {
+			if len(asArr(d)) >= 2 {
+				continue // 两点连线：标签跟着线走
+			}
+			o := asObj(d)
+			if o == nil {
+				continue
+			}
+			value, vertical := math.NaN(), false
+			if t := getStr(o, "", "type"); t != "" {
+				st := c.seriesStat(s, t)
+				if !st.ok {
+					continue
+				}
+				value = st.val
+				vertical = baseY && st.item == nil
+			} else if xv, ok := o["xAxis"]; ok && !has(o, "yAxis") {
+				value = c.xa(s).def.resolve(xv)
+				vertical = true
+			} else if yv, ok := o["yAxis"]; ok {
+				value = c.ya(s).def.resolve(yv)
+			} else {
+				value = numOrNaN(o["value"])
+			}
+			text, lb := c.markLabelText(s, ml, o, value)
+			if text == "" || getStr(lb, "end", "position") != "end" {
+				continue
+			}
+			size, _, _ := textStyle(lb, 12, "", false)
+			if vertical {
+				top = math.Max(top, r.lineH(size)*float64(len(scene.Lines(text)))+8)
+			} else {
+				right = math.Max(right, r.m.TextWidth(text, scene.Font{Size: size})+8)
+			}
+		}
+	}
+	if right > 0 && pins {
+		right += 50*0.32 + 3 // 末端可能有标记点的气球，标签要挪到气球右侧
+	}
+	return right, top
 }
 
 // markPos 把标记的一个端点（{type}、{coord}、{xAxis, yAxis}）换成像素坐标。
@@ -224,17 +318,8 @@ func (c *cart) drawMarkLine(s *series, ml obj) {
 			}
 		}
 		// 标签
-		lb := mergeObj(getObj(ml, "label"), getObj(lo, "label"))
-		if !getBool(lb, true, "show") {
-			continue
-		}
-		name := getStr(lo, "", "name")
-		cval := fmtNum(roundTo(value, 2))
-		if f, ok := lb["formatter"].(string); ok {
-			label = applyTpl(f, tplCtx{a: s.name, b: name, c: cval})
-		} else {
-			label = cval
-		}
+		var lb obj
+		label, lb = c.markLabelText(s, ml, lo, value)
 		if label == "" {
 			continue
 		}
@@ -256,9 +341,18 @@ func (c *cart) drawMarkLine(s *series, ml obj) {
 			if math.Abs(math.Sin(ang)) > 0.7 {
 				t.Baseline = map[bool]string{true: "top", false: "bottom"}[math.Sin(ang) > 0]
 			}
+			c.mlLabels = append(c.mlLabels, markLabel{t: t, end: math.Abs(math.Cos(ang)) > 0.7, y: y2})
+			continue
 		}
-		r.marks = append(r.marks, t)
+		c.mlLabels = append(c.mlLabels, markLabel{t: t})
 	}
+}
+
+// markLabel 是一个待放置的标记线标签；end 为横线末端的标签（会避让标记点）。
+type markLabel struct {
+	t   *scene.Text
+	end bool
+	y   float64
 }
 
 func anchorFor(ang float64) string {
@@ -306,7 +400,7 @@ func (c *cart) drawMarkPoint(s *series, mp obj) {
 			col = color
 		}
 		name := getStr(o, "", "name")
-		cval := fmtNum(roundTo(value, 2))
+		cval := r.markVal(s, c.valAxisOf(s), value)
 		lb := mergeObj(getObj(mp, "label"), getObj(o, "label"))
 		text := cval
 		if f, ok := lb["formatter"].(string); ok {
@@ -317,12 +411,13 @@ func (c *cart) drawMarkPoint(s *series, mp obj) {
 		if sym == "pin" {
 			el = &scene.Path{D: pinPath(x, y, sz).D, Fill: col}
 			tx, ty, room = pinCenter(x, y, sz)
+			c.pinBoxes = append(c.pinBoxes, [4]float64{tx - room, ty - room, tx + room, y})
 			room *= 2
 		} else {
 			el = symbolItem(sym, x, y, sz, sz, col, r.th.Bg, 1)
 			tx, ty, room = x, y, sz
 		}
-		tip := r.sc.AddTip(scene.Tip{Title: s.name, Rows: []scene.TipRow{{Color: col, Label: name, Value: cval}}})
+		tip := r.sc.AddTip(scene.Tip{Title: s.name, Rows: []scene.TipRow{{Color: col, Label: name, Value: r.tipTpl(s, r.valFmt(s, c.valAxisOf(s), true).one(value))}}})
 		setTip(el, tip)
 		r.marks = append(r.marks, el)
 		if getBool(lb, true, "show") && text != "" {

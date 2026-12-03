@@ -27,6 +27,8 @@ internal sealed class ErdTab : TabPage
     private readonly TranslateTransform pan = new();
     private JObj nodes = new();
     private JArr fkList = new();
+    /// <summary>render.erd 返回的外键（补齐了 from_y、to_y、nullable、label），拖动时原样交给 render.erd_edges（§8.6）</summary>
+    private JArr edgeFks = new();
     private Region side = null!;
     private readonly TextBlock statusText = K.Faint("");
     private string filter = "";
@@ -156,6 +158,7 @@ internal sealed class ErdTab : TabPage
             var r = await Core.Obj("render.erd", p);
             if (seq != renderSeq) return;
             nodes = r.ObjOrEmpty("nodes");
+            edgeFks = r.Arr("fks") ?? fkList;
             view.Offsets.Clear();
             view.EdgesOverride = null;
             view.Scene = r.Obj("scene");
@@ -322,7 +325,7 @@ internal sealed class ErdTab : TabPage
     {
         try
         {
-            var r = await Core.Obj("render.erd_edges", Json.O("nodes", MovedNodes(id, off), "fks", fkList, "theme", Theme.ThemeName));
+            var r = await Core.Obj("render.erd_edges", Json.O("nodes", MovedNodes(id, off), "fks", edgeFks, "theme", Theme.ThemeName));
             if (dragId == id) view.EdgesOverride = r.Obj("scene");
             view.InvalidateVisual();
         }

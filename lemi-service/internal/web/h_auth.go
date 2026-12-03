@@ -82,7 +82,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) error {
 		want = s.SetupToken()
 	}
 	if want == "" || subtle.ConstantTimeCompare([]byte(strings.TrimSpace(req.Token)), []byte(want)) != 1 {
-		s.AuditR(r, audit.Entry{Action: "setup.bad_token", OK: false, Source: audit.SrcSystem}, nil)
+		s.AuditR(r, audit.Entry{Action: "setup.bad_token", OK: false, Error: "初始化令牌不正确", Source: audit.SrcSystem}, nil)
 		time.Sleep(time.Second)
 		return apperr.New(403, "bad_setup_token", "初始化令牌不正确（见服务启动时的控制台输出或数据目录里的 setup-token 文件）")
 	}

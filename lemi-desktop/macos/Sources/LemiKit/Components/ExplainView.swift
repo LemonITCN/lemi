@@ -1,96 +1,33 @@
 import AppKit
 
-/// 执行计划树：/sessions/{sid}/explain 的返回 {format: json|table, result}。
-/// MySQL 的 JSON 计划与 SQLite 的 QUERY PLAN 都画成树，全表扫描、临时表、文件排序标出来；也可以切回原始内容（同网页版 ExplainTree）。
+/// 执行计划树（docs/desktop.md §8.11）：/sessions/{sid}/explain 的返回 {format, result} 交给核心 explain.parse，
+/// 得到统一的节点列表（MySQL JSON / 传统表格、SQLite QUERY PLAN、PostgreSQL JSON，含 ANALYZE 的实际行数与耗时），
+/// 画成树：全表扫描、临时表、文件排序、估算偏差等标出来；也可以切回原始内容（同网页版 ExplainTree）。
 final class PlanNode {
-    var kind: String
-    var label: String
-    var access: String?
-    var stats: [(String, String)] = []
-    var condition: String?
-    var warn: [String] = []
+    let j: JSON
     var children: [PlanNode] = []
-    init(kind: String, label: String) { self.kind = kind; self.label = label }
-}
-
-enum ExplainParser {
-    static let ops = ["ordering_operation": "ORDER BY", "grouping_operation": "GROUP BY", "duplicates_removal": "DISTINCT", "windowing": "WINDOW",
-                      "nested_loop": "NESTED LOOP", "union_result": "UNION", "buffer_result": "BUFFER"]
-
-    static func tableNode(_ t: JSON) -> PlanNode {
-        let n = PlanNode(kind: "table", label: t["table_name"].string ?? "?")
-        n.access = t["access_type"].string
-        if let k = t["key"].string { n.stats.append(("key", k + (t["used_key_parts"].isArray ? "(\(t["used_key_parts"].stringArray.joined(separator: ", ")))" : ""))) } else if !t["possible_keys"].arrayValue.isEmpty {
-            n.stats.append(("possible_keys", t["possible_keys"].stringArray.joined(separator: ", ")))
-        }
-        if !t["ref"].arrayValue.isEmpty { n.stats.append(("ref", t["ref"].stringArray.joined(separator: ", "))) }
-        if !t["rows_examined_per_scan"].isNull { n.stats.append(("rows", t["rows_examined_per_scan"].str)) }
-        if !t["filtered"].isNull { n.stats.append(("filtered", t["filtered"].str + "%")) }
-        if let c = t["cost_info"]["prefix_cost"].string ?? (t["cost_info"]["prefix_cost"].isNull ? nil : t["cost_info"]["prefix_cost"].str) { n.stats.append(("cost", c)) }
-        if t["using_index"].boolValue { n.stats.append(("using_index", "")) }
-        n.condition = t["attached_condition"].string
-        if n.access == "ALL" { n.warn.append("full_scan") }
-        if n.access == "index" && t["attached_condition"].isNull && !t["using_index"].boolValue { n.warn.append("full_index") }
-        if t["materialized_from_subquery"]["query_block"].isObject { n.children.append(queryBlock(t["materialized_from_subquery"]["query_block"])) }
-        for k in ["attached_subqueries", "optimized_away_subqueries"] {
-            for q in t[k].arrayValue where q["query_block"].isObject { n.children.append(queryBlock(q["query_block"])) }
-        }
-        return n
+    init(_ j: JSON) { self.j = j }
+    var kind: String { j["kind"].str }
+    var label: String { j["label"].str }
+    var access: String? { j["access"].string }
+    var detail: String? { j["detail"].string.flatMap { $0.isEmpty ? nil : $0 } }
+    var warnings: [String] { j["warnings"].isArray ? j["warnings"].stringArray : (j["warning"].string.map { [$0] } ?? []) }
+    /// 显示用的 [键, 值]：核心给的 stats，再补上实际行数与耗时（ANALYZE 时才有）
+    var stats: [(String, String)] {
+        var out = j["stats"].arrayValue.map { ($0[0].str, $0[1].isNull ? "" : $0[1].str) }
+        if let a = j["actual_rows"].double { out.append(("actual_rows", Format.count(Int(a)))) }
+        if let t = j["time_ms"].double { out.append(("time_ms", t < 10 ? String(format: "%.2f ms", t) : String(format: "%.0f ms", t))) }
+        return out
     }
 
-    static func expand(_ o: JSON, into: inout [PlanNode]) {
-        guard o.isObject else { return }
-        if o["table"].isObject { into.append(tableNode(o["table"])) }
-        if let nl = o["nested_loop"].array {
-            let n = PlanNode(kind: "nested_loop", label: ops["nested_loop"]!)
-            for x in nl { expand(x, into: &n.children) }
-            into.append(n)
-        }
-        for k in ["ordering_operation", "grouping_operation", "duplicates_removal", "windowing", "buffer_result"] {
-            let v = o[k]
-            guard v.isObject else { continue }
-            let n = PlanNode(kind: k, label: ops[k]!)
-            if v["using_temporary_table"].boolValue { n.warn.append("temporary") }
-            if v["using_filesort"].boolValue { n.warn.append("filesort") }
-            expand(v, into: &n.children)
-            into.append(n)
-        }
-        if o["union_result"].isObject {
-            let u = o["union_result"]
-            let n = PlanNode(kind: "union_result", label: ops["union_result"]! + (u["table_name"].string.map { " " + $0 } ?? ""))
-            if u["using_temporary_table"].boolValue { n.warn = ["temporary"] }
-            for q in u["query_specifications"].arrayValue where q["query_block"].isObject { n.children.append(queryBlock(q["query_block"])) }
-            into.append(n)
-        }
-        for k in ["optimized_away_subqueries", "select_list_subqueries", "having_subqueries"] {
-            for q in o[k].arrayValue where q["query_block"].isObject { into.append(queryBlock(q["query_block"])) }
-        }
-    }
-
-    static func queryBlock(_ qb: JSON) -> PlanNode {
-        let n = PlanNode(kind: "query_block", label: qb["select_id"].isNull ? "QUERY" : "SELECT #" + qb["select_id"].str)
-        if !qb["cost_info"]["query_cost"].isNull { n.stats.append(("cost", qb["cost_info"]["query_cost"].str)) }
-        if let m = qb["message"].string { n.stats.append(("message", m)) }
-        expand(qb, into: &n.children)
-        return n
-    }
-
-    static func mysql(_ text: String) -> PlanNode? {
-        guard let j = try? JSON.parse(text), j["query_block"].isObject else { return nil }
-        return queryBlock(j["query_block"])
-    }
-
-    static func sqlite(_ rows: [[JSON]]) -> [PlanNode] {
-        var byId: [String: PlanNode] = [:]
+    /// 核心按深度优先先序给出节点（parent 为父节点 id，根为 0），这里还原成树。
+    static func tree(_ nodes: [JSON]) -> [PlanNode] {
+        var byID: [Int: PlanNode] = [:]
         var roots: [PlanNode] = []
-        for r in rows {
-            let id = r.count > 0 ? r[0].str : "", parent = r.count > 1 ? r[1].str : "", detail = r.count > 3 ? r[3].str : ""
-            let n = PlanNode(kind: "step", label: detail)
-            let up = detail.uppercased()
-            if up.hasPrefix("SCAN") && !(up.contains("USING") && up.contains("INDEX")) { n.warn = ["full_scan"] }
-            if up.contains("USE TEMP B-TREE") { n.warn.append("temporary") }
-            byId[id] = n
-            if let p = byId[parent], parent != "0" { p.children.append(n) } else { roots.append(n) }
+        for n in nodes {
+            let p = PlanNode(n)
+            byID[n["id"].intValue] = p
+            if let parent = byID[n["parent"].intValue], n["parent"].intValue != 0 { parent.children.append(p) } else { roots.append(p) }
         }
         return roots
     }
@@ -102,20 +39,10 @@ final class ExplainView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
     private let modeSeg = SegmentBar(items: [tr("explain.tree"), tr("explain.raw")])
     private var roots: [PlanNode] = []
     private let scroll = NSScrollView()
+    private let empty = NSTextField.secondary("")
 
     init(format: String, result: JSON, language: String) {
         super.init(frame: .zero)
-        let rows = result["rows"].arrayValue.map { $0.arrayValue }
-        if format == "json" {
-            let s = rows.first?.first?.str ?? ""
-            if let p = ExplainParser.mysql(s) { roots = [p] }
-            raw.string = (try? JSON.parse(s).pretty()) ?? s
-            raw.language = "es"
-        } else {
-            roots = ExplainParser.sqlite(rows)
-            raw.string = rows.map { $0.map { $0.isNull ? "NULL" : $0.str }.joined(separator: "  ") }.joined(separator: "\n")
-            raw.language = language
-        }
         let col = NSTableColumn(identifier: .init("n"))
         col.resizingMask = .autoresizingMask
         outline.addTableColumn(col)
@@ -126,6 +53,7 @@ final class ExplainView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
         outline.dataSource = self
         outline.delegate = self
         outline.style = .plain
+        outline.indentationPerLevel = Theme.s(18)
         outline.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         scroll.documentView = outline
         scroll.hasVerticalScroller = true
@@ -135,41 +63,82 @@ final class ExplainView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
         let body = NSView()
         body.pin(scroll)
         body.pin(raw)
+        body.addSubview(empty)
+        empty.translatesAutoresizingMaskIntoConstraints = false
+        empty.centerXAnchor.constraint(equalTo: body.centerXAnchor).isActive = true
+        empty.centerYAnchor.constraint(equalTo: body.centerYAnchor).isActive = true
         raw.isHidden = true
         let v = vstack([padded(bar, NSEdgeInsets(top: 6, left: 10, bottom: 6, right: 10)), body], spacing: 0, align: .leading)
         for s in v.arrangedSubviews { s.translatesAutoresizingMaskIntoConstraints = false; s.widthAnchor.constraint(equalTo: v.widthAnchor).isActive = true }
         pin(v)
-        outline.reloadData()
-        outline.expandItem(nil, expandChildren: true)
+        raw.language = format == "json" ? "json" : language
+        Task { @MainActor [weak self] in
+            do {
+                let r = try await Core.shared.call("explain.parse", ["language": JSON(language), "format": JSON(format), "plan": result])
+                self?.show(nodes: r["nodes"].arrayValue, raw: r["raw"].str)
+            } catch {
+                // 核心不认识这份计划：只给原始内容
+                self?.show(nodes: [], raw: result["rows"].arrayValue.map { $0.arrayValue.map { $0.isNull ? "NULL" : $0.str }.joined(separator: "  ") }.joined(separator: "\n"))
+            }
+        }
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    private func show(nodes: [JSON], raw text: String) {
+        roots = PlanNode.tree(nodes)
+        raw.string = text
+        outline.reloadData()
+        outline.expandItem(nil, expandChildren: true)
+        if roots.isEmpty { modeSeg.selected = 1 }
+        modeChanged()
+    }
+
     private func modeChanged() {
         let tree = modeSeg.selected == 0
-        scroll.isHidden = !tree
+        scroll.isHidden = !tree || roots.isEmpty
         raw.isHidden = tree
+        empty.isHidden = !(tree && roots.isEmpty)
+        empty.stringValue = tr("common.empty")
     }
 
     func outlineView(_ o: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int { ((item as? PlanNode)?.children ?? roots).count }
     func outlineView(_ o: NSOutlineView, child index: Int, ofItem item: Any?) -> Any { ((item as? PlanNode)?.children ?? roots)[index] }
     func outlineView(_ o: NSOutlineView, isItemExpandable item: Any) -> Bool { !((item as? PlanNode)?.children.isEmpty ?? true) }
 
+    private static func statName(_ k: String) -> String {
+        if L10n.has("explain.stat." + k) { return tr("explain.stat." + k) }
+        if L10n.has("mac.explain." + k) { return tr("mac.explain." + k) }
+        return k
+    }
+
     func outlineView(_ o: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let n = item as? PlanNode else { return nil }
         var parts: [NSView] = []
-        let title = NSTextField.label(n.label, font: n.kind == "table" ? Theme.boldFont : Theme.font)
+        let iconName = n.kind == "table" ? "table" : (n.kind == "query_block" ? "code" : (n.kind == "step" ? "chevron-right" : "explain"))
+        let icon = NSImageView(image: Icons.image(iconName, size: Theme.s(14)))
+        icon.contentTintColor = .tertiaryLabelColor
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.widthAnchor.constraint(equalToConstant: Theme.s(14)).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: Theme.s(14)).isActive = true
+        parts.append(icon)
+        let mono = n.kind == "table" || n.kind == "step"
+        let title = NSTextField.label(n.label, font: mono ? Theme.mono(12) : Theme.boldFont)
+        if mono { title.font = NSFont.monospacedSystemFont(ofSize: Theme.s(12), weight: .semibold) }
         parts.append(title)
-        if let a = n.access { parts.append(Badge(a, color: a == "ALL" ? Palette.color("danger") : .secondaryLabelColor)) }
-        for w in n.warn { parts.append(Badge(tr("explain.warn." + w), color: Palette.color("warning"))) }
+        if let a = n.access { parts.append(Badge(a, color: a == "ALL" ? Palette.color("danger") : (a == "index" ? Palette.color("warning") : .secondaryLabelColor))) }
+        for w in n.warnings { parts.append(Badge(L10n.has("explain.warn." + w) ? tr("explain.warn." + w) : w, color: Palette.color("danger"))) }
         for (k, v) in n.stats {
-            let s = v.isEmpty ? tr("explain.stat." + k) : tr("explain.stat." + k) + " " + v
+            let s = v.isEmpty ? Self.statName(k) : Self.statName(k) + " " + v
             parts.append(NSTextField.label(s, font: Theme.smallFont, color: .secondaryLabelColor))
         }
-        let row = hstack(parts, spacing: 8)
+        // 多出来的宽度给末尾的空白，内容靠左
+        let row = hstack(parts + [spacer()], spacing: 7)
         let cell = NSTableCellView()
-        if let c = n.condition {
+        if let c = n.detail {
             let cond = NSTextField.label(c, font: Theme.mono(11), color: .tertiaryLabelColor)
-            let v = vstack([row, cond], spacing: 2)
+            cond.maximumNumberOfLines = 0
+            cond.lineBreakMode = .byCharWrapping
+            let v = vstack([row, cond], spacing: 2, align: .leading)
             cell.pin(v, insets: NSEdgeInsets(top: 3, left: 2, bottom: 3, right: 4))
         } else {
             cell.pin(row, insets: NSEdgeInsets(top: 3, left: 2, bottom: 3, right: 4))
