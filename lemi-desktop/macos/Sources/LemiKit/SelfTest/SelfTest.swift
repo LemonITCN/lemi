@@ -193,12 +193,82 @@ enum SelfTest {
         _ = snapshot(content, "10-health")
         if let item = ActivityRegistry.items.first(where: { $0.id == "explorer" }) { w.sidebarHost.select(item) }
 
+        await backupPages(content, server: local.id, ws: ws, conn: c)
+
         // 深色模式：先切外观再让运行循环转几圈（控件在外观变化后的下一轮才重画），再取图
         content.appearance = NSAppearance(named: .darkAqua)
         await settle(600)
         _ = snapshot(content, "08-dark", dark: true)
         await renderSamples()
         await renderPreferences()
+    }
+
+    /// 备份：本机目录存储目标（默认目录在临时数据目录里）+ 这个连接的计划，跑一次等完成（含备份后校验），
+    /// 再看运行记录、计划、存储目标三个分区，以及运行详情、计划编辑、还原向导、存储目标编辑四个对话框。
+    static func backupPages(_ content: NSView, server: String, ws: String, conn c: Conn) async {
+        let base = "/workspaces/\(ws)/backups"
+        var runID = ""
+        var targets: [JSON] = []
+        var plan: JSON = .null
+        do {
+            let tg = try await API.post(server, base + "/targets", ["name": "本机目录", "kind": "local", "config": [:]])
+            let m = try await API.get(server, base + "/methods", ["connection": c.id])
+            let ms = m["methods"].arrayValue
+            let method = (ms.first { $0["default"].boolValue && $0["available"].boolValue } ?? ms.first { $0["available"].boolValue })?["id"].str ?? ""
+            plan = try await API.post(server, base + "/plans", [
+                "connection_id": JSON(c.id), "name": "每日备份", "enabled": true, "method": JSON(method), "databases": [], "compression": "zstd",
+                "compression_level": 5, "encrypt": false, "targets": [tg["id"]], "schedule": Schedule.clean(Schedule.defaultSpec(time: "03:00")),
+                "retention": ["mode": "count", "count": 7], "verify": ["after_backup": true, "schedule": .null], "notify_success": [], "notify_failure": []])
+            let run = try await API.post(server, base + "/plans/\(plan["id"].str)/run")
+            runID = run["id"].str
+            // 等备份与备份后的校验都结束（最多 40 秒）
+            let end = Date().addingTimeInterval(40)
+            while Date() < end {
+                let r = try await API.get(server, base + "/runs/\(runID)")
+                if !["queued", "running"].contains(r["status"].str) && r["verify_status"].str != "running" { break }
+                await settle(300)
+            }
+            targets = try await API.get(server, base + "/targets")["targets"].arrayValue
+        } catch {
+            record("11-backup", ok: false, error: errorText(error))
+            return
+        }
+        for (sec, name) in [("runs", "11-backup-runs"), ("plans", "11b-backup-plans"), ("targets", "11c-backup-targets")] {
+            let t = Backup.open(server, ws, section: sec)
+            _ = t.controller?.view
+            await settle(1200)
+            _ = snapshot(content, name)
+        }
+        await sheetSnapshot(RunDetailSheet(server: server, workspace: ws, runID: runID, targets: targets) {}, size: NSSize(width: 780, height: 720), name: "11d-backup-run")
+        await sheetSnapshot(PlanEditorSheet(server: server, workspace: ws, plan: plan, connection: c.id, targets: targets) {}, size: NSSize(width: 760, height: 1000), name: "11e-backup-plan")
+        if let run = try? await API.get(server, base + "/runs/\(runID)") {
+            await sheetSnapshot(RestoreWizardSheet(server: server, workspace: ws, run: run, targets: targets) {}, size: NSSize(width: 640, height: 420), name: "11f-backup-restore")
+        }
+        // 编辑一个 SFTP 目标的样子（密码已设置：占位提示保持不变 + 清除）
+        let kinds = (try? await API.get(server, base + "/kinds"))?["kinds"].arrayValue ?? []
+        let sftp: JSON = ["id": "selftest", "kind": "sftp", "name": "NAS（SFTP）", "secrets_set": ["password"],
+                          "config": ["host": "nas.example.com", "port": 22, "username": "backup", "path": "/volume1/lemi"]]
+        await sheetSnapshot(TargetEditorSheet(server: server, workspace: ws, target: sftp, kinds: kinds) {}, size: NSSize(width: 640, height: 600), name: "11g-backup-target")
+        // 百度网盘授权二维码（白底、按格放大）
+        if let img = TargetEditorSheet.qrImage("https://openapi.baidu.com/device?code=selftest", size: 168) {
+            let iv = NSImageView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
+            iv.image = img
+            let box = ColorView(color: .windowBackgroundColor)
+            box.frame = iv.frame
+            box.addSubview(iv)
+            _ = snapshot(box, "11h-backup-qr")
+        }
+    }
+
+    /// 对话框离屏取图：放进一个从不上屏的窗口，等异步加载，再取内容视图
+    static func sheetSnapshot(_ vc: NSViewController, size: NSSize, name: String, wait ms: UInt64 = 1500) async {
+        let win = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: true)
+        win.isReleasedWhenClosed = false
+        win.contentViewController = vc
+        win.setContentSize(size)
+        await settle(ms)
+        if let v = win.contentView { _ = snapshot(v, name) }
+        win.contentViewController = nil
     }
 
     /// 智能体回放消息：用户问题、思考、工具调用（带结果表）、Markdown 回答（代码块、表格、mermaid）。
