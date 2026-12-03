@@ -364,6 +364,61 @@ Go 的参考客户端：`lemi-service/internal/desktop/rpctest`（发请求、�
 - 新增文案只改这两个文件；三端不得写死中文或英文。语言跟随系统（中文系统用 zh-CN，其余 en），可在设置里改。
 - 与平台相关的说法（§9.5 关闭窗口、菜单名「偏好设置」/「设置」等）用后缀区分：`*.macos`、`*.windows`、`*.linux`，界面优先取带自己平台后缀的键。核心合并时已经把 hello 的 `ui` 对应的带后缀键写到不带后缀的键上（例如 Windows 上 `settings.close.tray_desc` 就是 `settings.close.tray_desc.windows` 的文字），界面直接取不带后缀的键即可；带后缀的原键也保留。这个替换在每种语言内部做，不会出现中英混用。
 
+### 8.1.1 平台文件里的通用文案迁移对照（2026-12-03）
+
+三端原先各自放在平台文件里的同义文案已统一到 `desktop.<lang>.json` 的 `client.*` 键，三端改用新键并删掉平台文件里的旧键：
+
+```
+client.console.not_utf8 ← mac.console.notUTF8
+client.console.pending_tx ← mac.console.pendingTx
+client.console.pending_tx_short ← win.quit.tx
+client.console.close_tx_title ← win.console.closeTxTitle
+client.console.close_tx_hint ← win.console.closeTxHint
+client.close.pending_title ← mac.close.pendingTitle
+client.explain.actual_rows ← mac.explain.actual_rows / win.explain.actual_rows
+client.explain.time_ms ← mac.explain.time_ms / win.explain.time_ms
+client.audit.export_csv ← mac.audit.exportCSV / win.admin.exportCsv
+client.monitor.value ← mac.monitor.value / win.monitor.value
+client.prefs.group_client ← mac.prefs.groupClient / win.settings.client
+client.prefs.local_owner ← mac.prefs.localOwner / linux.settings.localNoLogin
+client.admin.local_owner ← win.admin.localOwner
+client.admin.local_owner_help ← win.admin.localOwnerHelp
+client.core.not_found ← mac.core.notFound / linux.core.not_found（核心起不来时从界面自带的 desktop.<lang>.json 读）
+client.core.not_found_path ← win.boot.notFound
+client.server.local_desc ← mac.server.localDesc
+client.server.name_ph ← mac.server.namePh / win.servers.namePh（统一为「留空时用主机名」）
+client.server.url_help ← win.servers.urlHelp
+client.server.url_required ← mac.server.urlRequired
+client.server.redirected ← mac.server.redirected / win.servers.redirect
+client.server.url_change_hint ← mac.server.urlChangeHint
+client.service.status_on ← mac.service.statusOn
+client.service.status_error ← mac.service.statusError
+client.status.ai_running ← mac.status.aiRunning
+client.table.goto_ref ← mac.table.gotoRef / win.table.gotoRef / linux.grid.fkJump
+client.table.referencing ← mac.table.referencing / win.table.referencedBy / linux.grid.fkReferencing
+client.value.date ← mac/win/linux .value.date
+client.value.format ← mac.value.format / win.value.format
+client.value.image ← mac.value.image / win.value.image
+client.value.json_invalid ← mac.value.jsonInvalid / win.value.badJson
+client.value.load_full ← mac.value.loadFull
+client.value.no_image ← win.value.noImage
+client.value.hex ← win.value.hex
+client.value.chars ← win.value.chars
+client.value.now ← win.value.now
+client.value.today ← win.value.today
+client.grid.sort_asc / sort_desc / sort_none ← 各端 grid.sortAsc/sortDesc/sortNone
+client.grid.copy_column_name ← mac.grid.copyColumnName / win.grid.copyName / linux.grid.copyName
+client.grid.hide_column ← 各端 hideColumn
+client.grid.show_all_columns ← mac.grid.showAllColumns / win.grid.showAll / linux.grid.showAll
+client.grid.columns ← mac.grid.columns
+client.grid.freeze_to（带 {name}）← mac.grid.freezeTo
+client.grid.freeze_here ← win.grid.freezeTo / linux.grid.freezeHere
+client.grid.unfreeze / transpose ← 各端同名
+client.grid.auto_fit ← win.grid.autoFit / linux.grid.autofit
+client.grid.record ← win.grid.record
+client.update.check ←（新）关于页不带省略号的「检查更新」按钮；菜单仍用 menu.check_update
+```
+
 ### 8.2 图标
 
 - 与网页版同一套图标（`lemi-console/src/components/icons/icons.ts`，24×24、描边风格），核心把 SVG 转成绝对坐标的路径命令下发，三端不需要 SVG 解析器：
