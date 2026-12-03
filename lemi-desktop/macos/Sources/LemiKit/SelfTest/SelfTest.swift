@@ -400,6 +400,8 @@ enum SelfTest {
     }
 
     static func renderPreferences() async {
+        // 自测不联网：关掉自动检查更新（关于页打开时不会去 GitHub 查）
+        ClientSettings.shared.update(["check_update": false])
         let p = PreferencesWindowController(offscreen: true)
         PreferencesWindowController.shared = p
         for id in p.pageIDs() {
@@ -407,6 +409,18 @@ enum SelfTest {
             await settle(500)
             if let v = p.window?.contentView { _ = snapshot(v, "prefs-" + id) }
         }
+        // 关于页「有新版本」的样子：套一份检查结果（发布说明经 md.parse 渲染）
+        p.select("about")
+        Updater.shared.preview([
+            "current": JSON(Core.shared.hello["version"].str), "latest": "0.2.0", "newer": true, "url": "https://github.com/LemonITCN/lemi/releases",
+            "published_at": JSON(Date().timeIntervalSince1970 * 1000 - 86_400_000), "can_install": true, "reason": "", "action": "restart",
+            "asset": ["name": "Lemi-0.2.0-macos-universal.dmg", "size": 48_000_000], "checked_at": JSON(Date().timeIntervalSince1970 * 1000 - 120_000),
+            "notes": "## 新功能\n\n- 备份：计划、运行记录、存储目标与还原向导\n- 健康检查的时间线与延迟曲线\n\n## 修复\n\n- 取消请求现在会真正停止核心里的操作",
+            "downloaded": "", "error": "",
+        ])
+        await settle(1200)
+        if let v = p.window?.contentView { _ = snapshot(v, "prefs-about-update") }
+        Updater.shared.preview(.null)
     }
 
     // MARK: 报告

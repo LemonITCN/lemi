@@ -79,6 +79,20 @@ final class CoreIntegrationTests: XCTestCase {
         // 公共引擎：界面交给引擎的参数形状（§8.8、§8.9）
         try await checkEngine()
 
+        // 在线升级（§11.4）：自动检查关着时 update.check {} 不联网，只回当前版本；开发运行不报 install_kind，不能在线安装
+        _ = try await core.call("core.settings.set", ["check_update": false])
+        let up = try await core.call("update.check", [:])
+        XCTAssertEqual(up["current"].str, core.hello["version"].str, up.encoded())
+        XCTAssertFalse(up["newer"].boolValue, up.encoded())
+        XCTAssertFalse(up["can_install"].boolValue, up.encoded())
+        XCTAssertEqual(core.hello["install_kind"].str, "", "开发运行不应报安装方式")
+        do {
+            _ = try await core.call("update.apply", ["path": "/tmp/not-downloaded.dmg"])
+            XCTFail("没下载过的安装包不能安装")
+        } catch let e as CoreError {
+            XCTAssertFalse(e.code.isEmpty)
+        }
+
         // 添加远程服务器：带路径的地址拒绝；服务器起来之前可能连不上，重试到成功
         let base = "http://127.0.0.1:\(port)"
         do {
@@ -260,6 +274,11 @@ final class CoreIntegrationTests: XCTestCase {
         XCTAssertTrue(ch[1]["values"]["id"].isNull, "没改过的列不写，用默认值")
         XCTAssertEqual(ch[2]["key"]["id"].str, "2")
         XCTAssertEqual(cs["dry_run"].bool, false)
+
+        // 复制为 UPDATE：键列描述（key_columns）带 kind 时数值键不加引号
+        let up = try await Core.shared.call("grid.copy", ["format": "update", "columns": [m.columns[1].raw], "rows": [["x"]], "table": "t", "language": "sql:sqlite",
+                                                          "key": ["id"], "key_rows": [["1"]], "key_columns": [m.columns[0].raw]])
+        XCTAssertTrue(up["text"].str.contains("\"id\" = 1"), up.encoded())
     }
 
     /// 自签名证书（openssl 现签，只对 127.0.0.1 有效）的 lemi-core serve：添加时报 tls_untrusted 并附证书信息（与添加服务器
@@ -365,6 +384,27 @@ final class CoreIntegrationTests: XCTestCase {
         let col = try await Core.shared.call("lang.complete", ["server": "local", "connection_id": JSON(first.id), "db": "main", "language": "sql:sqlite",
                                                                 "text": "SELECT na FROM items", "pos": 9, "explicit": true])
         XCTAssertTrue(col["items"].arrayValue.contains { $0["label"].str == "name" }, col.encoded())
+
+        // 取消：执行一条很慢的语句，取消请求后应很快返回（cancel 帧的 id 必须是正整数，否则核心当作非法请求忽略）
+        let sess = try await API.post("local", "/connections/\(first.id)/sessions", ["db": "main"])
+        let sid = sess["id"].str
+        XCTAssertFalse(sid.isEmpty, sess.encoded())
+        let t0 = Date()
+        let slow = Task { () -> Error? in
+            do {
+                _ = try await API.post("local", "/sessions/\(sid)/execute",
+                                       ["sql": "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5000000000) SELECT count(*) FROM c", "max_rows": 10])
+                return nil
+            } catch { return error }
+        }
+        try await Task.sleep(nanoseconds: 600_000_000)
+        slow.cancel()
+        let err = await slow.value
+        XCTAssertNotNil(err, "取消后执行应以错误结束")
+        if let e = err as? CoreError { XCTAssertEqual(e.code, "canceled", e.message) }
+        XCTAssertLessThan(Date().timeIntervalSince(t0), 8, "取消应很快生效")
+        _ = try? await API.post("local", "/sessions/\(sid)/cancel")
+        _ = try? await API.del("local", "/sessions/\(sid)")
         _ = try await API.del("local", "/connections/\(first.id)")
     }
 

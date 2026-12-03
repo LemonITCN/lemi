@@ -9,7 +9,7 @@ final class PreferencesWindowController: NSWindowController, NSToolbarDelegate {
     private let pages: [(id: String, icon: String, key: String)] = [
         ("general", "settings", "client.settings.general"), ("editor", "code", "client.settings.editor"), ("servers", "server", "client.settings.servers"),
         ("account", "user", "settings.account"), ("security", "shield", "settings.security"), ("workspace", "users", "settings.workspace"),
-        ("service", "globe", "service.title"),
+        ("service", "globe", "service.title"), ("about", "info", "settings.about"),
     ]
 
     static func show(page: String, server: String) {
@@ -61,6 +61,7 @@ final class PreferencesWindowController: NSWindowController, NSToolbarDelegate {
         case "security": vc = SecurityPrefsPage(server: server)
         case "workspace": vc = WorkspacePrefsPage(server: server)
         case "service": vc = ServicePrefsPage()
+        case "about": vc = AboutPrefsPage()
         default: vc = GeneralPrefsPage()
         }
         window?.contentViewController = vc
@@ -196,19 +197,182 @@ final class GeneralPrefsPage: PrefsPage {
             (tr("settings.close.title"), hstack([close, InfoButton([tr("settings.close.quit") + "：" + tr("settings.close.quit_desc"), tr("settings.close.dock") + "：" + tr("settings.close.dock_desc"), tr("settings.close.menubar") + "：" + tr("settings.close.menubar_desc")].joined(separator: "\n"))], spacing: 4)),
             ("", check(tr("client.settings.confirm_quit"), st.confirmQuit) { st.update(["confirm_quit": JSON($0)]) }),
             ("", check(tr("client.settings.restore_tabs"), st.restoreTabs) { st.update(["restore_tabs": JSON($0)]) }),
-            ("", check(tr("client.settings.check_update"), st.checkUpdate) { st.update(["check_update": JSON($0)]) }),
         ]))
-        section(tr("settings.about"))
+    }
+}
+
+// MARK: - 关于
+
+/// 关于：版本、在线升级（docs/desktop.md §11.4）、诊断（数据目录、核心日志）。
+final class AboutPrefsPage: PrefsPage {
+    private let updateBox = NSStackView()
+    private var notes: ReleaseNotesView?
+    private var notesText = ""
+
+    override func build() {
+        let st = ClientSettings.shared
+        let hello = Core.shared.hello
+        // 程序图标只在 Lemi.app 里有（开发运行时系统给的是通用图标，不显示）
+        let icon = NSImageView(image: NSApp.applicationIconImage ?? NSImage())
+        icon.imageScaling = .scaleProportionallyUpOrDown
+        icon.widthAnchor.constraint(equalToConstant: 64).isActive = true
+        icon.heightAnchor.constraint(equalToConstant: 64).isActive = true
+        icon.isHidden = Bundle.main.bundleURL.pathExtension != "app"
+        let name = NSTextField.label("Lemi", font: .systemFont(ofSize: Theme.s(22), weight: .semibold))
+        let ver = NSTextField.label(tr("client.update.current", ["version": AppInfo.version]) + " (\(AppInfo.build))", font: Theme.font, color: .secondaryLabelColor)
+        ver.isSelectable = true
+        let core = NSTextField.label("core \(hello["version"].str) · \(tr("client.about.protocol")) \(hello["protocol"].str)", font: Theme.smallFont, color: .tertiaryLabelColor)
+        core.isSelectable = true
+        add(hstack([icon, vstack([name, ver, core], spacing: 3)], spacing: 16))
+
+        updateBox.orientation = .vertical
+        updateBox.alignment = .leading
+        updateBox.spacing = 8
+        add(updateBox)
+        add(check(tr("client.settings.check_update"), st.checkUpdate) { st.update(["check_update": JSON($0)]) })
+
+        section(tr("client.about.diagnostics"))
+        let dir = NSTextField.label(Core.shared.dataDir ?? "", font: Theme.mono(11), color: .secondaryLabelColor)
+        dir.lineBreakMode = .byTruncatingMiddle
+        dir.isSelectable = true
+        dir.toolTip = Core.shared.dataDir
+        dir.widthAnchor.constraint(lessThanOrEqualToConstant: 380).isActive = true
+        let open = Button(title: tr("client.about.open_data_dir")) {
+            if let d = Core.shared.dataDir { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: d)]) }
+        }
+        open.controlSize = .small
+        let logs = Button(title: tr("client.about.logs")) { LemiApp.delegate?.showDiagnostics(nil) }
+        logs.controlSize = .small
+        let copy = Button(title: tr("client.about.copy_logs")) { [weak self] in self?.copyLogs() }
+        copy.controlSize = .small
         add(grid([
-            (tr("settings.version"), NSTextField.label("Lemi \(AppInfo.version) (\(AppInfo.build)) · core \(Core.shared.hello["version"].str)", font: Theme.font)),
-            (tr("settings.dataDir"), { () -> NSView in
-                let l = NSTextField.label(Core.shared.dataDir ?? "", font: Theme.mono(11), color: .secondaryLabelColor)
-                l.lineBreakMode = .byTruncatingMiddle
-                l.isSelectable = true
-                l.widthAnchor.constraint(lessThanOrEqualToConstant: 460).isActive = true
-                return l
-            }()),
+            (tr("client.about.data_dir"), hstack([dir, open], spacing: 8)),
+            (tr("client.about.logs"), hstack([logs, copy], spacing: 8)),
         ]))
+
+        Updater.shared.changed.on(self) { [weak self] in self?.renderUpdate() }
+        renderUpdate()
+        Updater.shared.autoCheck()
+    }
+
+    private func copyLogs() {
+        Task {
+            let r = try? await Core.shared.call("core.logs", ["tail": 400])
+            let lines = r?["lines"].arrayValue.map { l in l.isString ? l.str : "\(Format.time(l["at"].double))  \(l["level"].str.uppercased())  \(l["text"].str)" } ?? []
+            let head = "Lemi \(AppInfo.version) (\(AppInfo.build))\ncore: \(Core.shared.hello["version"].str)\n\n"
+            Clipboard.copy(head + (lines.isEmpty ? Core.shared.stderrTail : lines.joined(separator: "\n")))
+            Toast.success(tr("common.copied"), in: view.window)
+        }
+    }
+
+    /// 更新区：状态行 +「检查更新」，有新版本时版本、时间、更新内容、下载 / 安装
+    private func renderUpdate() {
+        let u = Updater.shared
+        let info = u.info
+        updateBox.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let status: NSView?
+        if u.checking {
+            status = hstack([spinner(), NSTextField.label(tr("client.update.checking"), font: Theme.font, color: .secondaryLabelColor)], spacing: 6)
+        } else if !u.checkError.isEmpty {
+            status = NSTextField.wrapping(tr("client.update.failed", ["error": u.checkError]), font: Theme.font, color: Palette.color("danger"), width: 440)
+        } else if u.newer {
+            var v: [NSView] = [NSTextField.label(tr("client.update.available", ["version": info["latest"].str]), font: Theme.boldFont)]
+            if let p = info["published_at"].double, p > 0 {
+                v.append(NSTextField.label(String(Format.time(p).prefix(10)), font: Theme.smallFont, color: .secondaryLabelColor))
+            }
+            status = hstack(v, spacing: 8)
+        } else if !info["latest"].str.isEmpty {
+            status = hstack([NSImageView(image: Icons.image("success", size: 14, color: Palette.color("success"))),
+                             NSTextField.label(tr("client.update.latest"), font: Theme.font)], spacing: 6)
+        } else {
+            status = nil
+        }
+        let checkBtn = Button(title: Updater.checkTitle) { Task { await Updater.shared.check(refresh: true) } }
+        checkBtn.isEnabled = !u.checking && !u.downloading && !u.applying
+        updateBox.addArrangedSubview(status.map { hstack([$0, checkBtn], spacing: 14) } ?? checkBtn)
+        var meta: [String] = []
+        if let at = info["checked_at"].double, at > 0 { meta.append(tr("client.update.last_checked", ["time": Format.relative(at)])) }
+        if u.checkError.isEmpty, !info["error"].str.isEmpty { meta.append(tr("client.update.failed", ["error": info["error"].str])) }
+        if !meta.isEmpty { updateBox.addArrangedSubview(NSTextField.wrapping(meta.joined(separator: " · "), font: Theme.smallFont, color: .tertiaryLabelColor, width: 560)) }
+        guard u.newer else { notes = nil; notesText = ""; return }
+
+        // 新版本：更新内容
+        let text = info["notes"].str.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.isEmpty {
+            updateBox.addArrangedSubview(NSTextField.label(tr("client.update.notes"), font: Theme.font(12, .semibold), color: .secondaryLabelColor))
+            if notes == nil || notesText != text {
+                let n = ReleaseNotesView(width: 600)
+                n.set(text)
+                notes = n
+                notesText = text
+            }
+            if let n = notes { updateBox.addArrangedSubview(n) }
+        }
+        // 操作
+        var acts: [NSView] = []
+        if let url = URL(string: info["url"].str), !info["url"].str.isEmpty {
+            acts.append(Button(title: tr("client.update.view_release")) { NSWorkspace.shared.open(url) })
+        }
+        if !info["can_install"].boolValue {
+            updateBox.addArrangedSubview(NSTextField.wrapping(tr("client.update.cannot_install", ["reason": info["reason"].str]), font: Theme.font, color: Palette.color("warning"), width: 560))
+        } else if u.downloading {
+            let bar = NSProgressIndicator()
+            bar.style = .bar
+            bar.controlSize = .small
+            bar.minValue = 0
+            bar.maxValue = 100
+            if let pct = u.percent {
+                bar.isIndeterminate = false
+                bar.doubleValue = Double(pct)
+            } else {
+                bar.isIndeterminate = true
+                bar.startAnimation(nil)
+            }
+            bar.widthAnchor.constraint(equalToConstant: 300).isActive = true
+            let label = NSTextField.label(tr("client.update.downloading", ["percent": u.percent.map(String.init) ?? "…"]),
+                                          font: .monospacedDigitSystemFont(ofSize: Theme.smallSize, weight: .regular), color: .secondaryLabelColor)
+            let cancel = Button(title: tr("client.update.cancel")) { Updater.shared.cancelDownload() }
+            cancel.controlSize = .small
+            updateBox.addArrangedSubview(hstack([bar, label, cancel], spacing: 10))
+        } else if u.manual.isObject {
+            // deb / rpm：给出包管理器命令
+            let cmd = u.manual["command"].str
+            let field = NSTextField.label(cmd, font: Theme.mono(12))
+            field.isSelectable = true
+            field.lineBreakMode = .byCharWrapping
+            field.maximumNumberOfLines = 3
+            field.preferredMaxLayoutWidth = 560
+            let copy = Button(title: tr("client.update.copy_command")) { Clipboard.copy(cmd) }
+            updateBox.addArrangedSubview(NSTextField.label(tr("client.update.manual_title"), font: Theme.boldFont))
+            updateBox.addArrangedSubview(NSTextField.wrapping(u.manual["message"].str.isEmpty ? tr("client.update.manual_hint") : u.manual["message"].str,
+                                                              font: Theme.smallFont, color: .secondaryLabelColor, width: 560))
+            updateBox.addArrangedSubview(hstack([field, copy], spacing: 10))
+        } else if !u.downloaded.isEmpty {
+            let manual = info["action"].str == "manual"
+            let install = Button(title: manual ? tr("client.update.manual_title") : tr("client.update.install_restart"), primary: true) { [weak self] in
+                Updater.shared.install(in: self?.view.window)
+            }
+            install.isEnabled = !u.applying
+            acts.append(install)
+            if !manual {
+                updateBox.addArrangedSubview(NSTextField.wrapping(tr("client.update.quit_notice"), font: Theme.smallFont, color: .secondaryLabelColor, width: 560))
+            }
+        } else {
+            acts.append(Button(title: tr("client.update.download"), primary: true) { Updater.shared.download() })
+        }
+        if u.badSignature {
+            let box = ColorView(color: Palette.color("danger").withAlphaComponent(0.1))
+            box.cornerRadius = 6
+            box.borderColor = Palette.color("danger").withAlphaComponent(0.5)
+            box.pin(hstack([NSImageView(image: Icons.image("error", size: 15, color: Palette.color("danger"))),
+                            NSTextField.label(tr("client.update.verify_failed"), font: Theme.boldFont, color: Palette.color("danger"))], spacing: 8),
+                    insets: NSEdgeInsets(top: 8, left: 10, bottom: 8, right: 12))
+            updateBox.addArrangedSubview(box)
+        }
+        if !u.downloadError.isEmpty {
+            updateBox.addArrangedSubview(NSTextField.wrapping(tr("client.update.download_failed", ["error": u.downloadError]), font: Theme.font, color: Palette.color("danger"), width: 560))
+        }
+        if !acts.isEmpty { updateBox.addArrangedSubview(hstack(acts, spacing: 8)) }
     }
 }
 

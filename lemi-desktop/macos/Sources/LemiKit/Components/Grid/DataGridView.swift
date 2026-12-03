@@ -1072,8 +1072,11 @@ public final class DataGridView: NSView {
         let keyIdx = keyCols.map { k in model.columns.firstIndex { $0.fieldName == k } }
         let keyRows: [JSON] = rs.map { r in .array(keyIdx.map { $0 == nil ? .null : model.original(r, $0!) }) }
         // language 决定 insert / update / where 的引号与字面量（§8.9）；dialect 给旧核心兜底
+        // key_columns：键列的描述（至少带 kind），UPDATE 条件里数值键不加引号（§8.9）；不在结果里的键列按字符串
+        let keyColumns: [JSON] = keyIdx.enumerated().map { i, c in c.map { model.columns[$0].raw } ?? ["name": JSON(keyCols[i]), "kind": "string"] }
         var p: JSON = ["format": JSON(format), "columns": .array(cs.map { model.columns[$0].raw }), "rows": .array(rows),
-                       "language": JSON(language), "dialect": JSON(dialectOf(language)), "key": JSON(keyCols), "key_rows": .array(keyRows)]
+                       "language": JSON(language), "dialect": JSON(dialectOf(language)), "key": JSON(keyCols), "key_rows": .array(keyRows),
+                       "key_columns": .array(keyColumns)]
         if let t = tableName { p["table"] = JSON(t) }
         if let d = dbName { p["db"] = JSON(d) }
         let n = rs.count
