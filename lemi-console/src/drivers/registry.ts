@@ -11,7 +11,8 @@
 //   - danger：可选，返回一条语句需要用户确认的原因（例如删除索引、清空库），空串表示不需要；控制台在任何环境执行前都先确认。
 //   - browseTemplate：可选，表格页「在控制台打开」生成的查询（例如 db.<集合>.find(<过滤器>)），没有时打开空白控制台。
 //   - docView：可选，控制台里文档类结果默认的视图（table | json | tree），没有时为表格。
-// 驱动特有的界面用 registerDriverUI 登记（结构页、对象树菜单与动作、表格 / 控制台结果的行菜单），见文件末尾。
+// 驱动特有的界面用 registerDriverUI 登记（结构页、对象树菜单与动作、节点显示名、表格 / 控制台结果的行菜单、表格页的专用视图、
+// 监控分区的专用面板），见文件末尾。
 import { defineAsyncComponent, type Component } from 'vue'
 import type { Extension } from '@codemirror/state'
 import type { MenuItem } from '@/components/ui/Menu.vue'
@@ -239,6 +240,15 @@ export interface DriverUI {
   rowMenu?: (ctx: DriverRowContext) => MenuItem[]
   /** 通用管理动作对话框的参数表单（返回 undefined 时用通用的 actionFields；要整个换掉对话框用 actions） */
   actionFields?: (action: string, node: NavNode) => ActionField[] | undefined
+  /** 对象树节点的显示名（返回空时显示 name），例如 Redis 的库节点 name 为 "0"，显示为 db0 */
+  label?: (node: NavNode) => string | undefined
+  /** 表格标签换成驱动的专用视图（例如 Redis 的键视图），props 与表格标签相同：{ tab, active } */
+  dataView?: () => Promise<{ default: Component }>
+  /**
+   * 通用监控页里换成驱动专用面板的分区：分区 ID → 组件（例如 Redis 的大键分析）。组件收到 connId、connName、
+   * section（分区元数据）、active、canManage、prod、mobile、tab。
+   */
+  monitorPanels?: Record<string, () => Promise<{ default: Component }>>
 }
 
 const driverUIs = new Map<string, DriverUI>()
@@ -265,4 +275,38 @@ export function driverStructure(driverId: string | undefined): Component | undef
     structureComps.set(driverId, c)
   }
   return c
+}
+
+const asyncComps = new Map<() => Promise<{ default: Component }>, Component>()
+/** 把组件的加载函数包成异步组件（同一个加载函数只包一次，避免反复重建组件）。 */
+export function lazyComponent(loader: () => Promise<{ default: Component }>): Component {
+  let c = asyncComps.get(loader)
+  if (!c) {
+    c = defineAsyncComponent(loader)
+    asyncComps.set(loader, c)
+  }
+  return c
+}
+
+/** 驱动登记的表格页专用视图（异步组件）；没有时返回 undefined，用通用表格页。 */
+export function driverDataView(driverId: string | undefined): Component | undefined {
+  const loader = driverUI(driverId)?.dataView
+  return loader ? lazyComponent(loader) : undefined
+}
+
+/** 驱动登记的监控分区专用面板（异步组件）；没有时返回 undefined，按通用方式渲染。 */
+export function driverMonitorPanel(driverId: string | undefined, section: string): Component | undefined {
+  const loader = driverUI(driverId)?.monitorPanels?.[section]
+  return loader ? lazyComponent(loader) : undefined
+}
+
+/** 对象树节点的显示名（驱动没有登记时返回 undefined，显示节点的 name）。 */
+export function navLabelFor(driverId: string | undefined, node: NavNode): string | undefined {
+  return driverUI(driverId)?.label?.(node) || undefined
+}
+
+/** 库（第二级）的显示名：控制台的库下拉、备份计划的选库等不在对象树里的地方用，规则同 DriverUI.label。 */
+export function dbDisplayName(driverId: string | undefined, db: string): string {
+  const n: NavNode = { key: db, path: [db], kind: 'database', name: db, icon: 'database', expandable: true, actions: [], ref: { db, type: 'database' } }
+  return navLabelFor(driverId, n) || db
 }

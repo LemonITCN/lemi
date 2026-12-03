@@ -36,7 +36,7 @@ describe('语言登记与分派', () => {
 
   it('语言扩展可以带结构快照', () => {
     expect(() => languageFor('sql:mysql').extension({ users: ['id', 'name'] })).not.toThrow()
-    expect(languageFor('redis').extension()).toEqual([])
+    expect(() => languageFor('redis').extension({ 'user:1': ['name'] })).not.toThrow()
   })
 
   it('没登记的语言按纯文本处理', () => {

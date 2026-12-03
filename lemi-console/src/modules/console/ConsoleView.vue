@@ -20,7 +20,7 @@ import { fetchCompletion } from '@/lib/meta'
 import { editorBasics } from '@/lib/cm'
 import { dialectOf, hasCatalogs, isRelational, languageOf, modelOf } from '@/lib/dialect'
 import { cellsToDoc, compactJSON, rowsToDocs } from '@/lib/cells'
-import { driverUI, languageFor } from '@/drivers'
+import { dbDisplayName, driverUI, languageFor } from '@/drivers'
 import { api, ApiError } from '@/api/client'
 import { useConns } from '@/stores/conns'
 import { useTabs } from '@/stores/tabs'
@@ -419,7 +419,7 @@ function startSplit(e: PointerEvent) {
       </select>
       <select v-if="dbList.length > 1" class="dbsel" :value="database" @change="useDB(($event.target as HTMLSelectElement).value)">
         <option value="">{{ $t('console.noDb') }}</option>
-        <option v-for="d in dbList" :key="d" :value="d">{{ d }}</option>
+        <option v-for="d in dbList" :key="d" :value="d">{{ dbDisplayName(conn?.driver, d) }}</option>
       </select>
       <template v-if="!readOnly && showTx">
         <span class="sep" />

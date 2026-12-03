@@ -10,6 +10,7 @@ import (
 	_ "github.com/LemonITCN/lemi/lemi-service/internal/driver/mongodb"
 	_ "github.com/LemonITCN/lemi/lemi-service/internal/driver/mysql"
 	_ "github.com/LemonITCN/lemi/lemi-service/internal/driver/postgres"
+	_ "github.com/LemonITCN/lemi/lemi-service/internal/driver/redis"
 	_ "github.com/LemonITCN/lemi/lemi-service/internal/driver/sqlite"
 )
 

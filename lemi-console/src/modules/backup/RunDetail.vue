@@ -58,6 +58,16 @@ const okFiles = computed(() => (run.value?.files || []).filter((f) => f.status =
 const targetName = (id: string) => props.targets.find((x) => x.id === id)?.name || id
 const connOK = computed(() => !!run.value && !!conns.byId[run.value.connection_id])
 const canRun = computed(() => session.atLeast('member'))
+/** 「下载为原始格式」的按钮文字：SQLite 文件快照为 .db，MySQL / SQLite 为 .sql，其他驱动按备份文件去掉压缩加密后的扩展名 */
+const downloadLabel = computed(() => {
+  const r = run.value
+  if (!r) return ''
+  if (r.method === 'sqlite_file') return t('backup.run.downloadDb')
+  if (r.driver === 'mysql' || r.driver === 'sqlite' || !r.driver) return t('backup.run.downloadSql')
+  const plain = r.file_name.replace(/\.lemienc$/, '').replace(/\.(zst|gz)$/, '')
+  const m = /(\.[A-Za-z0-9]+)$/.exec(plain)
+  return m ? t('backup.run.downloadPlain', { ext: m[1] }) : t('backup.run.downloadSql')
+})
 const tables = computed(() => {
   const out: { db: string; name: string; rows: number; hash: string }[] = []
   for (const d of run.value?.manifest?.databases || []) for (const tb of d.Tables || []) out.push({ db: d.Name, name: tb.Name, rows: tb.Rows, hash: tb.Hash })
@@ -176,7 +186,7 @@ async function remove() {
           <option v-for="f in okFiles" :key="f.target_id" :value="f.target_id">{{ targetName(f.target_id) }}</option>
         </select>
         <Btn size="sm" icon="download" @click="download('raw')">{{ $t('backup.run.downloadRaw') }}</Btn>
-        <Btn size="sm" icon="download" @click="download('sql')">{{ run.method === 'sqlite_file' ? $t('backup.run.downloadDb') : $t('backup.run.downloadSql') }}</Btn>
+        <Btn size="sm" icon="download" @click="download('sql')">{{ downloadLabel }}</Btn>
         <span class="lm-spacer" />
         <Btn v-if="canRun" size="sm" icon="check" :loading="run.verify_status === 'running'" @click="verify">{{ $t('backup.run.verifyNow') }}</Btn>
         <Btn v-if="canRun" size="sm" variant="primary" icon="history" @click="restoreOpen = true">{{ $t('backup.run.restore') }}</Btn>

@@ -8,6 +8,8 @@
 #   搜索库      容器起 Elasticsearch 8（开 / 关安全）、9、7.17 与 OpenSearch 2，跑 ES 驱动、自研导出导入与备份的集成测试
 #   文档库      服务容器起 MongoDB 6 / 7 / 8（单机带认证，另起单节点副本集），跑驱动、经 HTTP 的端到端、自研导出器、
 #               与官方 mongodump / mongorestore 交叉、备份还原与校验的集成测试
+#   键值库      容器起 Redis 6 / 7 / 8、Valkey 8（带口令）、3 主集群、主节点 + 哨兵，跑驱动、经 HTTP 的端到端、DUMP 解码、
+#               两种备份格式往返、跨版本按类型重建、还原校验的集成测试
 #   交叉编译    linux-amd64/arm64、darwin-arm64/amd64、windows-amd64/arm64（CGO 关闭，内嵌前端）
 #   macOS       用固定证书签名并自测（没有证书时临时签名）
 #   客户端      三端同时：macOS（swift build / swift test 接真核心、Lemi.app 与 DMG、离屏自测）、
@@ -427,6 +429,37 @@ jobs:
         if: always()
         run: docker rm -f -v lemi-mongo-rs >/dev/null 2>&1 || true
 
+  redis-test:
+    name: Redis 集成测试（Redis 6 / 7 / 8、Valkey 8、集群、哨兵）
+    runs-on: ubuntu-24.04
+    env:
+      # 临时容器的口令按运行号生成，不写死在仓库里
+      LEMI_TEST_REDIS_PASSWORD: lemi-ci-${{ github.run_id }}
+      # 直接从 Docker Hub 拉官方镜像（脚本在本机默认加镜像加速前缀）
+      REDIS_IMAGE_PREFIX: docker.io/
+    defaults:
+      run:
+        shell: bash
+        working-directory: lemi-service
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+          cache-dependency-path: lemi-service/go.sum
+      - name: 启动测试容器（单机 Redis 6 / 7 / 8 与 Valkey 8，一个容器里的 3 主集群，主节点 + 哨兵）
+        run: |
+          internal/driver/redis/testdata/docker-redis.sh up > "$RUNNER_TEMP/redis-env.sh"
+          # 脚本最后打印 export NAME='值'，转成后续步骤的环境变量
+          sed -n "s/^export \([A-Z_]*\)='\(.*\)'\$/\1=\2/p" "$RUNNER_TEMP/redis-env.sh" >> "$GITHUB_ENV"
+          grep -c '^export ' "$RUNNER_TEMP/redis-env.sh"
+      - name: 集成测试（驱动、经 HTTP 的端到端、DUMP 解码、两种备份格式往返、跨版本重建、还原校验）
+        run: go test -count=1 -p 1 -timeout 30m ./internal/driver/redis/... ./internal/datadump/redis/...
+      - name: 清理
+        if: always()
+        run: internal/driver/redis/testdata/docker-redis.sh down
+
   build:
     name: 交叉编译（6 个平台）
     needs: console
@@ -806,7 +839,7 @@ jobs:
 
   docker:
     name: Docker 镜像（linux/amd64、linux/arm64）
-    needs: [console, test, db-test, pg-test, es-test, mongo-test, build, macos, gitleaks, govulncheck]
+    needs: [console, test, db-test, pg-test, es-test, mongo-test, redis-test, build, macos, gitleaks, govulncheck]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -901,7 +934,7 @@ jobs:
   release:
     name: 发布 Release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [console, test, db-test, pg-test, es-test, mongo-test, build, macos, client-macos, client-windows, client-linux, gitleaks, govulncheck, docker]
+    needs: [console, test, db-test, pg-test, es-test, mongo-test, redis-test, build, macos, client-macos, client-windows, client-linux, gitleaks, govulncheck, docker]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

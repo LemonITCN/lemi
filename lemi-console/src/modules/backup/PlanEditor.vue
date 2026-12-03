@@ -18,7 +18,7 @@ import { useToast } from '@/stores/toast'
 import { errorText, i18n, isZh } from '@/i18n'
 import { isRelational } from '@/lib/dialect'
 import { ROOT_LEVEL } from '@/lib/nav'
-import type { Plan, Retention, Target } from './api'
+import { dbLabel, type Plan, type Retention, type Target } from './api'
 
 const open = defineModel<boolean>('open', { default: false })
 const props = defineProps<{ plan: Plan | null; connectionId?: string; targets: Target[] }>()
@@ -69,7 +69,8 @@ const methodHelp = (id: string) => {
   return i18n.global.te(k) ? t(k) : t('backup.methodHelp.' + id)
 }
 /** 校验连接的说明（按驱动） */
-const verifyConnHelp = computed(() => isMySQL.value ? t('backup.form.verifyConnHelp') : conn.value?.driver === 'mongodb' ? t('backup.form.verifyConnHelpMongo') : t('backup.form.verifyConnHelpPg'))
+const verifyConnHelp = computed(() => isMySQL.value ? t('backup.form.verifyConnHelp') : conn.value?.driver === 'mongodb' ? t('backup.form.verifyConnHelpMongo')
+  : conn.value?.driver === 'redis' ? t('backup.form.verifyConnHelpRedis') : t('backup.form.verifyConnHelpPg'))
 // 有备份方式的驱动（驱动描述的 methods）才能建计划
 const choices = computed(() => conns.list.filter((c) => (conns.driver(c.driver)?.methods?.length || 0) > 0))
 /** 校验连接的候选：同类型、非只读的连接 */
@@ -246,7 +247,7 @@ const gfsKeys = ['hourly', 'daily', 'weekly', 'monthly', 'yearly'] as const
             <div v-if="!allDbs" class="dbs">
               <div v-if="dbsLoading" class="lm-muted small">{{ $t('backup.form.loadingDbs') }}</div>
               <div v-else-if="!dbChoices.length" class="lm-muted small">{{ $t('backup.form.noDbs') }}</div>
-              <label v-for="d in dbChoices" :key="d" class="chk" :class="{ on: dbs.includes(d) }"><input type="checkbox" :checked="dbs.includes(d)" @change="toggleDb(d)" /><Icon name="database" :size="13" />{{ d }}</label>
+              <label v-for="d in dbChoices" :key="d" class="chk" :class="{ on: dbs.includes(d) }"><input type="checkbox" :checked="dbs.includes(d)" @change="toggleDb(d)" /><Icon name="database" :size="13" />{{ dbLabel(conn.driver, d) }}</label>
             </div>
           </template>
         </section>
