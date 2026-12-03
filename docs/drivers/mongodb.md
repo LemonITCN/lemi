@@ -360,5 +360,6 @@ lemimongo.json              包清单（最后一项）：格式、工具、服�
 ## 13. 测试
 
 - `mshell`：切分（与前端共用用例文件）、解析、字面量与构造器、分类、恶意输入（`$where`、函数、模板替换、原型链与全局对象、深层嵌套、超长输入）全部不执行任何 JavaScript。
-- 集成测试连真实服务器（Docker：`docker.1panel.live/library/mongo:6`、`:7`、`:8`，单机与单节点副本集，容器名 `lemi-mongo-*`），环境变量指定，没有设置时跳过：`LEMI_TEST_MONGO`（单机，带认证的连接串，测试用户要有 root 权限）、`LEMI_TEST_MONGO_RS`（单节点副本集的连接串，事务、副本集监控与 BSON 往返的副本集一遍）、`LEMI_TEST_MONGO_TOOLS`（官方 Database Tools 解压后的目录，里面有 `bin/mongodump`；设置了才跑 mongodump 备份还原与归档交叉测试）。覆盖全部 BSON 类型往返、控制台、只读拒绝、编辑的乐观并发与事务、设计器、对象动作、监控、账号、经 HTTP 的端到端、`.lemimongo` 导出导入往返（随机文档 + 大集合）、mongodump / mongorestore 交叉与归档解析、备份还原与校验。
-- CI：`.github/workflows/build.yml` 的 `mongo` 任务用 6 / 7 / 8 服务容器各跑一遍（副本集另起容器并 `rs.initiate`）。
+- 集成测试连真实服务器（Docker：`docker.1panel.live/library/mongo:6`、`:7`、`:8`，单机与单节点副本集，容器名 `lemi-mongo-*`），环境变量指定，没有设置时跳过：`LEMI_TEST_MONGO`（单机，带认证的连接串，测试用户要有 root 权限）、`LEMI_TEST_MONGO_RS`（单节点副本集的连接串，事务、副本集监控与 BSON 往返的副本集一遍）、`LEMI_TEST_MONGO_TOOLS`（官方 Database Tools 解压后的目录，里面有 `bin/mongodump`；设置了才跑 mongodump 备份还原与归档交叉测试）。覆盖全部 BSON 类型往返、控制台、只读拒绝、编辑的乐观并发与事务、设计器、对象动作、监控、账号、经 HTTP 的端到端（`integration_http_test.go`）、智能体工具与 MCP 的确认（`integration_ai_test.go`）、网页版面板用到的接口约定（`integration_ui_test.go`：整篇文档原文往返、结构页原样回填索引不产生命令等）、`.lemimongo` 导出导入往返（随机文档 + 10 万篇大集合）、mongodump / mongorestore 交叉与归档解析、备份还原与校验。
+- 网页版（vitest，`src/drivers/mongodb/mongodb.test.ts`）：与服务端共用的切分用例、格式化只改空白、补全、保序 JSON、执行前确认、驱动界面登记。
+- CI：`.github/workflows/build.yml` 的 `mongo-test` 任务用 `mongo:6`、`:7`、`:8` 服务容器各跑一遍（副本集另起容器并 `rs.initiate`，官方 Database Tools 按清单版本下载并核对官方 SHA-256）。
