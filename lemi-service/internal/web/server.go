@@ -557,5 +557,8 @@ func (s *Server) AuditR(r *http.Request, e audit.Entry, detail any) {
 	if e.Source == "" {
 		e.Source = audit.SrcUI
 	}
+	// 成败只看有没有错误信息：调用方多数只在失败时填 Error、成功时不写 OK，
+	// 以前没写 OK 的成功操作会被记成失败。失败一律要带 Error（说明原因）。
+	e.OK = e.Error == ""
 	s.Audit.Record(e, detail)
 }
