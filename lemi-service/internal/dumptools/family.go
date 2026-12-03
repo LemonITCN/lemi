@@ -22,6 +22,7 @@ import (
 // 工具包布局相同：没有顶层目录，bin/ 下是程序（Windows 为 .exe），lib/ 是依赖库。安装到 <数据目录>/tools/<族>-<版本>/<平台>/，
 // Docker 预装在 $LEMI_TOOLS_PREINSTALLED/<族>-<版本>/<平台>/（只读）。
 // 各族的提取工作流、清单内容与版本选择细则由对应驱动的负责人补全；这里提供清单分节、查找、下载安装与选择的通用实现。
+// 每族都可以改用管理员指定的服务器上已安装的程序（custom.go），指定了就优先用它。
 
 // FamilyManifest 是清单里一族的版本列表。
 type FamilyManifest struct {
@@ -40,6 +41,9 @@ type Family struct {
 	Pick func(cands []*Version, product, serverVersion string) (*Version, []string, error)
 	// Verify 可选：解压后、标记安装完成前在本机检查一次（例如运行 --version），出错时不算装好。dir 是解压目录。
 	Verify func(ctx context.Context, dir string, v *Version, platform string) error
+	// Detect 可选：读取管理员指定程序（program 是程序名，exe 是绝对路径）的版本，并确认是这一族的程序；
+	// 为 nil 时运行 --version 取第一个版本号（custom.go）。
+	Detect func(ctx context.Context, program, exe string) (string, error)
 }
 
 var (
@@ -47,8 +51,8 @@ var (
 	families   = map[string]*Family{
 		"mysql": {ID: "mysql", Name: "mysqldump", Programs: []string{"mysqldump", "mysql"}},
 		"postgres": {ID: "postgres", Name: "pg_dump", Programs: []string{"pg_dump", "pg_restore", "psql"},
-			Pick: PickMinAtLeastMajor},
-		"mongo": {ID: "mongo", Name: "MongoDB Database Tools", Programs: []string{"mongodump", "mongorestore"}},
+			Pick: PickMinAtLeastMajor, Detect: detectPG},
+		"mongo": {ID: "mongo", Name: "MongoDB Database Tools", Programs: []string{"mongodump", "mongorestore"}, Detect: DetectMongoVersion},
 	}
 )
 
@@ -267,11 +271,20 @@ func (m *Manager) InstallFamily(ctx context.Context, family string, v *Version, 
 	return t, nil
 }
 
-// ResolveFamily 为服务器选一族里的一套客户端：按族的规则选版本，没装且 autoInstall 时下载安装。
-// mysql 族请用 Resolve（还支持管理员指定的路径）。
+// ResolveFamily 为服务器选一族里的一套客户端：管理员指定了程序就用它（Source 为 custom）；否则按族的规则选版本，
+// 没装且 autoInstall 时下载安装。mysql 族请用 Resolve。
 func (m *Manager) ResolveFamily(ctx context.Context, family, product, serverVersion string, autoInstall bool, progress func(done, total int64)) (*FamilyTool, []string, error) {
 	if family == "mysql" {
 		return nil, nil, errors.New("mysql 族请用 Resolve")
+	}
+	if progs := m.customPrograms(family); progs != nil {
+		t, err := CustomFamilyTool(ctx, family, progs)
+		if err != nil {
+			return nil, nil, fmt.Errorf("系统设置里指定的客户端不可用：%w", err)
+		}
+		if t != nil {
+			return t, nil, nil
+		}
 	}
 	platform, err := Platform()
 	if err != nil {
@@ -291,7 +304,7 @@ func (m *Manager) ResolveFamily(ctx context.Context, family, product, serverVers
 	return t, warns, err
 }
 
-// AvailableFamily 当前平台是否可能用这一族（清单里有本平台的包）。
+// AvailableFamily 当前平台是否可能用这一族（管理员指定了程序，或清单里有本平台的包）。
 func (m *Manager) AvailableFamily(family string) (bool, string) {
 	if family == "mysql" {
 		return m.Available()
@@ -300,6 +313,9 @@ func (m *Manager) AvailableFamily(family string) (bool, string) {
 	if !ok {
 		return false, fmt.Sprintf("未知的工具族 %q", family)
 	}
+	if m.customPrograms(family) != nil {
+		return true, ""
+	}
 	platform, err := Platform()
 	if err != nil {
 		return false, err.Error()
@@ -307,7 +323,7 @@ func (m *Manager) AvailableFamily(family string) (bool, string) {
 	if len(m.Manifest.candidates(family, platform)) > 0 {
 		return true, ""
 	}
-	return false, fmt.Sprintf("工具清单里还没有本平台（%s）的 %s，请改用 Lemi 自研导出器", platform, f.Name)
+	return false, fmt.Sprintf("工具清单里还没有本平台（%s）的 %s，请改用 Lemi 自研导出器，或由实例管理员指定服务器上已安装的 %s", platform, f.Name, f.Name)
 }
 
 // RemoveFamily 删除一族某版本的安装（所有平台）。

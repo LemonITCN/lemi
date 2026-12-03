@@ -444,8 +444,8 @@ ALTER TABLE "users" ADD CONSTRAINT "users_pkey" PRIMARY KEY ("id");
   pg_dump 方式不可用并给出原因，自研导出器是默认方式。
 - 版本选择（`PickPG`，在 `dumptools` 的 init 里用 `RegisterFamily` 换掉内置的 `PickMinAtLeastMajor`）：`pg_dump` 不能导出比自己新的服务器，所以用「不低于服务器主版本的最老主版本」，同一主版本里取最新的小版本：
   12 及以下用 13（低于 12 另给警告）；清单里缺某个主版本时用更高的下一个主版本（警告）；服务器比清单里最新的客户端还新时报错
-  「请改用 Lemi 自研导出器」，不硬导。`psql`、`pg_restore` 用同一套。实例管理员的工具页（`/admin/dumptools`）目前只管 mysql 族，
-  还不能指定服务器上已安装的 PG 客户端。
+  「请改用 Lemi 自研导出器」，不硬导。`psql`、`pg_restore` 用同一套。实例管理员在工具页（`/admin/dumptools`，「设置 → 数据库工具」的 PostgreSQL 分区）
+  可以下载、删除各版本，也可以指定服务器上已安装的 pg_dump、pg_restore、psql（三个都要指定；指定了就不按清单选版本，客户端比服务器旧时 pg_dump 自己报错）。
 - 安装（`Manager.InstallFamily("postgres", …)`）：下载 → 校验 SHA-256 → 安全解压（与 mysql 工具包同一套：拒绝绝对路径、`..`、
   符号链接与设备文件，限制文件数与大小）→ **在本机运行一次 `pg_dump --version` 自检（`Family.Verify` 钩子），版本与清单一致才标记安装完成**（决定：Linux 包对 glibc 有最低
   要求，系统太旧、数据目录挂载为 noexec 等情况在安装时就给出带程序原始输出的错误，而不是等到备份时）。预装目录（Docker 镜像）布局
@@ -547,8 +547,8 @@ ALTER TABLE "users" ADD CONSTRAINT "users_pkey" PRIMARY KEY ("id");
   还原、还原校验、校验连接）；工具清单并入 `families.postgres`；前端：控制台语言、对象树的 PG 节点与 ddl 动作、按 catalog 打开
   设计器 / DDL / ER / 导入导出 / 运行 SQL 文件 / 表操作、控制台切换数据库、备份计划与还原的 PG 方式与校验连接。
 - 留给主控：合并后运行 `go run ./internal/desktop/strings/gen`（网页版新增了 PG 相关文案，`internal/desktop` 不在本驱动的改动范围）；
-  Docker 镜像预装 PG 客户端（清单有内容之后）；实例管理员的工具页（`/admin/dumptools`）目前只管 mysql 族；运行一次
-  postgres-tools 工作流填 `families.postgres`。
+  Docker 镜像预装 PG 客户端（清单有内容之后）；运行一次 postgres-tools 工作流填 `families.postgres`。
+  （实例管理员的工具页已由主干改为按族管理，含 postgres 族。）
 - 留给公共渲染引擎（`internal/render`，不在本驱动的改动范围）：`render/lang` 的 `TestSplitSharedCases` 读共享用例
   `sqlsplit/testdata/cases.json`，除 sqlite 外一律按 MySQL 切，共享用例加了 51 条 postgres 之后会失败，应改为 postgres 用
   `LangPostgres`。按 postgres 跑时引擎的 PG 切分有 4 条与服务端不同，应向服务端（与 psql 的词法一致）看齐：反斜杠元命令

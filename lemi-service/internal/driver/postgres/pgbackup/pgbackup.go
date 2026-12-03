@@ -235,7 +235,8 @@ func (pgDumpMethod) Available(ctx context.Context, env *backup.Env) backup.Avail
 	if ok, why := toolsAvailable(env); !ok {
 		return backup.Availability{Reason: why}
 	}
-	if env.Server.Version != "" {
+	// 管理员指定了服务器上的客户端时不按清单选版本（客户端比服务器旧时 pg_dump 自己会报错）
+	if env.Server.Version != "" && !env.Tools().HasCustom("postgres") {
 		platform, err := dumptools.Platform()
 		if err != nil {
 			return backup.Availability{Reason: err.Error()}
@@ -381,6 +382,9 @@ type psqlRestorer struct{}
 
 func (psqlRestorer) ID() string { return RestorePsql }
 
+// Name 界面上的名称（GET /backups/methods 的 restore_methods）。
+func (psqlRestorer) Name() (string, string) { return "psql 客户端", "psql client" }
+
 func (psqlRestorer) Available(ctx context.Context, env *backup.Env) (bool, string) {
 	if ok, why := toolsAvailable(env); !ok {
 		return false, why + "；可以改用 Lemi 自研导入器还原"
@@ -421,6 +425,7 @@ func (psqlRestorer) Restore(ctx context.Context, env *backup.RestoreEnv, src io.
 type lemiRestorer struct{}
 
 func (lemiRestorer) ID() string                                                    { return RestoreLemi }
+func (lemiRestorer) Name() (string, string)                                        { return "Lemi 自研导入器", "Lemi importer" }
 func (lemiRestorer) Available(ctx context.Context, env *backup.Env) (bool, string) { return true, "" }
 
 // Restore 用自研导入器执行（Lemi 与 pg_dump 的 plain 文件都能导入；模式映射作用于 CREATE / DROP / ALTER SCHEMA 与 search_path）。

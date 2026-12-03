@@ -39,7 +39,8 @@ func init() {
 			d.Health = h
 		}
 		s := backup.New(d)
-		tm.Custom = s.CustomTools
+		tm.Custom = s.CustomTools             // mysql 族
+		tm.FamilyCustom = s.FamilyCustomTools // 其他工具族（程序名 → 路径）
 		a.Set("backup", s)
 		a.Web.AddMount(s.Routes)
 		return nil
