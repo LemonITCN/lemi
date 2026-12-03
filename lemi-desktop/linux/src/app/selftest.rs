@@ -125,7 +125,8 @@ pub struct Env {
 }
 
 /// 只跑部分自测（开发时用）：环境变量 `LEMI_SELFTEST_ONLY=core,backup,…`；不设为全部。
-/// 分区：core（第一轮各页）、backup、health、notify、tasks、monitor、accounts、reports、admin、about、dark。
+/// 分区：core（第一轮各页）、backup、health、notify、tasks、monitor、accounts、reports、admin、about、
+/// generic、postgres、mongodb、redis、elasticsearch、dark。
 fn want(section: &str) -> bool {
     match std::env::var("LEMI_SELFTEST_ONLY") {
         Ok(v) if !v.trim().is_empty() => v.split(',').any(|x| x.trim() == section),
@@ -499,6 +500,8 @@ pub async fn run(main: Rc<MainWindow>, out: PathBuf, data: PathBuf) {
     if want("about") {
         crate::features::settings::selftest_about(&mut rep, &env).await;
     }
+    // 第三轮：通用宿主（generic）与四种新库（postgres、mongodb、redis、elasticsearch）的样例页，写死数据、不联网
+    crate::features::drivers::selftest(&mut rep, &env, want).await;
 
     if want("dark") {
         // 深色模式

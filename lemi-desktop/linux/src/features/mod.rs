@@ -11,6 +11,7 @@ pub mod console;
 pub mod dataio;
 pub mod ddl;
 pub mod designer;
+pub mod drivers;
 pub mod erd;
 pub mod explorer;
 pub mod health;

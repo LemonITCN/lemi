@@ -124,6 +124,8 @@ fn activate(app: &gtk::Application, opts: &Options) {
         };
         match boot(Some(data.clone())).await {
             Ok(()) => {
+                // 驱动专属界面（docs/drivers.md §11.1）先登记，主窗口与对象树按连接的驱动取用
+                crate::features::drivers::register_all();
                 let main = MainWindow::new(&app);
                 super::set_main(Some(main.clone()));
                 wire_events(&main);
