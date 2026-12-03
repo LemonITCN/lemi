@@ -4,80 +4,15 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"unicode"
 )
 
 // Elasticsearch 的格式化与网页版 lemi-console/src/drivers/elasticsearch/devtools.ts 的 formatES 逐条一致：
 // 只替换请求本身，请求之间的注释与空行不动；请求行原样（方法名不改大小写、路径不动）；
 // 请求体缩进（缺省 2 格，与 JSON.stringify(v, null, 2) 同一风格，字符串与数字保留原文），
 // NDJSON 接口（路径里有 _bulk 或 _msearch）每个 JSON 压成一行；请求体有注释、三引号、不是合法 JSON
-// 或（非 NDJSON 时）不止一个值时原样；换行风格（CRLF / LF）跟着原文。
+// 或（非 NDJSON 时）不止一个值时原样；换行风格（CRLF / LF）跟着原文。请求的切分与执行时同一规则（esSplitLines）。
 
-var esLeadRe = regexp.MustCompile(`(?i)^(GET|POST|PUT|DELETE|HEAD|PATCH)(\s|$)`)
 var esReqLineRe = regexp.MustCompile(`(?i)^(GET|POST|PUT|DELETE|HEAD|PATCH)(?:\s+(\S+))?`)
-
-func esIsCommentLine(t string) bool { return strings.HasPrefix(t, "#") || strings.HasPrefix(t, "//") }
-
-type esRange struct{ start, end int }
-
-// esSplitWeb 同网页版 splitES：三引号里的行属于当前请求；否则空行与注释行跳过，以方法开头的行开始新请求，
-// 其他行属于当前请求（还没有请求时自己开始一条）。范围从请求行第一个非空白字符到最后一个属于它的行的最后一个非空白字符。
-func esSplitWeb(src string) []esRange {
-	var out []esRange
-	var cur *esRange
-	inTriple := false
-	s := 0
-	for {
-		e := strings.IndexByte(src[s:], '\n')
-		last := e < 0
-		if last {
-			e = len(src)
-		} else {
-			e += s
-		}
-		ce := e
-		if e > s && src[e-1] == '\r' {
-			ce = e - 1
-		}
-		text := src[s:ce]
-		t := strings.TrimSpace(text)
-		start := s + (len(text) - len(strings.TrimLeftFunc(text, unicode.IsSpace)))
-		end := s + len(strings.TrimRightFunc(text, unicode.IsSpace))
-		member := false
-		switch {
-		case inTriple:
-			member = true
-			if cur != nil && t != "" {
-				cur.end = end
-			}
-		case t == "" || esIsCommentLine(t):
-		case esLeadRe.MatchString(t):
-			if cur != nil {
-				out = append(out, *cur)
-			}
-			cur = &esRange{start, end}
-			member = true
-		default:
-			if cur != nil {
-				cur.end = end
-			} else {
-				cur = &esRange{start, end}
-			}
-			member = true
-		}
-		if member && strings.Count(text, `"""`)%2 == 1 {
-			inTriple = !inTriple
-		}
-		if last {
-			break
-		}
-		s = e + 1
-	}
-	if cur != nil {
-		out = append(out, *cur)
-	}
-	return out
-}
 
 // esRequestSegments 解析请求行的路径各段（URL 解码，去掉空段）；第一行不是「方法 路径」时 ok 为假。
 func esRequestSegments(text string) (segs []string, ok bool) {
@@ -405,7 +340,7 @@ func formatES(src string, o FormatOptions) string {
 		n = 2
 	}
 	unit := strings.Repeat(" ", n)
-	list := esSplitWeb(src)
+	list, _ := esSplitLines(src)
 	out := src
 	for i := len(list) - 1; i >= 0; i-- {
 		st := list[i]

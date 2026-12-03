@@ -9,6 +9,8 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+
+	"github.com/LemonITCN/lemi/lemi-service/internal/sqlsplit"
 )
 
 // 词法类型（§8.8 的词表，颜色取 core.palette 的 syntax.<类型>）。
@@ -191,24 +193,53 @@ func Tokens(language, text string, from, to int) []Token {
 	return out
 }
 
+// spansOf 是切分、当前语句与语句分类共用的语句范围（字节）。执行时服务端按 sqlsplit.SplitLang 切分，引擎要切出
+// 同样的语句，「执行当前语句」才不会多发或少发：SQL 三种方言本来就复用 internal/sqlsplit；mongo、redis、es
+// 直接调用驱动注册的切分器（与 lang.classify 调用驱动注册的分类器同一做法），不带驱动的构建退回本包的同规则移植
+// （mongoSpans / redisSpans / esSpans，用共用用例与服务端逐条对拍，见 split_shared_test.go）。
 func spansOf(language, text string) ([]span, bool) {
-	switch normLang(language) {
+	switch l := normLang(language); l {
 	case LangMySQL:
 		return sqlSpans(text, dMySQL), true
 	case LangSQLite:
 		return sqlSpans(text, dSQLite), true
 	case LangPostgres:
 		return sqlSpans(text, dPostgres), true
-	case LangMongo:
-		return mongoSpans(text), true
-	case LangRedis:
-		return redisSpans(text), true
-	case LangES:
+	case LangMongo, LangRedis, LangES:
+		if sp, ok := serverSpans(l, text); ok {
+			return sp, true
+		}
+		switch l {
+		case LangMongo:
+			return mongoSpans(text), true
+		case LangRedis:
+			return redisSpans(text), true
+		}
 		return esSpans(text), true
 	case LangJSON:
 		return jsonSpans(text), true
 	}
 	return nil, false
+}
+
+// serverSpans 取驱动为这门语言注册的切分器（sqlsplit.RegisterLanguage）切出的语句；没有注册，或者偏移不合法
+// （不应发生）时 ok 为假，由调用方退回本包的切分。
+func serverSpans(lang, text string) ([]span, bool) {
+	if !sqlsplit.Registered(lang) {
+		return nil, false
+	}
+	sts := sqlsplit.SplitLang(lang, text)
+	out := make([]span, 0, len(sts))
+	prev := 0
+	for _, s := range sts {
+		a, b := int(s.StartOffset), int(s.EndOffset)
+		if a < prev || b < a || b > len(text) {
+			return nil, false
+		}
+		out = append(out, span{a, b})
+		prev = b
+	}
+	return out, true
 }
 
 // Split 切分语句（lang.split）。未知语言返回空。

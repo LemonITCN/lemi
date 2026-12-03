@@ -148,6 +148,20 @@ func TestTokensMongoRedisESJSON(t *testing.T) {
 	expectTok(t, LangES, e, "\"错误\"", 0, TString)
 	expectTok(t, LangES, e, "10", 0, TNumber)
 	expectTok(t, LangES, e, "true", 0, TKeyword)
+	// 请求行末尾的注释；上一条请求体括号没配平时下一个方法行照样是请求行
+	e = "GET _search # 全部\n{}\nPOST a/_doc\n{\"x\": [1,\nget b/_count // 计数\n# 请求之间的注释"
+	expectTok(t, LangES, e, "_search", 0, TFunction)
+	expectTok(t, LangES, e, "# 全部", 0, TComment)
+	expectTok(t, LangES, e, "get", 0, TKeyword)
+	expectTok(t, LangES, e, "_count", 0, TFunction)
+	expectTok(t, LangES, e, "// 计数", 0, TComment)
+	expectTok(t, LangES, e, "# 请求之间的注释", 0, TComment)
+	// Redis：引号里的换行与 # 属于值，续行的反斜杠是标点，续行后以 # 开头的是参数
+	r = "SET k 'a\n# b'\nHSET h f \\\n  # v\n# 注释"
+	expectTok(t, LangRedis, r, "'a\n# b'", 0, TString)
+	expectTok(t, LangRedis, r, "\\", 0, TPunct)
+	expectTok(t, LangRedis, r, "#", 1, TIdent)
+	expectTok(t, LangRedis, r, "# 注释", 0, TComment)
 	j := `{"a": [1, "b", null]}`
 	expectTok(t, LangJSON, j, `"a"`, 0, TField)
 	expectTok(t, LangJSON, j, `"b"`, 0, TString)
@@ -261,7 +275,12 @@ func TestSplitMongo(t *testing.T) {
 		{"var x = 1 +\n2\nx", []string{"var x = 1 +\n2", "x"}},
 		{"db.a.find(\n{a:1},\n{b:1}\n)", []string{"db.a.find(\n{a:1},\n{b:1}\n)"}},
 		{"db.a.find({a: '中文😀'}); db.b.drop()", []string{"db.a.find({a: '中文😀'})", "db.b.drop()"}},
-		{"x = a\n  ? b\n  : c", []string{"x = a\n  ? b\n  : c"}},
+		// 与服务端 mshell 一致：行尾是运算符时续行；下一行以 . 或 ?. 开头时续行；以 ? : && 等开头的行是新语句
+		{"x = a ?\n  b :\n  c", []string{"x = a ?\n  b :\n  c"}},
+		{"db.a.find()\n  ?.sort({})\n  // 注释\n  .limit(1)", []string{"db.a.find()\n  ?.sort({})\n  // 注释\n  .limit(1)"}},
+		{"x = a\n  ? b\n  : c", []string{"x = a", "? b", ": c"}},
+		{"x = 1\n.5", []string{"x = 1", ".5"}},
+		{"x++\ny", []string{"x++\ny"}},
 		{"db.a.insertOne({a: [1, 2,\n3]})", []string{"db.a.insertOne({a: [1, 2,\n3]})"}},
 	}
 	for i, c := range cases {
@@ -279,7 +298,10 @@ func TestSplitRedis(t *testing.T) {
 		{"SET k \"a b\\\" c\"\nGET k", []string{"SET k \"a b\\\" c\"", "GET k"}},
 		{"ZADD z 1 a \\\n  2 b\nZCARD z", []string{"ZADD z 1 a \\\n  2 b", "ZCARD z"}},
 		{"SET k '中文 😀'", []string{"SET k '中文 😀'"}},
-		{"SET k \"未闭合\nGET x", []string{"SET k \"未闭合", "GET x"}},
+		// 与服务端 rsyntax 一致：引号里的换行不切断命令，没闭合的引号一直到文本末尾；引号外行尾的反斜杠续行
+		{"SET k \"未闭合\nGET x", []string{"SET k \"未闭合\nGET x"}},
+		{"SET k '多\n行'\nGET k", []string{"SET k '多\n行'", "GET k"}},
+		{"SET a\\\nb\nGET b", []string{"SET a\\\nb", "GET b"}},
 		{"\r\nGET a\r\nGET b\r\n", []string{"GET a", "GET b"}},
 		{"ECHO a#b", []string{"ECHO a#b"}},
 		{"", nil},
@@ -308,6 +330,12 @@ func TestSplitES(t *testing.T) {
 		{"孤儿行\nGET a", []string{"孤儿行", "GET a"}},
 		{"GET idx/_search\n{\"q\": \"中文😀\"}", []string{"GET idx/_search\n{\"q\": \"中文😀\"}"}},
 		{"HEAD idx\nPUT idx2", []string{"HEAD idx", "PUT idx2"}},
+		// 与服务端、网页版一致只看三引号：请求体括号没配平、块注释没闭合时，下一个方法行照样开始新请求
+		{"POST a/_search\n{\n  \"query\": {\nGET b/_search\n{}", []string{"POST a/_search\n{\n  \"query\": {", "GET b/_search\n{}"}},
+		{"POST a/_doc\n{\"x\": [1,\n  GET b", []string{"POST a/_doc\n{\"x\": [1,", "GET b"}},
+		{"POST a\n/* 块注释\nGET b\n*/", []string{"POST a\n/* 块注释", "GET b\n*/"}},
+		{"POST a\n{\"s\": \"未闭合\nGET b", []string{"POST a\n{\"s\": \"未闭合", "GET b"}},
+		{"GET _search # 全部\n{} // 尾注释", []string{"GET _search # 全部\n{} // 尾注释"}},
 	}
 	for i, c := range cases {
 		checkStatements(t, fmt.Sprintf("es#%d", i), c.in, Split(LangES, c.in), c.want)
@@ -341,6 +369,14 @@ func TestStatementAt(t *testing.T) {
 	ms, me, ok := StatementAt(LangRedis, "GET a\nGET b", 8)
 	if !ok || ms != 6 || me != 11 {
 		t.Fatalf("redis 当前语句 %d %d", ms, me)
+	}
+	// ES 请求体括号没配平：光标在后一条上只取后一条（与服务端执行时切分一致，不会把两条一起发出）
+	es := "POST a/_search\n{\n  \"query\": {\nGET b/_search\n{}"
+	if s, e, ok := StatementAt(LangES, es, len(es)-1); !ok || es[s:e] != "GET b/_search\n{}" {
+		t.Fatalf("es 当前语句 %d %d", s, e)
+	}
+	if s, e, ok := StatementAt(LangES, es, 3); !ok || es[s:e] != "POST a/_search\n{\n  \"query\": {" {
+		t.Fatalf("es 前一条 %d %d", s, e)
 	}
 }
 

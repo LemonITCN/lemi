@@ -3,6 +3,7 @@ package lang
 import (
 	"path"
 	"strings"
+	"unicode"
 )
 
 // Elasticsearch：Kibana Dev Tools 格式。一条请求 = 「方法 路径」一行 + 可选的 JSON 体（直到下一个以方法开头的行）；
@@ -11,10 +12,10 @@ import (
 var esMethods = map[string]bool{"GET": true, "POST": true, "PUT": true, "DELETE": true, "HEAD": true, "PATCH": true}
 
 type esReq struct {
-	s, e       int // 整条请求（方法行开头到请求体最后一个有效字符）
+	s, e       int // 整条请求（与服务端切分一致：请求行第一个非空白字符到最后一个属于它的非注释行的最后一个非空白字符）
 	ms, me     int // 方法
 	ps, pe     int // 路径（含查询串）
-	bs, be     int // 请求体（可能为空）
+	bs, be     int // 请求体（没有时 bs == be == e）
 	orphan     bool
 	method     string
 	pathString string
@@ -22,179 +23,169 @@ type esReq struct {
 
 type esDoc struct {
 	reqs []esReq
-	cmts []span // 请求之间的注释行
+	cmts []span // 请求之间的注释行、请求行末尾的注释（请求体里的注释由请求体着色）
 }
 
-// parseES 按行扫描：请求体里跟踪括号、字符串（含 """ 三引号）与块注释状态，只有在请求体之外（括号配平）才认方法行。
-func parseES(src string) esDoc {
-	var d esDoc
-	n := len(src)
-	depth := 0
-	inTriple, inBlock := false, false
-	cur := -1
-	lastSig := -1 // 当前请求最后一个有效字符之后的位置
-	closeReq := func() {
-		if cur >= 0 {
-			r := &d.reqs[cur]
-			if lastSig > r.e {
-				r.e = lastSig
-			}
-			if r.bs >= 0 && lastSig > r.bs {
-				r.be = lastSig
-			} else {
-				r.bs, r.be = r.e, r.e
-			}
-		}
-		cur = -1
-		depth = 0
+type esRange struct{ start, end int }
+
+func esIsCommentLine(t string) bool { return strings.HasPrefix(t, "#") || strings.HasPrefix(t, "//") }
+
+// esLeadMethod 去掉首尾空白的一行是不是请求行：方法名（不区分大小写）后面是空格、制表符或行尾
+// （与服务端 elasticsearch.leadMethod 相同）。
+func esLeadMethod(t string) bool {
+	end := 0
+	for end < len(t) && isLetter(t[end]) {
+		end++
 	}
-	ls := 0
-	for ls <= n {
-		le := strings.IndexByte(src[ls:], '\n')
-		if le < 0 {
-			le = n
-		} else {
-			le += ls
+	if end == 0 || !esMethods[strings.ToUpper(t[:end])] {
+		return false
+	}
+	return end == len(t) || t[end] == ' ' || t[end] == '\t'
+}
+
+// esSplitLines 按 Dev Tools 的切分规则（docs/drivers/elasticsearch.md §5.2）切出请求，逐行处理，偏移为字节；
+// 是服务端 elasticsearch.Split 的逐行移植（网页版 splitES 同一规则，共用用例 testdata/devtools_cases.json）：
+// 三引号字符串里的行属于当前请求；否则空行跳过，# 与 // 开头的行是注释（另外返回），以方法开头的行开始一条新请求，
+// 其他行属于当前请求（还没有请求时自己开始一条）；三引号状态按属于请求的行里 """ 的个数切换。
+// 只看三引号：请求体里的括号、普通字符串与块注释都不影响切分——请求体括号没配平时，下一个方法行照样开始新请求，
+// 与执行时一致。注释列表包含夹在请求体中间的注释行。
+func esSplitLines(src string) (reqs []esRange, cmts []span) {
+	var cur *esRange
+	inTriple := false
+	pos := 0
+	for pos <= len(src) {
+		nl := strings.IndexByte(src[pos:], '\n')
+		lineEnd := len(src)
+		if nl >= 0 {
+			lineEnd = pos + nl
 		}
-		line := src[ls:le]
-		trim := strings.TrimLeft(line, " \t")
-		ind := ls + len(line) - len(trim)
-		trimR := strings.TrimRight(trim, " \t\r")
-		outside := depth == 0 && !inTriple && !inBlock
-		if outside && trimR != "" && (strings.HasPrefix(trimR, "#") || strings.HasPrefix(trimR, "//")) {
-			// 注释行（落在请求体中间的，最后会从注释列表里去掉，按请求体着色）
-			d.cmts = append(d.cmts, span{ind, ind + len(trimR)})
-		} else if outside && trimR != "" && isMethodLine(trimR) {
-			closeReq()
-			sp := strings.IndexAny(trimR, " \t")
-			r := esReq{s: ind, e: ind + len(trimR), ms: ind, me: ind + len(trimR), bs: -1}
-			if sp > 0 {
-				r.me = ind + sp
-				rest := strings.TrimLeft(trimR[sp:], " \t")
-				r.ps = ind + len(trimR) - len(rest)
-				r.pe = ind + len(trimR)
-				r.pathString = rest
+		content := strings.TrimSuffix(src[pos:lineEnd], "\r")
+		start := pos + len(content) - len(strings.TrimLeft(content, " \t"))
+		end := pos + len(strings.TrimRight(content, " \t"))
+		t := strings.TrimSpace(content)
+		member := false
+		switch {
+		case inTriple:
+			if cur == nil {
+				cur = &esRange{start, end}
+			} else if t != "" {
+				cur.end = end
+			}
+			member = true
+		case t == "":
+		case esIsCommentLine(t):
+			cmts = append(cmts, span{start, end})
+		case esLeadMethod(t):
+			if cur != nil {
+				reqs = append(reqs, *cur)
+			}
+			cur = &esRange{start, end}
+			member = true
+		default:
+			if cur == nil {
+				cur = &esRange{start, end}
 			} else {
-				r.ps, r.pe = r.e, r.e
+				cur.end = end
 			}
-			r.method = strings.ToUpper(src[r.ms:r.me])
-			d.reqs = append(d.reqs, r)
-			cur = len(d.reqs) - 1
-			lastSig = r.e
-		} else if trimR != "" || !outside {
-			if cur < 0 {
-				// 方法行之前的内容：单独成一条（执行时报错，不悄悄忽略）
-				d.reqs = append(d.reqs, esReq{s: ind, e: ind, orphan: true, bs: ind})
-				cur = len(d.reqs) - 1
-			}
-			r := &d.reqs[cur]
-			if r.bs < 0 {
-				r.bs = ind
-			}
-			// 扫描这一行，更新括号与字符串状态，记下最后一个有效字符
-			i := ls
-			for i < le {
-				c := src[i]
-				switch {
-				case inBlock:
-					if strings.HasPrefix(src[i:le], "*/") {
-						inBlock = false
-						i += 2
-						lastSig = i
-						continue
-					}
-				case inTriple:
-					if strings.HasPrefix(src[i:le], `"""`) {
-						inTriple = false
-						i += 3
-						lastSig = i
-						continue
-					}
-					lastSig = i + 1
-				case c == '"':
-					if strings.HasPrefix(src[i:le], `"""`) {
-						inTriple = true
-						i += 3
-						lastSig = i
-						continue
-					}
-					j := i + 1
-					for j < le && src[j] != '"' {
-						if src[j] == '\\' {
-							j++
-						}
-						j++
-					}
-					if j < le {
-						j++
-					}
-					if j > le {
-						j = le
-					}
-					i = j
-					lastSig = i
-					continue
-				case c == '/' && i+1 < le && src[i+1] == '/', c == '#':
-					i = le
-					continue
-				case c == '/' && i+1 < le && src[i+1] == '*':
-					inBlock = true
-					i += 2
-					continue
-				case c == '{' || c == '[':
-					depth++
-					lastSig = i + 1
-				case c == '}' || c == ']':
-					if depth > 0 {
-						depth--
-					}
-					lastSig = i + 1
-				case c == ' ' || c == '\t' || c == '\r':
-				default:
-					lastSig = i + 1
-				}
-				i++
-			}
-			if lastSig > r.e {
-				r.e = lastSig
-			}
+			member = true
 		}
-		if le >= n {
+		if member && strings.Count(content, `"""`)%2 == 1 {
+			inTriple = !inTriple
+		}
+		if nl < 0 {
 			break
 		}
-		ls = le + 1
+		pos = lineEnd + 1
 	}
-	closeReq()
-	// 注释：只保留不在请求体里的（两个列表都按位置有序，双指针）
-	var cm []span
+	if cur != nil {
+		reqs = append(reqs, *cur)
+	}
+	return reqs, cmts
+}
+
+// parseES 切出请求（esSplitLines，与服务端执行时同一规则）并拆出每条请求的方法、路径与请求体。
+func parseES(src string) esDoc {
+	var d esDoc
+	ranges, cmts := esSplitLines(src)
+	d.reqs = make([]esReq, 0, len(ranges))
+	var lineCmts []span
+	for _, g := range ranges {
+		r, c := esRequestOf(src, g)
+		d.reqs = append(d.reqs, r)
+		if c.e > c.s {
+			lineCmts = append(lineCmts, c)
+		}
+	}
+	// 夹在请求体中间的注释行由请求体着色，这里只留请求之间的（两个列表都按位置有序，双指针）
 	ri := 0
-	for _, c := range d.cmts {
+	for _, c := range cmts {
 		for ri < len(d.reqs) && d.reqs[ri].e <= c.s {
 			ri++
 		}
 		if ri < len(d.reqs) && c.s > d.reqs[ri].s && c.s < d.reqs[ri].e {
 			continue
 		}
-		cm = append(cm, c)
+		d.cmts = append(d.cmts, c)
 	}
-	d.cmts = cm
+	d.cmts = append(d.cmts, lineCmts...)
 	return d
 }
 
-func isMethodLine(line string) bool {
-	sp := strings.IndexAny(line, " \t")
-	w := line
-	if sp >= 0 {
-		w = line[:sp]
+// esRequestOf 拆一条请求：第一行是请求行时取方法与路径（路径到第一个空白为止，后面的 # 或 // 是注释），
+// 不是时整条按请求体处理（orphan，执行时报「第一行必须是 方法 路径」）。请求体从请求行之后第一个非空白字符到请求末尾。
+func esRequestOf(src string, g esRange) (esReq, span) {
+	s, e := g.start, g.end
+	lineEnd := e
+	if i := strings.IndexByte(src[s:e], '\n'); i >= 0 {
+		lineEnd = s + i
 	}
-	return esMethods[strings.ToUpper(w)]
+	line := src[s:lineEnd]
+	off := len(line) - len(strings.TrimLeftFunc(line, unicode.IsSpace))
+	first := line[:off+len(strings.TrimRightFunc(line[off:], unicode.IsSpace))]
+	r := esReq{s: s, e: e, bs: e, be: e}
+	var cmt span
+	body := s
+	if esLeadMethod(first[off:]) {
+		w := off
+		for w < len(first) && isLetter(first[w]) {
+			w++
+		}
+		r.ms, r.me, r.method = s+off, s+w, strings.ToUpper(first[off:w])
+		i := w
+		for i < len(first) && (first[i] == ' ' || first[i] == '\t') {
+			i++
+		}
+		j := i
+		for j < len(first) && first[j] != ' ' && first[j] != '\t' {
+			j++
+		}
+		r.ps, r.pe, r.pathString = s+i, s+j, first[i:j]
+		k := j
+		for k < len(first) && (first[k] == ' ' || first[k] == '\t') {
+			k++
+		}
+		if k < len(first) && esIsCommentLine(first[k:]) {
+			cmt = span{s + k, s + len(first)}
+		}
+		body = lineEnd
+	} else {
+		r.orphan = true
+		r.ms, r.me, r.ps, r.pe = s, s, s, s
+	}
+	for body < e && isSpaceByte(src[body]) {
+		body++
+	}
+	if body < e {
+		r.bs = body
+	}
+	return r, cmt
 }
 
 func esSpans(src string) []span {
-	d := parseES(src)
-	out := make([]span, 0, len(d.reqs))
-	for _, r := range d.reqs {
-		out = append(out, span{r.s, r.e})
+	ranges, _ := esSplitLines(src)
+	out := make([]span, len(ranges))
+	for i, g := range ranges {
+		out[i] = span{g.start, g.end}
 	}
 	return out
 }
