@@ -57,9 +57,37 @@ pub fn load(resp: &Value) {
         flatten("", s, &mut map);
     }
     let lang = resp.get("lang").and_then(Value::as_str).unwrap_or("zh-CN").to_string();
+    overlay(&lang, &mut map);
     TABLE.with(|t| *t.borrow_mut() = map);
     LANG.with(|l| *l.borrow_mut() = lang);
     MISSING.with(|m| m.borrow_mut().clear());
+}
+
+/// 开发与翻译用：环境变量 `LEMI_STRINGS_OVERLAY` 指向一个目录时，把其中的 `linux.<lang>.json`
+/// 叠加在核心下发的文案上（新加的键不用重编核心就能看到；英文缺的键退回中文文件）。正式使用不设置。
+fn overlay(lang: &str, map: &mut HashMap<String, String>) {
+    let Some(dir) = std::env::var_os("LEMI_STRINGS_OVERLAY").filter(|d| !d.is_empty()) else { return };
+    let dir = std::path::PathBuf::from(dir);
+    let read = |name: &str| -> HashMap<String, String> {
+        let f = dir.join(name);
+        let mut out = HashMap::new();
+        if let Ok(text) = std::fs::read_to_string(&f) {
+            match serde_json::from_str::<Value>(&text) {
+                Ok(v) => flatten("", &v, &mut out),
+                Err(e) => eprintln!("lemi: {}: {e}", f.display()),
+            }
+        }
+        out
+    };
+    let zh = read("linux.zh-CN.json");
+    if lang.starts_with("zh") {
+        map.extend(zh);
+        return;
+    }
+    map.extend(read(&format!("linux.{lang}.json")));
+    for (k, v) in zh {
+        map.entry(k).or_insert(v);
+    }
 }
 
 fn flatten(prefix: &str, v: &Value, out: &mut HashMap<String, String>) {

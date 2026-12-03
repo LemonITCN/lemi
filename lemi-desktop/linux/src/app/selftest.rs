@@ -26,8 +26,8 @@ use crate::widgets::util;
 
 const SERVER: &str = "local";
 
-struct Report {
-    out: PathBuf,
+pub struct Report {
+    pub out: PathBuf,
     pages: Vec<Value>,
     seed: Value,
     errors: Vec<String>,
@@ -41,7 +41,7 @@ impl Report {
     }
 
     /// 渲染一张图并登记结果；`err` 为页面自身检测到的错误（渲染引擎未接上、接口失败等）。
-    async fn shot(&mut self, name: &str, w: &impl IsA<gtk::Widget>, err: Option<String>) {
+    pub async fn shot(&mut self, name: &str, w: &impl IsA<gtk::Widget>, err: Option<String>) {
         let t = Instant::now();
         let w = w.as_ref().clone();
         settle(&w, 0).await;
@@ -73,12 +73,12 @@ impl Report {
         self.pages.push(page);
     }
 
-    fn skip(&mut self, name: &str, why: &str) {
+    pub fn skip(&mut self, name: &str, why: &str) {
         self.pages.push(json!({"name": name, "file": Value::Null, "ok": false, "skipped": true, "error": why}));
     }
 
     /// 不截图的检查项（文件操作、远程接口等）。
-    fn check(&mut self, name: &str, r: Result<String, String>) {
+    pub fn check(&mut self, name: &str, r: Result<String, String>) {
         let ok = r.is_ok();
         eprintln!("selftest: {name} {}", if ok { "ok" } else { "FAIL" });
         match r {
@@ -112,6 +112,28 @@ impl Report {
     }
 }
 
+/// 各功能模块自测用的环境（`selftest.seed` 建好的示例数据）。
+pub struct Env {
+    pub main: Rc<MainWindow>,
+    /// `selftest.seed` 的返回（workspace_id、connection_id、report_id、chart_id……）
+    pub seed: Value,
+    /// 本机服务器（"local"）
+    pub server: String,
+    pub ws: String,
+    /// 示例 SQLite 连接「示例库」
+    pub conn: crate::core::model::Conn,
+    pub db: String,
+}
+
+/// 只跑部分自测（开发时用）：环境变量 `LEMI_SELFTEST_ONLY=core,backup,…`；不设为全部。
+/// 分区：core（第一轮各页）、backup、health、notify、tasks、monitor、accounts、reports、admin、about、dark。
+fn want(section: &str) -> bool {
+    match std::env::var("LEMI_SELFTEST_ONLY") {
+        Ok(v) if !v.trim().is_empty() => v.split(',').any(|x| x.trim() == section),
+        _ => true,
+    }
+}
+
 /// 启动失败（核心起不来、握手失败）：只写报告。
 pub fn fail(out: &Path, e: &str) {
     let rep = Report::new(out.to_path_buf());
@@ -121,7 +143,7 @@ pub fn fail(out: &Path, e: &str) {
 }
 
 /// 等界面排版并画完：先等 `ms` 毫秒，再等窗口画两帧（没映射的控件最多等 1 秒）。
-async fn settle(w: &gtk::Widget, ms: u64) {
+pub async fn settle(w: &gtk::Widget, ms: u64) {
     if ms > 0 {
         glib::timeout_future(Duration::from_millis(ms)).await;
     }
@@ -141,7 +163,7 @@ async fn settle(w: &gtk::Widget, ms: u64) {
 }
 
 /// 轮询等待条件成立（最多 `secs` 秒）。
-async fn wait_until(secs: u64, f: impl Fn() -> bool) -> bool {
+pub async fn wait_until(secs: u64, f: impl Fn() -> bool) -> bool {
     let end = Instant::now() + Duration::from_secs(secs);
     while Instant::now() < end {
         if f() {
@@ -194,7 +216,7 @@ fn collect_error_boxes(root: &gtk::Widget) -> Vec<String> {
     out
 }
 
-fn test_window(title: &str, width: i32, height: i32, child: &impl IsA<gtk::Widget>) -> gtk::Window {
+pub fn test_window(title: &str, width: i32, height: i32, child: &impl IsA<gtk::Widget>) -> gtk::Window {
     let win = gtk::Window::builder().title(title).default_width(width).default_height(height).build();
     let sw = gtk::ScrolledWindow::new();
     sw.set_hscrollbar_policy(gtk::PolicyType::Never);
@@ -248,99 +270,6 @@ pub async fn run(main: Rc<MainWindow>, out: PathBuf, data: PathBuf) {
         }
     };
 
-    // 控制台：两条语句、多结果标签
-    let sql = "SELECT status, COUNT(*) AS orders, SUM(total) AS revenue\nFROM orders\nGROUP BY status\nORDER BY orders DESC;\n\nSELECT * FROM customers LIMIT 200;\n";
-    match crate::features::console::open_ex(SERVER, &conn, &db, sql, false, "", false) {
-        Some(p) => {
-            let r = p.run(true, None).await;
-            let err = if r.is_none() { Some("console run failed".to_string()) } else { None };
-            rep.shot("console", &main.window, err).await;
-            // 执行计划（explain.parse 统一成树）
-            if let Some(p2) = crate::features::console::open_ex(SERVER, &conn, &db, "SELECT o.id, c.name FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status = 'paid' ORDER BY o.total DESC", false, "", false) {
-                p2.explain().await;
-                settle(main.window.upcast_ref(), 400).await;
-                rep.shot("console-explain", &main.window, None).await;
-            }
-        }
-        None => rep.shot("console", &main.window, Some("console did not open".into())).await,
-    }
-
-    // 表格带改动：改两个单元格、加一行、删一行
-    match crate::features::table::open(SERVER, &conn, &db, "customers", &json!({}), false) {
-        Some(t) => {
-            t.wait_loaded().await;
-            let g = t.grid();
-            let rows = g.view.model().rows.len();
-            if rows > 4 {
-                g.view.set_value(0, 1, json!("Selftest"));
-                g.view.set_value(1, 2, json!("selftest@example.com"));
-                g.view.select_data(3, None);
-                g.view.delete_selected_rows();
-                g.view.add_row(None);
-                // 回到顶部，让改动的行出现在画面里
-                g.view.select_data(1, Some(2));
-                g.view.scroll_to(0, 0);
-            }
-            settle(main.window.upcast_ref(), 300).await;
-            let err = if rows == 0 { Some("table loaded no rows".to_string()) } else { None };
-            rep.shot("table-edits", &main.window, err).await;
-            // 提交前的变更集（grid.changeset）与将执行的 SQL（/data/apply 的 dry_run）
-            let r = match g.build_changes().await {
-                Ok(mut body) => {
-                    body["dry_run"] = json!(true);
-                    api::post(SERVER, &format!("/connections/{}/data/apply", api::enc(&conn.id)), body)
-                        .await
-                        .map_err(err_text)
-                        .and_then(|v| {
-                            let n = api::arr(&v, "statements").len();
-                            if n > 0 { Ok(format!("{n} statements")) } else { Err(format!("no statements: {v}")) }
-                        })
-                }
-                Err(e) => Err(err_text(e)),
-            };
-            rep.check("grid.changeset", r);
-            // 复制为 UPDATE（grid.copy：查询语言、键列与每行原始键值）
-            g.view.select_data(2, None);
-            g.copy("update");
-            glib::timeout_future(Duration::from_millis(600)).await;
-            let text = match gtk::gdk::Display::default() {
-                Some(d) => d.clipboard().read_text_future().await.ok().flatten().map(|t| t.to_string()).unwrap_or_default(),
-                None => String::new(),
-            };
-            rep.check("grid.copy", if text.starts_with("UPDATE") && text.contains("WHERE") { Ok(text.lines().next().unwrap_or("").chars().take(100).collect()) } else { Err(format!("unexpected: {}", text.chars().take(200).collect::<String>())) });
-            // 转置视图
-            g.view.set_transposed(true);
-            rep.shot("table-transposed", &main.window, None).await;
-            g.view.set_transposed(false);
-        }
-        None => rep.shot("table-edits", &main.window, Some("table did not open".into())).await,
-    }
-
-    crate::features::designer::open(SERVER, &conn, &db, "orders");
-    settle(main.window.upcast_ref(), 1500).await;
-    rep.shot("designer", &main.window, None).await;
-
-    crate::features::ddl::open(SERVER, &conn, &db, "table", "orders");
-    settle(main.window.upcast_ref(), 1000).await;
-    rep.shot("ddl", &main.window, None).await;
-
-    crate::features::erd::open(SERVER, &conn, &db);
-    settle(main.window.upcast_ref(), 2500).await;
-    rep.shot("erd", &main.window, None).await;
-
-    // AI 面板：回放的对话
-    main.show_ai();
-    settle(main.window.upcast_ref(), 600).await;
-    let conv = api::s(&seed, "conversation_id").to_string();
-    if conv.is_empty() {
-        rep.skip("ai-panel", "seed has no conversation_id");
-    } else {
-        main.ai.open(&conv).await;
-        settle(main.window.upcast_ref(), 2000).await;
-        rep.shot("ai-panel", &main.window, None).await;
-    }
-
-    // 公共样例（§8.12，三端同一套，也是核心金样测试的输入）：图表、Mermaid、Markdown、ER 图
     let samples = match call("selftest.samples", json!({})).await {
         Ok(v) => v,
         Err(e) => {
@@ -348,126 +277,250 @@ pub async fn run(main: Rc<MainWindow>, out: PathBuf, data: PathBuf) {
             Value::Null
         }
     };
-    for (i, s) in api::arr(&samples, "charts").iter().enumerate() {
-        let title = api::s(s, "title").to_string();
-        let name = format!("chart-{:02}", i + 1);
-        let err = chart_shot(&mut rep, &name, &title, s.get("chart").cloned().unwrap_or(Value::Null), 760, 420).await;
-        let _ = err;
-    }
-    for (i, s) in api::arr(&samples, "mermaid").iter().enumerate() {
-        let title = api::s(s, "title").to_string();
-        let chart = json!({"kind": "mermaid", "code": api::s(s, "code")});
-        chart_shot(&mut rep, &format!("mermaid-{}", i + 1), &title, chart, 860, 560).await;
-    }
-    {
-        let md = MarkdownView::new(SERVER);
-        let text = samples.get("markdown").and_then(Value::as_str).map(String::from).unwrap_or_default();
-        md.set_text(&text, false);
-        let win = test_window("markdown", 860, 1100, &md.root);
-        let m2 = md.clone();
-        wait_until(8, move || m2.parsed.get()).await;
-        settle(win.upcast_ref(), 2500).await;
-        let err = md.error.borrow().clone().or_else(|| if text.is_empty() { Some("no markdown sample".into()) } else { None });
-        rep.ignore_boxes = true;
-        rep.shot("markdown", &win, err).await;
-        rep.ignore_boxes = false;
-        win.destroy();
-    }
-    for (i, s) in api::arr(&samples, "erd").iter().enumerate() {
-        let title = api::s(s, "title").to_string();
-        let req = s.get("request").cloned().unwrap_or(Value::Null);
-        let view = SceneView::new(Fit::Width);
-        view.area.set_content_height(560);
-        let win = test_window(&title, 1000, 640, &view.area);
-        let mut raw = Value::Null;
-        let err = match call("render.erd", req).await {
-            Ok(v) => {
-                raw = v.get("scene").cloned().unwrap_or(Value::Null);
-                view.set_scene(Scene::parse(&raw));
-                None
+    if want("core") {
+        // 控制台：两条语句、多结果标签
+        let sql = "SELECT status, COUNT(*) AS orders, SUM(total) AS revenue\nFROM orders\nGROUP BY status\nORDER BY orders DESC;\n\nSELECT * FROM customers LIMIT 200;\n";
+        match crate::features::console::open_ex(SERVER, &conn, &db, sql, false, "", false) {
+            Some(p) => {
+                let r = p.run(true, None).await;
+                let err = if r.is_none() { Some("console run failed".to_string()) } else { None };
+                rep.shot("console", &main.window, err).await;
+                // 执行计划（explain.parse 统一成树）
+                if let Some(p2) = crate::features::console::open_ex(SERVER, &conn, &db, "SELECT o.id, c.name FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status = 'paid' ORDER BY o.total DESC", false, "", false) {
+                    p2.explain().await;
+                    settle(main.window.upcast_ref(), 400).await;
+                    rep.shot("console-explain", &main.window, None).await;
+                }
             }
-            Err(e) => Some(err_text(e)),
-        };
-        settle(win.upcast_ref(), 300).await;
-        let name = format!("erd-sample-{}", i + 1);
-        rep.shot(&name, &win, err).await;
-        set_title(&mut rep, &title);
-        save_scene_svg(&rep, &name, raw).await;
-        win.destroy();
-    }
+            None => rep.shot("console", &main.window, Some("console did not open".into())).await,
+        }
 
-    // 文件操作（§7）
-    file_checks(&mut rep, &main, &seed, &conn, &db).await;
+        // 表格带改动：改两个单元格、加一行、删一行
+        match crate::features::table::open(SERVER, &conn, &db, "customers", &json!({}), false) {
+            Some(t) => {
+                t.wait_loaded().await;
+                let g = t.grid();
+                let rows = g.view.model().rows.len();
+                if rows > 4 {
+                    g.view.set_value(0, 1, json!("Selftest"));
+                    g.view.set_value(1, 2, json!("selftest@example.com"));
+                    g.view.select_data(3, None);
+                    g.view.delete_selected_rows();
+                    g.view.add_row(None);
+                    // 回到顶部，让改动的行出现在画面里
+                    g.view.select_data(1, Some(2));
+                    g.view.scroll_to(0, 0);
+                }
+                settle(main.window.upcast_ref(), 300).await;
+                let err = if rows == 0 { Some("table loaded no rows".to_string()) } else { None };
+                rep.shot("table-edits", &main.window, err).await;
+                // 提交前的变更集（grid.changeset）与将执行的 SQL（/data/apply 的 dry_run）
+                let r = match g.build_changes().await {
+                    Ok(mut body) => {
+                        body["dry_run"] = json!(true);
+                        api::post(SERVER, &format!("/connections/{}/data/apply", api::enc(&conn.id)), body)
+                            .await
+                            .map_err(err_text)
+                            .and_then(|v| {
+                                let n = api::arr(&v, "statements").len();
+                                if n > 0 { Ok(format!("{n} statements")) } else { Err(format!("no statements: {v}")) }
+                            })
+                    }
+                    Err(e) => Err(err_text(e)),
+                };
+                rep.check("grid.changeset", r);
+                // 复制为 UPDATE（grid.copy：查询语言、键列与每行原始键值）
+                g.view.select_data(2, None);
+                g.copy("update");
+                glib::timeout_future(Duration::from_millis(600)).await;
+                let text = match gtk::gdk::Display::default() {
+                    Some(d) => d.clipboard().read_text_future().await.ok().flatten().map(|t| t.to_string()).unwrap_or_default(),
+                    None => String::new(),
+                };
+                rep.check("grid.copy", if text.starts_with("UPDATE") && text.contains("WHERE") { Ok(text.lines().next().unwrap_or("").chars().take(100).collect()) } else { Err(format!("unexpected: {}", text.chars().take(200).collect::<String>())) });
+                // 转置视图
+                g.view.set_transposed(true);
+                rep.shot("table-transposed", &main.window, None).await;
+                g.view.set_transposed(false);
+            }
+            None => rep.shot("table-edits", &main.window, Some("table did not open".into())).await,
+        }
 
-    // 连接表单（按驱动 Info.form 通用渲染）：编辑示例库
-    crate::features::connection::open_dialog(SERVER, &ws, Some(conn.clone()), "");
-    let prefix = format!("{} · ", tr("conn.editTitle"));
-    let p2 = prefix.clone();
-    let found = wait_until(8, move || {
-        gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<gtk::Window>().ok()).any(|w| w.is_visible() && w.title().map(|t| t.starts_with(&p2)).unwrap_or(false))
-    })
-    .await;
-    match gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<gtk::Window>().ok()).find(|w| w.is_visible() && w.title().map(|t| t.starts_with(&prefix)).unwrap_or(false)) {
-        Some(win) if found => {
-            settle(win.upcast_ref(), 600).await;
-            rep.shot("connection-dialog", &win, None).await;
+        crate::features::designer::open(SERVER, &conn, &db, "orders");
+        settle(main.window.upcast_ref(), 1500).await;
+        rep.shot("designer", &main.window, None).await;
+
+        crate::features::ddl::open(SERVER, &conn, &db, "table", "orders");
+        settle(main.window.upcast_ref(), 1000).await;
+        rep.shot("ddl", &main.window, None).await;
+
+        crate::features::erd::open(SERVER, &conn, &db);
+        settle(main.window.upcast_ref(), 2500).await;
+        rep.shot("erd", &main.window, None).await;
+
+        // AI 面板：回放的对话
+        main.show_ai();
+        settle(main.window.upcast_ref(), 600).await;
+        let conv = api::s(&seed, "conversation_id").to_string();
+        if conv.is_empty() {
+            rep.skip("ai-panel", "seed has no conversation_id");
+        } else {
+            main.ai.open(&conv).await;
+            settle(main.window.upcast_ref(), 2000).await;
+            rep.shot("ai-panel", &main.window, None).await;
+        }
+
+        // 公共样例（§8.12，三端同一套，也是核心金样测试的输入）：图表、Mermaid、Markdown、ER 图
+        for (i, s) in api::arr(&samples, "charts").iter().enumerate() {
+            let title = api::s(s, "title").to_string();
+            let name = format!("chart-{:02}", i + 1);
+            let err = chart_shot(&mut rep, &name, &title, s.get("chart").cloned().unwrap_or(Value::Null), 760, 420).await;
+            let _ = err;
+        }
+        for (i, s) in api::arr(&samples, "mermaid").iter().enumerate() {
+            let title = api::s(s, "title").to_string();
+            let chart = json!({"kind": "mermaid", "code": api::s(s, "code")});
+            chart_shot(&mut rep, &format!("mermaid-{}", i + 1), &title, chart, 860, 560).await;
+        }
+        {
+            let md = MarkdownView::new(SERVER);
+            let text = samples.get("markdown").and_then(Value::as_str).map(String::from).unwrap_or_default();
+            md.set_text(&text, false);
+            let win = test_window("markdown", 860, 1100, &md.root);
+            let m2 = md.clone();
+            wait_until(8, move || m2.parsed.get()).await;
+            settle(win.upcast_ref(), 2500).await;
+            let err = md.error.borrow().clone().or_else(|| if text.is_empty() { Some("no markdown sample".into()) } else { None });
+            rep.ignore_boxes = true;
+            rep.shot("markdown", &win, err).await;
+            rep.ignore_boxes = false;
+            win.destroy();
+        }
+        for (i, s) in api::arr(&samples, "erd").iter().enumerate() {
+            let title = api::s(s, "title").to_string();
+            let req = s.get("request").cloned().unwrap_or(Value::Null);
+            let view = SceneView::new(Fit::Width);
+            view.area.set_content_height(560);
+            let win = test_window(&title, 1000, 640, &view.area);
+            let mut raw = Value::Null;
+            let err = match call("render.erd", req).await {
+                Ok(v) => {
+                    raw = v.get("scene").cloned().unwrap_or(Value::Null);
+                    view.set_scene(Scene::parse(&raw));
+                    None
+                }
+                Err(e) => Some(err_text(e)),
+            };
+            settle(win.upcast_ref(), 300).await;
+            let name = format!("erd-sample-{}", i + 1);
+            rep.shot(&name, &win, err).await;
+            set_title(&mut rep, &title);
+            save_scene_svg(&rep, &name, raw).await;
+            win.destroy();
+        }
+
+        // 文件操作（§7）
+        file_checks(&mut rep, &main, &seed, &conn, &db).await;
+
+        // 连接表单（按驱动 Info.form 通用渲染）：编辑示例库
+        crate::features::connection::open_dialog(SERVER, &ws, Some(conn.clone()), "");
+        let prefix = format!("{} · ", tr("conn.editTitle"));
+        let p2 = prefix.clone();
+        let found = wait_until(8, move || {
+            gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<gtk::Window>().ok()).any(|w| w.is_visible() && w.title().map(|t| t.starts_with(&p2)).unwrap_or(false))
+        })
+        .await;
+        match gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<gtk::Window>().ok()).find(|w| w.is_visible() && w.title().map(|t| t.starts_with(&prefix)).unwrap_or(false)) {
+            Some(win) if found => {
+                settle(win.upcast_ref(), 600).await;
+                rep.shot("connection-dialog", &win, None).await;
+                win.close();
+            }
+            _ => rep.shot("connection-dialog", &main.window, Some("connection dialog did not open".into())).await,
+        }
+
+        // 本机 SQLite 文件（§5.3）：就地新建一个空库并在对象树里展开
+        local_sqlite_check(&mut rep, &main, &ws).await;
+
+        // 远程服务器：本机打开对外服务、建管理员，再把它当远程服务器添加并走完整的登录界面（含绑定两步验证）
+        remote_phase(&mut rep, &main).await;
+
+        // 核心崩溃：显示提示条，点「重新启动」后重新握手（§2.1）
+        core_crash_check(&mut rep, &main).await;
+
+        // 设置各页
+        if let Some((win, stack)) = crate::features::settings::window_for_selftest() {
+            win.set_default_size(980, 700);
+            for id in ["general", "editor", "grid", "service", "servers", "account", "security", "workspace", "members"] {
+                stack.set_visible_child_name(id);
+                settle(win.upcast_ref(), 1200).await;
+                rep.shot(&format!("settings-{id}"), &win, None).await;
+            }
             win.close();
         }
-        _ => rep.shot("connection-dialog", &main.window, Some("connection dialog did not open".into())).await,
+
     }
 
-    // 本机 SQLite 文件（§5.3）：就地新建一个空库并在对象树里展开
-    local_sqlite_check(&mut rep, &main, &ws).await;
+    // 第二轮各模块（每个模块自己出页面截图与检查项）
+    let env = Env { main: main.clone(), seed: seed.clone(), server: SERVER.to_string(), ws: ws.clone(), conn: conn.clone(), db: db.clone() };
+    if want("backup") {
+        crate::features::backup::selftest(&mut rep, &env).await;
+    }
+    if want("health") {
+        crate::features::health::selftest(&mut rep, &env).await;
+    }
+    if want("notify") {
+        crate::features::notify::selftest(&mut rep, &env).await;
+    }
+    if want("tasks") {
+        crate::features::tasks::selftest(&mut rep, &env).await;
+    }
+    if want("monitor") {
+        crate::features::monitor::selftest(&mut rep, &env).await;
+    }
+    if want("accounts") {
+        crate::features::accounts::selftest(&mut rep, &env).await;
+    }
+    if want("reports") {
+        crate::features::reports::selftest(&mut rep, &env).await;
+    }
+    if want("admin") {
+        crate::features::admin::selftest(&mut rep, &env).await;
+    }
+    if want("about") {
+        crate::features::settings::selftest_about(&mut rep, &env).await;
+    }
 
-    // 远程服务器：本机打开对外服务、建管理员，再把它当远程服务器添加并走完整的登录界面（含绑定两步验证）
-    remote_phase(&mut rep, &main).await;
-
-    // 核心崩溃：显示提示条，点「重新启动」后重新握手（§2.1）
-    core_crash_check(&mut rep, &main).await;
-
-    // 设置各页
-    if let Some((win, stack)) = crate::features::settings::window_for_selftest() {
-        win.set_default_size(980, 700);
-        for id in ["general", "editor", "grid", "service", "servers", "account", "security", "workspace", "members"] {
-            stack.set_visible_child_name(id);
-            settle(win.upcast_ref(), 1200).await;
-            rep.shot(&format!("settings-{id}"), &win, None).await;
+    if want("dark") {
+        // 深色模式
+        ctx().update_settings(json!({"theme": "dark"}));
+        settle(main.window.upcast_ref(), 2000).await;
+        if let Some(wb) = super::workbench() {
+            if let Some(first) = wb.tabs().first() {
+                wb.activate(&first.id);
+            }
         }
-        win.close();
-    }
-
-    // 深色模式
-    ctx().update_settings(json!({"theme": "dark"}));
-    settle(main.window.upcast_ref(), 2000).await;
-    if let Some(wb) = super::workbench() {
-        if let Some(first) = wb.tabs().first() {
-            wb.activate(&first.id);
+        settle(main.window.upcast_ref(), 500).await;
+        rep.shot("dark-console", &main.window, None).await;
+        if let Some(wb) = super::workbench() {
+            if let Some(t) = wb.tabs().iter().find(|t| t.page.kind() == "table") {
+                wb.activate(&t.id);
+            }
         }
-    }
-    settle(main.window.upcast_ref(), 500).await;
-    rep.shot("dark-console", &main.window, None).await;
-    if let Some(wb) = super::workbench() {
-        if let Some(t) = wb.tabs().iter().find(|t| t.page.kind() == "table") {
-            wb.activate(&t.id);
+        rep.shot("dark-table", &main.window, None).await;
+        if let Some(s) = api::arr(&samples, "charts").first() {
+            chart_shot(&mut rep, "dark-chart", api::s(s, "title"), s.get("chart").cloned().unwrap_or(Value::Null), 760, 420).await;
         }
-    }
-    rep.shot("dark-table", &main.window, None).await;
-    if let Some(s) = api::arr(&samples, "charts").first() {
-        chart_shot(&mut rep, "dark-chart", api::s(s, "title"), s.get("chart").cloned().unwrap_or(Value::Null), 760, 420).await;
-    }
-    for (i, s) in api::arr(&samples, "mermaid").iter().enumerate().filter(|(i, _)| [0usize, 3].contains(i)) {
-        chart_shot(&mut rep, &format!("dark-mermaid-{}", i + 1), api::s(s, "title"), json!({"kind": "mermaid", "code": api::s(s, "code")}), 860, 560).await;
-    }
-    if let Some((win, stack)) = crate::features::settings::window_for_selftest() {
-        stack.set_visible_child_name("general");
-        settle(win.upcast_ref(), 1000).await;
-        rep.shot("dark-settings", &win, None).await;
-        win.close();
-    }
+        for (i, s) in api::arr(&samples, "mermaid").iter().enumerate().filter(|(i, _)| [0usize, 3].contains(i)) {
+            chart_shot(&mut rep, &format!("dark-mermaid-{}", i + 1), api::s(s, "title"), json!({"kind": "mermaid", "code": api::s(s, "code")}), 860, 560).await;
+        }
+        if let Some((win, stack)) = crate::features::settings::window_for_selftest() {
+            stack.set_visible_child_name("general");
+            settle(win.upcast_ref(), 1000).await;
+            rep.shot("dark-settings", &win, None).await;
+            win.close();
+        }
 
-    // 第二轮的页面（监控、备份、健康、报告）：本轮没有原生页面
-    for p in ["monitor", "backup", "health", "report"] {
-        rep.skip(p, "round 2");
     }
     finish(&rep, started, None, &data);
 }
@@ -483,7 +536,7 @@ fn finish(rep: &Report, started: Instant, fatal: Option<&str>, data: &Path) {
     std::process::exit(if ok { 0 } else { 1 });
 }
 
-fn err_text(e: crate::core::rpc::RpcError) -> String {
+pub fn err_text(e: crate::core::rpc::RpcError) -> String {
     format!("{} ({})", e.text(), e.code)
 }
 
@@ -622,7 +675,7 @@ async fn core_crash_check(rep: &mut Report, main: &Rc<MainWindow>) {
 }
 
 /// 找某种控件（深度优先，按出现顺序）。
-fn find_all<T: IsA<gtk::Widget>>(root: &gtk::Widget) -> Vec<T> {
+pub fn find_all<T: IsA<gtk::Widget>>(root: &gtk::Widget) -> Vec<T> {
     let mut out = Vec::new();
     let mut stack = vec![root.clone()];
     while let Some(w) = stack.pop() {
@@ -640,7 +693,7 @@ fn find_all<T: IsA<gtk::Widget>>(root: &gtk::Widget) -> Vec<T> {
     out
 }
 
-fn window_titled(title: &str) -> Option<gtk::Window> {
+pub fn window_titled(title: &str) -> Option<gtk::Window> {
     gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<gtk::Window>().ok()).find(|w| w.title().as_deref() == Some(title) && w.is_visible())
 }
 
@@ -649,7 +702,7 @@ fn login_page(win: &gtk::Window) -> String {
     find_all::<gtk::Stack>(win.upcast_ref()).first().and_then(|s| s.visible_child_name()).map(|s| s.to_string()).unwrap_or_default()
 }
 
-fn click_default(win: &gtk::Window) {
+pub fn click_default(win: &gtk::Window) {
     if let Some(b) = find_all::<gtk::Button>(win.upcast_ref()).into_iter().rev().find(|b| b.has_css_class("suggested-action")) {
         b.emit_clicked();
     }
@@ -867,7 +920,7 @@ fn totp_now(secret: &str) -> String {
 
 
 /// 在单独的窗口里画一张图（图表或 Mermaid），等渲染完成后取图；返回渲染错误。
-async fn chart_shot(rep: &mut Report, name: &str, title: &str, chart: Value, w: i32, h: i32) -> Option<String> {
+pub async fn chart_shot(rep: &mut Report, name: &str, title: &str, chart: Value, w: i32, h: i32) -> Option<String> {
     let cb = ChartBox::new(chart, h - 60);
     let win = test_window(title, w, h, &cb.root);
     let c2 = cb.clone();
@@ -901,7 +954,7 @@ async fn save_scene_svg(rep: &Report, name: &str, scene: Value) {
 }
 
 /// 给最后一页记上样例标题（报告里对照用）。
-fn set_title(rep: &mut Report, title: &str) {
+pub fn set_title(rep: &mut Report, title: &str) {
     if let Some(p) = rep.pages.last_mut() {
         p["title"] = json!(title);
     }

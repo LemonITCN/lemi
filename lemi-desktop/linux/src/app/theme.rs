@@ -240,6 +240,8 @@ fn build_css() -> String {
 .lemi-badge.warning {{ color: {warning}; background: {wsoft}; }}
 .lemi-badge.success {{ color: {success}; background: {ssoft}; }}
 .lemi-badge.accent {{ color: {accent}; background: {soft}; }}
+.lemi-chip {{ border-radius: 10px; padding: 1px 8px; font-size: 0.88em; background: alpha(currentColor, 0.08); }}
+.lemi-settings-group {{ font-size: 0.85em; font-weight: bold; color: {text2}; padding: 12px 10px 4px 10px; }}
 
 .lemi-dot {{ min-width: 7px; min-height: 7px; border-radius: 4px; background: {text2}; }}
 .lemi-dot.up, .lemi-dot.connected {{ background: {up}; }}
