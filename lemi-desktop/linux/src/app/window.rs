@@ -447,6 +447,10 @@ impl MainWindow {
         self.ai_button.set_active(true);
     }
 
+    pub fn hide_ai(&self) {
+        self.ai_button.set_active(false);
+    }
+
     pub fn set_status(&self, v: Value) {
         self.status.set_tasks(v);
     }

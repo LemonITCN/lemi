@@ -469,7 +469,9 @@ pub async fn run(main: Rc<MainWindow>, out: PathBuf, data: PathBuf) {
 
     }
 
-    // 第二轮各模块（每个模块自己出页面截图与检查项）
+    // 第二轮各模块（每个模块自己出页面截图与检查项）：先收起 AI 面板，各页按完整的工作区宽度截图
+    main.hide_ai();
+    settle(main.window.upcast_ref(), 300).await;
     let env = Env { main: main.clone(), seed: seed.clone(), server: SERVER.to_string(), ws: ws.clone(), conn: conn.clone(), db: db.clone() };
     if want("backup") {
         crate::features::backup::selftest(&mut rep, &env).await;
