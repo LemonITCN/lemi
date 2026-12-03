@@ -29,8 +29,9 @@ internal static class Modules
         registered = true;
         foreach (var register in new Action[]
                  {
-                     ReportsModule.Register, TasksModule.Register, BackupModule.Register, HealthModule.Register,
-                     NotifyModule.Register, MonitorModule.Register, DbUsersModule.Register, AdminModule.Register,
+                     // 连接右键菜单按登记顺序追加，与网页版的顺序值一致：监控 50、数据库账号 55、备份 60、健康 61
+                     ReportsModule.Register, TasksModule.Register, MonitorModule.Register, DbUsersModule.Register,
+                     BackupModule.Register, HealthModule.Register, NotifyModule.Register, AdminModule.Register,
                  })
         {
             try { register(); }

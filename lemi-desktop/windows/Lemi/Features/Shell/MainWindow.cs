@@ -369,6 +369,18 @@ internal sealed class MainWindow : Window
         railSync?.Invoke();
     }
 
+    /// <summary>按活动栏项 Id 打开（侧栏面板或页面）；自测与快捷入口用</summary>
+    public void ShowRail(string id)
+    {
+        if (Modules.Rail.FirstOrDefault(r => r.Id == id) is not { } item) return;
+        if (item.Panel == null)
+        {
+            item.Open?.Invoke(this);
+            return;
+        }
+        if (!(Equals(sideHost.Tag, id) && sideVisible)) ShowModulePanel(item);
+    }
+
     /// <summary>功能模块的侧栏面板（报告列表等）：再点一次收起；面板按需重建</summary>
     private void ShowModulePanel(Modules.RailItem item)
     {

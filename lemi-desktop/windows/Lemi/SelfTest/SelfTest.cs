@@ -267,9 +267,46 @@ internal static class SelfTest
             });
         }
 
-        // ---------- 第二轮的页面（架构留了位置，还没有实现） ----------
-        foreach (var s in new[] { "monitor", "dbusers", "backup", "health", "notify", "reports", "agent-tasks" })
-            Pages.Add(Json.O("name", "40-" + s, "status", "skipped", "error", "第二轮实现"));
+        // ---------- 第二轮：监控、数据库账号、备份、健康检查、报告、定时任务（通知与实例管理在设置各页里） ----------
+        w.ToggleAgent(false);
+        Page("40-monitor", () =>
+        {
+            MonitorModule.Open(conn);
+            ShotMain("40-monitor");
+        }, "render.chart");
+        Page("41-dbusers", () =>
+        {
+            // 示例库是 SQLite，没有账号管理能力：截到的是「不支持」的状态页
+            DbUsersModule.Open(conn);
+            ShotMain("41-dbusers");
+        });
+        Page("42-backup-plans", () =>
+        {
+            BackupModule.Open(w, "plans");
+            ShotMain("42-backup-plans");
+        });
+        Page("43-backup-targets", () =>
+        {
+            BackupModule.Open(w, "targets");
+            ShotMain("43-backup-targets");
+        });
+        Page("44-health", () =>
+        {
+            HealthModule.Open(w, cid);
+            ShotMain("44-health");
+        }, "render.chart");
+        Page("45-reports", () =>
+        {
+            w.ShowRail("reports");
+            ReportsModule.OpenReport(AppState.Local!, ws, seed.Str("report_id"));
+            ShotMain("45-reports", new Size(1440, 900));
+        }, "md.parse", "render.chart", "render.mermaid");
+        Page("46-agent-tasks", () =>
+        {
+            w.ShowExplorer();
+            TasksModule.Open(w);
+            ShotMain("46-agent-tasks");
+        });
 
         // ---------- 深色 ----------
         // 先回收已经取下来的图表块，免得它们收到换主题通知后还去请求重绘
