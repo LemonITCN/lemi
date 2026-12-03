@@ -55,7 +55,7 @@ internal static class DriverUi
     /// <summary>驱动的界面在这里统一登记（主窗口建好前调用一次，见 Modules.RegisterAll）</summary>
     public static void RegisterAll()
     {
-        foreach (var register in new Action[] { PostgresUi.Register, MongoUi.Register, RedisUi.Register, ElasticUi.Register })
+        foreach (var register in new Action[] { DriverHosts.Register, PostgresUi.Register, MongoUi.Register, RedisUi.Register, ElasticUi.Register })
         {
             try { register(); }
             catch (Exception e) { Log.Error("驱动界面登记失败：" + e); }
