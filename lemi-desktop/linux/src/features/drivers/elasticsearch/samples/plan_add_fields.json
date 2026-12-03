@@ -1,0 +1,9 @@
+{
+  "atomic": true,
+  "statements": [
+    "PUT books/_mapping\n{\n  \"properties\": {\n    \"isbn13\": {\n      \"type\": \"keyword\"\n    }\n  }\n}"
+  ],
+  "warnings": [
+    "已有字段的类型不能修改，只能追加新字段与多字段"
+  ]
+}

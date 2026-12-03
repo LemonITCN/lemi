@@ -1,0 +1,7 @@
+{
+  "atomic": true,
+  "statements": [
+    "PUT books/_settings\n{\n  \"index.number_of_replicas\": \"1\",\n  \"index.refresh_interval\": \"30s\"\n}"
+  ],
+  "warnings": []
+}

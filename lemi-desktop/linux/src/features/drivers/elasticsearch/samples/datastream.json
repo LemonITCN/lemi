@@ -1,0 +1,116 @@
+{
+  "db": "_",
+  "extra": {
+    "backing_indices": [
+      ".ds-applogs-web-2026.12.03-000001",
+      ".ds-applogs-web-2026.12.03-000002",
+      ".ds-applogs-web-2026.12.03-000003",
+      ".ds-applogs-web-2026.12.03-000004"
+    ],
+    "generation": 4,
+    "status": "green",
+    "template": "applogs",
+    "timestamp_field": "@timestamp"
+  },
+  "fields": [
+    {
+      "count": 0,
+      "name": "@timestamp",
+      "types": {
+        "date": 1
+      }
+    },
+    {
+      "count": 0,
+      "name": "duration_ms",
+      "types": {
+        "long": 1
+      }
+    },
+    {
+      "count": 0,
+      "name": "host",
+      "types": {
+        "object": 1
+      }
+    },
+    {
+      "count": 0,
+      "name": "host.ip",
+      "types": {
+        "ip": 1
+      }
+    },
+    {
+      "count": 0,
+      "name": "host.name",
+      "types": {
+        "keyword": 1
+      }
+    },
+    {
+      "count": 0,
+      "name": "level",
+      "types": {
+        "keyword": 1
+      }
+    },
+    {
+      "count": 0,
+      "name": "message",
+      "types": {
+        "match_only_text": 1
+      }
+    },
+    {
+      "count": 0,
+      "name": "service",
+      "types": {
+        "keyword": 1
+      }
+    }
+  ],
+  "indexes": [],
+  "key": [
+    "_id"
+  ],
+  "kind": "datastream",
+  "mapping": {
+    "_data_stream_timestamp": {
+      "enabled": true
+    },
+    "properties": {
+      "@timestamp": {
+        "type": "date"
+      },
+      "duration_ms": {
+        "type": "long"
+      },
+      "host": {
+        "properties": {
+          "ip": {
+            "type": "ip"
+          },
+          "name": {
+            "type": "keyword"
+          }
+        }
+      },
+      "level": {
+        "type": "keyword"
+      },
+      "message": {
+        "type": "match_only_text"
+      },
+      "service": {
+        "type": "keyword"
+      }
+    }
+  },
+  "name": "applogs-web",
+  "stats": {
+    "count": 4,
+    "size": 23160,
+    "storage_size": 23160
+  }
+}

@@ -1,0 +1,211 @@
+{
+  "db": "_",
+  "extra": {
+    "indices": [
+      {
+        "filter": {
+          "term": {
+            "status": "published"
+          }
+        },
+        "index": "books",
+        "is_write_index": false
+      },
+      {
+        "index": "books-archive-2025",
+        "index_routing": "r1",
+        "is_write_index": false,
+        "search_routing": "r1"
+      }
+    ]
+  },
+  "fields": [
+    {
+      "count": 0,
+      "name": "author",
+      "types": {
+        "object": 1
+      }
+    },
+    {
+      "count": 0,
+      "name": "author.country",
+      "types": {
+        "keyword": 1
+      }
+    },
+    {
+      "count": 0,
+      "name": "author.name",
+      "types": {
+        "text": 1
+      }
+    },
+    {
+      "count": 0,
+      "name": "author.name.raw",
+      "types": {
+        "keyword": 1
+      }
+    },
+    {
+      "count": 0,
+      "name": "isbn",
+      "types": {
+        "keyword": 1
+      }
+    },
+    {
+      "count": 0,
+      "name": "price",
+      "types": {
+        "scaled_float": 1
+      }
+    },
+    {
+      "count": 0,
+      "name": "published",
+      "types": {
+        "date": 1
+      }
+    },
+    {
+      "count": 0,
+      "name": "reviews",
+      "types": {
+        "nested": 1
+      }
+    },
+    {
+      "count": 0,
+      "name": "reviews.body",
+      "types": {
+        "text": 1
+      }
+    },
+    {
+      "count": 0,
+      "name": "reviews.rating",
+      "types": {
+        "byte": 1
+      }
+    },
+    {
+      "count": 0,
+      "name": "reviews.user",
+      "types": {
+        "keyword": 1
+      }
+    },
+    {
+      "count": 0,
+      "name": "status",
+      "types": {
+        "keyword": 1
+      }
+    },
+    {
+      "count": 0,
+      "name": "stock",
+      "types": {
+        "integer": 1
+      }
+    },
+    {
+      "count": 0,
+      "name": "tags",
+      "types": {
+        "keyword": 1
+      }
+    },
+    {
+      "count": 0,
+      "name": "title",
+      "types": {
+        "text": 1
+      }
+    },
+    {
+      "count": 0,
+      "name": "title.keyword",
+      "types": {
+        "keyword": 1
+      }
+    }
+  ],
+  "indexes": [],
+  "key": [
+    "_id"
+  ],
+  "kind": "alias",
+  "mapping": {
+    "properties": {
+      "author": {
+        "properties": {
+          "country": {
+            "type": "keyword"
+          },
+          "name": {
+            "fields": {
+              "raw": {
+                "type": "keyword"
+              }
+            },
+            "type": "text"
+          }
+        }
+      },
+      "isbn": {
+        "type": "keyword"
+      },
+      "price": {
+        "scaling_factor": 100.0,
+        "type": "scaled_float"
+      },
+      "published": {
+        "format": "yyyy-MM-dd",
+        "type": "date"
+      },
+      "reviews": {
+        "properties": {
+          "body": {
+            "index_options": "offsets",
+            "type": "text"
+          },
+          "rating": {
+            "type": "byte"
+          },
+          "user": {
+            "type": "keyword"
+          }
+        },
+        "type": "nested"
+      },
+      "status": {
+        "type": "keyword"
+      },
+      "stock": {
+        "type": "integer"
+      },
+      "tags": {
+        "type": "keyword"
+      },
+      "title": {
+        "analyzer": "standard",
+        "fields": {
+          "keyword": {
+            "ignore_above": 256,
+            "type": "keyword"
+          }
+        },
+        "type": "text"
+      }
+    }
+  },
+  "name": "books-read",
+  "stats": {
+    "count": 6,
+    "size": 11395,
+    "storage_size": 11395
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "author": {
+    "country": "CN",
+    "name": "张三"
+  },
+  "isbn": "978-7-111-62000-1",
+  "price": 89.5,
+  "published": "2025-06-01",
+  "reviews": [
+    {
+      "body": "讲得很清楚",
+      "rating": 5,
+      "user": "li"
+    },
+    {
+      "body": "例子多",
+      "rating": 4,
+      "user": "wang"
+    }
+  ],
+  "status": "published",
+  "stock": 42,
+  "tags": [
+    "search",
+    "database"
+  ],
+  "title": "深入理解 Elasticsearch"
+}

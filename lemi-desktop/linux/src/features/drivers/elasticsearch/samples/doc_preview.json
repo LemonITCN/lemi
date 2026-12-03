@@ -1,0 +1,8 @@
+{
+  "applied": 0,
+  "atomic": false,
+  "failed_at": -1,
+  "statements": [
+    "POST books/_update/b-1001?if_primary_term=%3C%E8%AF%BB%E5%8F%96%E6%97%B6%3E&if_seq_no=%3C%E8%AF%BB%E5%8F%96%E6%97%B6%3E&refresh=wait_for\n{\"doc\":{\"price\":79.0,\"stock\":40}}"
+  ]
+}

@@ -1,0 +1,73 @@
+{
+  "tables": {
+    "applogs-web": [
+      "@timestamp",
+      "duration_ms",
+      "host",
+      "host.ip",
+      "host.name",
+      "level",
+      "message",
+      "service"
+    ],
+    "books": [
+      "author",
+      "author.country",
+      "author.name",
+      "author.name.raw",
+      "isbn",
+      "price",
+      "published",
+      "reviews",
+      "reviews.body",
+      "reviews.rating",
+      "reviews.user",
+      "status",
+      "stock",
+      "tags",
+      "title",
+      "title.keyword"
+    ],
+    "books-archive-2025": [
+      "isbn",
+      "price",
+      "title"
+    ],
+    "books-read": [
+      "author",
+      "author.country",
+      "author.name",
+      "author.name.raw",
+      "isbn",
+      "price",
+      "published",
+      "reviews",
+      "reviews.body",
+      "reviews.rating",
+      "reviews.user",
+      "status",
+      "stock",
+      "tags",
+      "title",
+      "title.keyword"
+    ],
+    "books-write": [
+      "author",
+      "author.country",
+      "author.name",
+      "author.name.raw",
+      "isbn",
+      "price",
+      "published",
+      "reviews",
+      "reviews.body",
+      "reviews.rating",
+      "reviews.user",
+      "status",
+      "stock",
+      "tags",
+      "title",
+      "title.keyword"
+    ]
+  }
+}

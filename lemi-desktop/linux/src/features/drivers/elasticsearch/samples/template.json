@@ -1,0 +1,105 @@
+{
+  "db": "_",
+  "extra": {
+    "name": "applogs",
+    "template": {
+      "_meta": {
+        "description": "应用日志",
+        "owner": "platform"
+      },
+      "composed_of": [
+        "applogs-mappings"
+      ],
+      "data_stream": {
+        "allow_custom_routing": false,
+        "hidden": false
+      },
+      "index_patterns": [
+        "applogs-*"
+      ],
+      "priority": 200,
+      "template": {
+        "mappings": {
+          "properties": {
+            "@timestamp": {
+              "type": "date"
+            },
+            "duration_ms": {
+              "type": "long"
+            },
+            "level": {
+              "type": "keyword"
+            },
+            "message": {
+              "type": "match_only_text"
+            }
+          }
+        },
+        "settings": {
+          "index": {
+            "number_of_replicas": "0",
+            "number_of_shards": "1",
+            "refresh_interval": "5s"
+          }
+        }
+      }
+    },
+    "template_kind": "index_template"
+  },
+  "fields": [
+    {
+      "count": 0,
+      "name": "@timestamp",
+      "types": {
+        "date": 1
+      }
+    },
+    {
+      "count": 0,
+      "name": "duration_ms",
+      "types": {
+        "long": 1
+      }
+    },
+    {
+      "count": 0,
+      "name": "level",
+      "types": {
+        "keyword": 1
+      }
+    },
+    {
+      "count": 0,
+      "name": "message",
+      "types": {
+        "match_only_text": 1
+      }
+    }
+  ],
+  "indexes": [],
+  "kind": "template",
+  "mapping": {
+    "properties": {
+      "@timestamp": {
+        "type": "date"
+      },
+      "duration_ms": {
+        "type": "long"
+      },
+      "level": {
+        "type": "keyword"
+      },
+      "message": {
+        "type": "match_only_text"
+      }
+    }
+  },
+  "name": "_index_template/applogs",
+  "settings": {
+    "index": {
+      "number_of_replicas": "0",
+      "number_of_shards": "1",
+      "refresh_interval": "5s"
+    }
+  }
+}
