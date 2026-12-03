@@ -12,3 +12,17 @@ condition = "AND"
 paths = ['''_test\.go$''']
 regexTarget = "secret"
 regexes = ['''^Lemi-Strong-2026$''']
+
+[[allowlists]]
+description = "internal/driver/postgres/postgres_test.go：PG 账号测试里给 Docker 临时库建的测试角色改口令用的假口令"
+condition = "AND"
+paths = ['''internal/driver/postgres/postgres_test\.go$''']
+regexTarget = "secret"
+regexes = ['''^An0ther-Passw0rd$''']
+
+[[allowlists]]
+description = "lemi-desktop/linux 自测：「新建 API Key 后只显示一次的结果」用的样例值，取自 Elasticsearch 官方文档的示例 API Key，不对应任何真实集群"
+condition = "AND"
+paths = ['''lemi-desktop/linux/src/features/drivers/hosts/selftest\.rs$''']
+regexTarget = "secret"
+regexes = ['''^ui2lp2axTNmsyakw9tvNnw$''']
