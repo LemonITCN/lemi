@@ -71,6 +71,10 @@ type Info struct {
 	EditKeyHint string `json:"edit_key_hint,omitempty"`
 	// Methods 备份方式（与 GET /backups/methods 的 id 一致），例如 ["mysqldump", "lemi"]。
 	Methods []string `json:"methods"`
+	// NavGroups 对象树里可能出现的分组文件夹类别（NavNode.Group，docs/drivers.md §3），按显示顺序。界面按
+	// explorer.group.<分组> 取名称（关系库旧有的 tables、views、procedures、functions、triggers、events 在 explorer.<分组>），
+	// 测试保证每个驱动声明的分组在网页版与客户端的文案里都有。没有分组文件夹的驱动（Redis 按键前缀分的文件夹）不填。
+	NavGroups []string `json:"nav_groups,omitempty"`
 }
 
 // Has 是否具备某能力。

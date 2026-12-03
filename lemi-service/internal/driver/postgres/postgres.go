@@ -51,7 +51,8 @@ func (d *Driver) Info() driver.Info {
 			Example: "SELECT * FROM users LIMIT 100;"},
 		EditKeyHint: "主键或非空唯一键",
 		// 备份方式在 internal/driver/postgres/pgbackup 注册（避免 driver → backup → sqldump → driver 的循环引用）
-		Methods: []string{"pg_dump", "lemi"},
+		Methods:   []string{"pg_dump", "lemi"},
+		NavGroups: navGroupIDs(),
 		Capabilities: []string{driver.CapNavigate, driver.CapIntrospect, driver.CapQuery, driver.CapEdit, driver.CapDDL,
 			driver.CapDump, driver.CapBackup, driver.CapMonitor, driver.CapUsers, driver.CapReadOnly},
 		Form: []driver.FormField{

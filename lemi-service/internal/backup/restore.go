@@ -317,10 +317,17 @@ func (s *Service) Precheck(ctx context.Context, r *Run, c *conns.Connection, in 
 }
 
 // restoreMethod 选还原方式：want 为空时取这种备份第一个可用的还原方式（例如 mysqldump 备份优先 mysql 客户端，本平台没有时用自研导入器）。
-func (s *Service) restoreMethod(r *Run, want string) (string, error) {
+// m 是规范化后的映射：有改名而这种还原方式不能改名时报错（例如 pg_dump 的备份用 psql 还原）。
+func (s *Service) restoreMethod(r *Run, want string, m map[string]string) (string, error) {
 	rs, err := s.chooseRestorer(context.Background(), r, nil, want)
 	if err != nil {
 		return "", err
+	}
+	if renamed(m) {
+		if k, ok := KitFor(r.Driver); ok && !CanRename(k, rs) {
+			zh, _ := RestorerName(rs)
+			return "", apperr.Bad("%s不能改名还原：请按原名还原，或换一种还原方式", zh)
+		}
 	}
 	return rs.ID(), nil
 }
@@ -337,7 +344,7 @@ func (s *Service) StartRestore(ctx context.Context, r *Run, c *conns.Connection,
 				Message: fmt.Sprintf("目标「%s」不是空的，还原会覆盖其中的同名对象。请勾选覆盖并输入「%s」确认", it.Target, it.ConfirmText), Extra: items}
 		}
 	}
-	method, err := s.restoreMethod(r, in.Method)
+	method, err := s.restoreMethod(r, in.Method, m)
 	if err != nil {
 		return nil, err
 	}

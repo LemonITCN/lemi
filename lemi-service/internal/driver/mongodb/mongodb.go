@@ -70,7 +70,7 @@ func (d *Driver) Info() driver.Info {
 		ID: "mongodb", Name: "MongoDB", Category: driver.ModelDocument, Model: driver.ModelDocument, QueryLanguage: Language, DefaultPort: 27017,
 		Levels: driver.Levels{DB: "数据库", Table: "集合"}, LevelsEN: driver.Levels{DB: "Database", Table: "Collection"},
 		Console:     driver.ConsoleInfo{Language: Language, Split: true, Explain: true, Transactions: true, Example: Example},
-		EditKeyHint: "_id", Methods: []string{MethodMongodump, MethodLemi},
+		EditKeyHint: "_id", Methods: []string{MethodMongodump, MethodLemi}, NavGroups: navGroupIDs(),
 		Capabilities: []string{driver.CapNavigate, driver.CapIntrospect, driver.CapQuery, driver.CapEdit, driver.CapDDL, driver.CapBackup,
 			driver.CapMonitor, driver.CapUsers, driver.CapReadOnly},
 		Form: []driver.FormField{

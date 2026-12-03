@@ -23,6 +23,18 @@ const (
 	groupTemplates   = "templates"
 )
 
+// navGroups 根层的分组文件夹，按显示顺序。
+var navGroups = []struct{ group, name string }{{groupIndexes, "索引"}, {groupDataStreams, "数据流"}, {groupAliases, "别名"}, {groupTemplates, "索引模板"}}
+
+// navGroupIDs 分组类别（Info.NavGroups）。
+func navGroupIDs() []string {
+	out := make([]string, len(navGroups))
+	for i, g := range navGroups {
+		out[i] = g.group
+	}
+	return out
+}
+
 // 模板的 table 前缀（索引名不能以 _ 开头也不能含 /，不会混淆）。
 const (
 	prefixIndexTemplate     = "_index_template/"
@@ -121,9 +133,8 @@ func (c *Conn) folders(ctx context.Context) ([]driver.NavNode, error) {
 			counts[groupAliases]++
 		}
 	}
-	names := []struct{ group, name string }{{groupIndexes, "索引"}, {groupDataStreams, "数据流"}, {groupAliases, "别名"}, {groupTemplates, "索引模板"}}
-	out := make([]driver.NavNode, 0, 4)
-	for _, g := range names {
+	out := make([]driver.NavNode, 0, len(navGroups))
+	for _, g := range navGroups {
 		acts := []string{driver.ActRefresh}
 		if g.group == groupIndexes {
 			acts = []string{driver.ActNewIndex, driver.ActRefresh}

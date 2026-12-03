@@ -36,6 +36,15 @@ var pgGroups = []pgGroup{
 	{"extensions", "扩展", driver.NavExtension, "extension", func(o *driver.ObjectList) []driver.ObjectInfo { return o.Extensions }},
 }
 
+// navGroupIDs 模式下的分组类别（Info.NavGroups）。
+func navGroupIDs() []string {
+	out := make([]string, len(pgGroups))
+	for i, g := range pgGroups {
+		out[i] = g.id
+	}
+	return out
+}
+
 // navActions 各类节点的动作（与 MySQL 的关系库对象树一致；PostgreSQL 另有的对象只有查看与复制）。
 func navActions(kind string) []string {
 	switch kind {

@@ -58,7 +58,7 @@
       "open": "data",                      // 双击的默认动作
       "actions": ["data", "console", "design", "ddl", "erd", "export", "import", "truncate", "drop", "rename", "copy_name", "refresh"],
       "ref": {"catalog": "", "db": "app", "table": "users", "type": "table"},  // 打开标签、调用其他接口时用的定位
-      "group": "",                         // 分组文件夹的类别（tables、views、collections…），界面按它取本地化名称
+      "group": "",                         // 分组文件夹的类别（tables、views、collections…），界面按它取本地化名称（驱动在 Info.NavGroups 里声明全部可能的分组）
       "system": false,                     // 系统库 / 系统对象（淡色显示）
       "size_bytes": 3565158,               // 大小（界面可按本地习惯重新格式化 detail）
       "count": 0,                          // 文件夹下的对象数
@@ -72,6 +72,7 @@
 - `ref.table` 一律是对象名（表、视图、例程、触发器、集合、键、索引…）；库、文件夹节点为空。`ref.type` 与 kind 相同（Redis 键为键类型）。
 - 展开一个节点时，界面把它的 `path` 与 `ref.catalog` 原样传回（`catalog` 决定用哪一组连接池）。
 - 关系库的库节点下是分组文件夹（`group` 为 tables / views / procedures / functions / triggers / events，只列有对象的分组，带 `children` 与 `count`，一次取完一个库）；直接请求 `path=[库, 分组]` 返回该分组的对象。
+- 分组文件夹的名称由界面按 `group` 取文案：tables、views、procedures、functions、triggers、events 在 `explorer.<分组>`，其余在 `explorer.group.<分组>`（网页版 `lib/nav.ts` 的 `groupKey`，客户端同一规则、同一份文案）；没有文案时显示服务端给的 `name`。每个驱动在 `Info.NavGroups`（`GET /drivers` 的 `nav_groups`）里声明对象树可能出现的全部分组，测试（`internal/app` 的 `TestNavGroupStrings`）检查它们在中英文文案里都有。目前：MySQL / SQLite 为关系库的六个；PostgreSQL 为 tables、views、matviews、functions、procedures、sequences、types、triggers、extensions；MongoDB 为 collections、views、gridfs、system（系统集合）；Elasticsearch 为 indexes、datastreams、aliases、templates；Redis 按键前缀分的文件夹没有 `group`。
 - `kind` 取值：`catalog`、`database`（第二级，含 PG 模式）、`folder`（分组：表、视图、函数…，Redis 键前缀文件夹）、`table`、`view`、`matview`、`partition`、`procedure`、`function`、`trigger`、`event`、`sequence`、`type`、`extension`、`collection`、`gridfs`、`index`（ES 索引）、`datastream`、`alias`、`template`、`key`、`column`、`user`、`role`。
 - `actions` 词表（界面按词表显示右键菜单与双击动作，未知词忽略）：`data`、`console`、`design`、`ddl`、`erd`、`export`、`import`、`dump`、`run_sql_file`、`backup`、`monitor`、`users`、`truncate`、`drop`、`rename`、`copy_name`、`refresh`、`new_table`、`new_collection`、`new_key`、`new_index`、`indexes`、`mapping`、`settings`、`ttl`、`delete_keys`、`flush`、`stats`、`create_database`、`drop_database`。危险动作（drop/truncate/flush/delete_keys）由界面二次确认（输入对象名），并由服务端按权限与只读校验。
 - 根层（`path=[]`）：关系库返回库（PG 返回模式；若连接设置了「显示全部数据库」，PG 根层返回 catalog 节点）；Mongo 返回数据库；Redis 返回有键的逻辑库（`db0 · 1,204 键`）；ES 返回索引分组文件夹（索引 / 数据流 / 别名 / 模板）。
@@ -176,7 +177,7 @@
 - 官方工具分发沿用 spec §13 的做法并推广为「工具族」（实例管理员在「设置 → 数据库工具」按族管理：下载、删除、指定服务器上已安装的程序，接口见 spec §23.2）：`tools-mysql-*`（已有）、`tools-postgres-<主版本>`（从官方包提取 `pg_dump`、`pg_restore`、`psql` 与依赖库：Linux 取 PGDG 的 deb，macOS/Windows 取 EDB 二进制包）、`tools-mongo-<版本>`（官方 MongoDB Database Tools 归档，本身是静态 Go 程序）。清单 `internal/dumptools/manifest.json` 按工具族分节，下载校验 SHA-256，Docker 镜像预装。服务器主版本 → 客户端版本：PG 用不低于服务器主版本的 `pg_dump`（13–18 各一份，旧服务器用最老的可用版本）；Mongo Tools 一份通用。
 - 自研导出器放在 `internal/sqldump`（PG，SQL 格式）与新的 `internal/datadump`（Mongo、Redis、ES 的包格式），与 MySQL 自研导出器一样要求逐字节/逐值往返一致，并有真实服务器测试（Docker：PostgreSQL 13–18、MongoDB 6/7/8、Redis 6/7/8 与 Valkey 8、Elasticsearch 7.17/8.x/9.x、OpenSearch 2.x）。
 - 备份文件命名、压缩、加密、存储目标、保留、通知与 spec §12 相同；扩展名：PG plain `.sql`、custom `.pgdump`，Mongo `mongodump` 归档 `.archive`、自研 `.lemimongo`，Redis `.lemiredis`，ES `.lemies`。扩展名、下载为原始格式的 Content-Type 由备份方式的 `MethodInfo` 声明（§12.10）。
-- 还原校验连接：空间备份设置 `GET/PUT /workspaces/{ws}/backups/settings` 新增 `verify_connections: {驱动 ID: 连接 ID}`（MySQL 仍用 `verify_connection_id`）；必须是本空间同类型、非只读的连接，且该驱动的 Kit 声明需要校验连接。PUT 是部分更新（spec §23.1）：没给的字段保持原值，`verify_connections` 按驱动逐项合并，显式 null 或空串才清除；客户端改一个驱动时只发这一项，例如 `{verify_connections: {postgres: "<连接 ID>"}}`，清除发 `{verify_connections: {postgres: null}}`。`GET /backups/methods` 另返回 `select_databases`（计划能否选库）与 `verify_connection`（校验是否需要校验连接），每个方式另有 `ext`（产出文件扩展名）与 `restore_methods`（能用的还原方式 `{id, name, name_en, available, reason?}`，按优先顺序）。
+- 还原校验连接：空间备份设置 `GET/PUT /workspaces/{ws}/backups/settings` 新增 `verify_connections: {驱动 ID: 连接 ID}`（MySQL 仍用 `verify_connection_id`）；必须是本空间同类型、非只读的连接，且该驱动的 Kit 声明需要校验连接。PUT 是部分更新（spec §23.1）：没给的字段保持原值，`verify_connections` 按驱动逐项合并，显式 null 或空串才清除；客户端改一个驱动时只发这一项，例如 `{verify_connections: {postgres: "<连接 ID>"}}`，清除发 `{verify_connections: {postgres: null}}`。`GET /backups/methods` 另返回 `select_databases`（计划能否选库）与 `verify_connection`（校验是否需要校验连接），每个方式另有 `ext`（产出文件扩展名）与 `restore_methods`（能用的还原方式 `{id, name, name_en, available, reason?, rename}`，按优先顺序；`rename` 表示还原时能否按映射改名，界面据此决定是否显示库名映射）。
 - 导入导出接口（`POST /export`、`/import/preview`、`/import/run`）都接受 `catalog`；导出请求的查询文本字段为 `text`（`sql` 兼容）、文档库另有 `projection`；格式新增 `ndjson`（所有驱动）；非关系库不能导出 SQL INSERT。导入预览对非关系库另接受 `.json`（文档数组）、`.ndjson` / `.jsonl`，返回 `{import_id, format, docs, fields, sample: []}`，执行时 JSON 不需要列映射；文档库一般不能整体回滚，失败时报告已导入的数量。
 
 ## 9. AI 与 MCP
@@ -252,6 +253,7 @@ type Conn interface {                                  // 一组连接池（一�
 | `Console` | `{language, split, explain, transactions, example}`：界面据此显示执行计划与事务按钮；`example` 用作编辑器占位与 AI 环境块里的写法示例 |
 | `EditKeyHint` | 可编辑所需键的说明（「主键或非空唯一键」「_id」） |
 | `Methods` | 备份方式 ID，必须与注册的 Kit 一致（有测试检查） |
+| `NavGroups` | 对象树可能出现的分组文件夹类别（`NavNode.Group`，§3），按显示顺序；每个都要有中英文文案（`explorer.group.<分组>`，关系库旧有的六个在 `explorer.<分组>`，有测试检查）。没有分组文件夹的驱动不填 |
 | `Form` | 连接表单字段（`FormField`：key、label、type、group、required、secret、default、options、show_if）。`secret` 字段加密保存、只写不读；只读凭据（Mongo 用户、Redis ACL 用户、ES API Key）也是表单字段 |
 | `Capabilities` | `navigate`、`introspect`、`query`、`edit`、`ddl`、`dump`、`backup`、`monitor`、`users`、`readonly`：界面与智能体据此显示功能 |
 | `DefaultPort`、`FileBased` | 默认端口；文件型驱动（SQLite） |
@@ -439,10 +441,11 @@ type Restorer interface {
     Restore(ctx context.Context, env *RestoreEnv, src io.Reader) (map[string]any, error)
 }
 type RestorerNamer interface { Name() (zh, en string) }      // 可选：还原方式的显示名（/backups/methods 的 restore_methods）
+type RestorerRenamer interface { CanRename() bool }           // 可选：还原时能否按映射改名（restore_methods 的 rename）
 type PlanChecker interface { CheckPlan(env *Env) error }      // 可选：保存计划时检查（例如本平台根本没有客户端工具）
 ```
 
-- `GET /backups/methods` 由 Kit 推出（spec §23.1）：每个方式的 `ext` 取 `MethodInfo.Ext`（没声明时 .sql），`restore_methods` 取 `Restorers()`（顺序、ID、在本平台是否可用与原因），名称取还原方式的 `Name()`；没实现 `RestorerNamer` 时 lemi 为「Lemi 自研导入器 / Lemi importer」，其他用 ID。新驱动的还原方式请实现 `Name()`。
+- `GET /backups/methods` 由 Kit 推出（spec §23.1）：每个方式的 `ext` 取 `MethodInfo.Ext`（没声明时 .sql），`restore_methods` 取 `Restorers()`（顺序、ID、在本平台是否可用与原因），名称取还原方式的 `Name()`；没实现 `RestorerNamer` 时 lemi 为「Lemi 自研导入器 / Lemi importer」，其他用 ID。`rename` 取 `backup.CanRename(kit, 还原方式)`：Kit 没有 `Mapping` 时一律为 false；否则看还原方式的 `CanRename()`，没实现时为 true。映射里有改名而还原方式不能改名时，预检给出 `method_error`、发起还原 400。新驱动的还原方式请实现 `Name()` 与 `CanRename()`（各驱动的声明由 `internal/app` 的 `TestRestoreRenameDeclarations` 对照契约检查）。
 
 - 引擎负责计划与调度、同一连接同时只跑一个任务、压缩、加密、同时写多个存储目标、SHA-256、清单文件、保留策略、通知、审计、下载（`raw` 原样，`sql` 解密解压后按 `PlainContentType` 输出）、取消与超时。方式只负责产出与消费**原始数据流**：`Backup` 往 `w` 写，`Restore` / `Verify` 从 `src` 读（已解密解压）。
 - 没有方式标记 `Default` 时，第一个可用的方式为默认。

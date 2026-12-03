@@ -30,7 +30,7 @@ const t = i18n.global.t
 
 /** GET /backups/methods 的一项：ext 是产出文件的扩展名，restore_methods 是这种备份能用的还原方式 */
 interface Method { id: string; available: boolean; default?: boolean; reason?: string; warnings?: string[]; ext?: string
-  restore_methods?: { id: string; name: string; name_en: string; available: boolean; reason?: string }[] }
+  restore_methods?: { id: string; name: string; name_en: string; available: boolean; reason?: string; rename: boolean }[] }
 
 const name = ref('')
 const connId = ref('')

@@ -48,7 +48,7 @@ func (d *Driver) Info() driver.Info {
 		ID: ID, Name: "Elasticsearch / OpenSearch", Category: driver.ModelSearch, Model: driver.ModelSearch, QueryLanguage: Language, DefaultPort: 9200,
 		Levels: driver.Levels{DB: "集群", Table: "索引"}, LevelsEN: driver.Levels{DB: "Cluster", Table: "Index"},
 		Console:     driver.ConsoleInfo{Language: Language, Split: true, Explain: true, Example: example},
-		EditKeyHint: "_id（另带 _index、_routing）", Methods: []string{"lemi"},
+		EditKeyHint: "_id（另带 _index、_routing）", Methods: []string{"lemi"}, NavGroups: navGroupIDs(),
 		// 不声明 dump：主干的整库导出 / 运行 SQL 文件只对关系库；ES 的整体导出导入走备份方式 lemi（.lemies）
 		Capabilities: []string{driver.CapNavigate, driver.CapIntrospect, driver.CapQuery, driver.CapEdit, driver.CapDDL,
 			driver.CapBackup, driver.CapMonitor, driver.CapUsers, driver.CapReadOnly},
