@@ -19,7 +19,8 @@ pangocairo = "0.21"
 # PNG 导出（与 gtk4 用的是同一个 cairo-rs，只打开 png 特性）
 cairo-rs = { version = "0.21", features = ["png"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# preserve_order：JSON 对象保持服务端给的字段顺序（MongoDB 复合索引的键顺序有意义；文档、映射、ReJSON 按原顺序显示）
+serde_json = { version = "1", features = ["preserve_order"] }
 # 读线程 → GTK 主循环的消息通道
 async-channel = "2"
 # 托盘：StatusNotifierItem + com.canonical.dbusmenu，纯 Rust 的 D-Bus（不依赖 libappindicator）
@@ -37,3 +38,5 @@ panic = "unwind"
 [profile.dev]
 # 开发构建也做一点优化：表格滚动、绘制指令在调试版里不至于卡
 opt-level = 1
+# 调试信息只留行号表：完整调试信息时最终 crate 编译峰值超过 2.5 GB（构建容器会被 OOM 杀掉），回溯仍有文件与行号
+debug = "line-tables-only"

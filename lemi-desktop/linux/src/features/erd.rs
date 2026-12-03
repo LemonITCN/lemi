@@ -28,6 +28,8 @@ pub struct ErdPage {
     root: gtk::Box,
     server: String,
     conn: Conn,
+    /// PostgreSQL 的数据库（空 = 连接设置的默认数据库）
+    catalog: String,
     db: String,
     view: Rc<SceneView>,
     tables: RefCell<Vec<String>>,
@@ -50,14 +52,28 @@ pub struct ErdPage {
 }
 
 pub fn open(server: &str, conn: &Conn, db: &str) {
+    open_cat(server, conn, "", db);
+}
+
+/// 带 catalog 打开（PostgreSQL 非默认数据库里的模式）。
+pub fn open_cat(server: &str, conn: &Conn, catalog: &str, db: &str) {
     let Some(wb) = crate::app::workbench() else { return };
-    let key = format!("erd:{server}:{}:{db}", conn.id);
+    let key = if catalog.is_empty() { format!("erd:{server}:{}:{db}", conn.id) } else { format!("erd:{server}:{}:{catalog}:{db}", conn.id) };
     if let Some(ex) = wb.find_key(&key) {
         wb.activate(&ex.id);
         return;
     }
-    let page = ErdPage::new(server, conn, db);
+    let page = ErdPage::new(server, conn, catalog, db);
     wb.open(&key, page, false, true);
+}
+
+/// 请求带上 catalog（有的话）。
+fn with_catalog(path: String, catalog: &str) -> String {
+    if catalog.is_empty() {
+        path
+    } else {
+        format!("{path}?catalog={}", api::enc(catalog))
+    }
 }
 
 fn layout_key(server: &str, conn: &str, db: &str) -> String {
@@ -65,7 +81,7 @@ fn layout_key(server: &str, conn: &str, db: &str) -> String {
 }
 
 impl ErdPage {
-    fn new(server: &str, conn: &Conn, db: &str) -> Rc<Self> {
+    fn new(server: &str, conn: &Conn, catalog: &str, db: &str) -> Rc<Self> {
         let root = util::vbox(0);
         let bar = util::hbox(2);
         bar.add_css_class("lemi-toolbar");
@@ -131,6 +147,7 @@ impl ErdPage {
             root,
             server: server.into(),
             conn: conn.clone(),
+            catalog: catalog.into(),
             db: db.into(),
             view: view.clone(),
             tables: RefCell::new(Vec::new()),
@@ -236,7 +253,7 @@ impl ErdPage {
     fn load_list(self: &Rc<Self>) {
         let me = self.clone();
         glib::spawn_future_local(async move {
-            match api::get(&me.server, &format!("/connections/{}/databases/{}/objects", api::enc(&me.conn.id), api::enc(&me.db))).await {
+            match api::get(&me.server, &with_catalog(format!("/connections/{}/databases/{}/objects", api::enc(&me.conn.id), api::enc(&me.db)), &me.catalog)).await {
                 Ok(v) => {
                     let names: Vec<String> = api::arr(&v, "tables").iter().map(|t| api::s(t, "name").to_string()).collect();
                     if me.selected.borrow().is_empty() {
@@ -305,7 +322,7 @@ impl ErdPage {
             let futs: Vec<_> = chunk
                 .iter()
                 .map(|t| {
-                    let path = format!("/connections/{}/databases/{}/tables/{}", api::enc(&self.conn.id), api::enc(&self.db), api::enc(t));
+                    let path = with_catalog(format!("/connections/{}/databases/{}/tables/{}", api::enc(&self.conn.id), api::enc(&self.db), api::enc(t)), &self.catalog);
                     let server = self.server.clone();
                     let t = t.clone();
                     async move { (t, api::get(&server, &path).await) }
@@ -514,7 +531,7 @@ impl TabPage for ErdPage {
         self.conn.is_prod()
     }
     fn persist(&self) -> Value {
-        json!({"kind": "erd", "server": self.server, "connection_id": self.conn.id, "db": self.db})
+        json!({"kind": "erd", "server": self.server, "connection_id": self.conn.id, "catalog": self.catalog, "db": self.db})
     }
     fn as_any(&self) -> &dyn Any {
         self

@@ -52,14 +52,17 @@ pub fn open_persisted(t: &Value) {
         let db = api::s(&t, "db").to_string();
         match kind.as_str() {
             "console" => {
-                console::open(&server, &conn, &db, api::s(&t, "sql"), false);
+                // 带 catalog（PostgreSQL）与文档结果的视图
+                console::open_persisted(&server, &conn, &t);
             }
             "table" => {
+                // 驱动登记了数据视图（Redis 键视图）时 table::open 改开驱动的视图
                 table::open(&server, &conn, &db, api::s(&t, "table"), &t, false);
             }
-            "designer" => designer::open(&server, &conn, &db, api::s(&t, "table")),
-            "ddl" => ddl::open(&server, &conn, &db, api::s(&t, "object_kind"), api::s(&t, "name")),
-            "erd" => erd::open(&server, &conn, &db),
+            "structure" => drivers::hosts::open_structure(&server, &conn, api::s(&t, "catalog"), &db, api::s(&t, "table"), api::s(&t, "section")),
+            "designer" => designer::open_in(&server, &conn, api::s(&t, "catalog"), &db, api::s(&t, "table")),
+            "ddl" => ddl::open_cat(&server, &conn, api::s(&t, "catalog"), &db, api::s(&t, "object_kind"), api::s(&t, "name")),
+            "erd" => erd::open_cat(&server, &conn, api::s(&t, "catalog"), &db),
             "monitor" => monitor::open(&server, &conn, api::s(&t, "section")),
             "accounts" => accounts::open(&server, &conn),
             _ => {}
@@ -81,17 +84,33 @@ pub fn nav_action(server: &str, conn: &Conn, node: &Value, verb: &str, parent: O
         }
     };
     let name = if table.is_empty() { api::s(node, "name").to_string() } else { table.clone() };
+    let catalog = api::s(&r, "catalog").to_string();
+    // 非关系库（Mongo、ES、Redis）：结构类动作开结构标签，数据与控制台按驱动的视图（驱动页里打开别的对象也走这里）
+    if !drivers::hosts::nav::is_relational(server, conn) {
+        if let Some(section) = drivers::hosts::nav::structure_section(verb) {
+            drivers::hosts::open_structure(server, conn, &catalog, &db, &name, section);
+            return;
+        }
+        match verb {
+            "data" => return drivers::hosts::open_data(server, conn, &catalog, &db, &name, &Value::Null),
+            "console" => {
+                console::open_cat(server, conn, &catalog, &db, "", false);
+                return;
+            }
+            _ => {}
+        }
+    }
     match verb {
         "data" => {
             table::open(server, conn, &db, &name, &Value::Null, false);
         }
         "console" => {
-            console::open(server, conn, &db, "", false);
+            console::open_cat(server, conn, &catalog, &db, "", false);
         }
-        "design" => designer::open(server, conn, &db, &name),
-        "new_table" => designer::open(server, conn, &db, ""),
-        "ddl" => ddl::open(server, conn, &db, &typ, &name),
-        "erd" => erd::open(server, conn, &db),
+        "design" => designer::open_in(server, conn, &catalog, &db, &name),
+        "new_table" => designer::open_in(server, conn, &catalog, &db, ""),
+        "ddl" => ddl::open_cat(server, conn, &catalog, &db, &typ, &name),
+        "erd" => erd::open_cat(server, conn, &catalog, &db),
         "export" => dataio::export_dialog(server, conn, &db, Some(&name), "", "", None),
         "import" => dataio::import_dialog(server, conn, &db, &name),
         "dump" => {

@@ -136,6 +136,8 @@ pub async fn confirm(parent: Option<&gtk::Window>, title: &str, message: &str, o
     let ok_label = if ok_text.is_empty() { tr("common.ok") } else { ok_text.to_string() };
     let ok = d.add_button(&ok_label, "ok", if danger { "danger" } else { "primary" });
     d.set_default(&ok);
+    // 焦点放在按钮上：可选中的正文拿到焦点时整段会被选中
+    gtk::prelude::GtkWindowExt::set_focus(&d.window, Some(&ok));
     let r = d.run().await;
     d.close();
     r.as_deref() == Some("ok")

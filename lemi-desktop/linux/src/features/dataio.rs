@@ -1,5 +1,6 @@
 //! 导入导出与表操作（与网页版 modules/dataio 一致）：导出表数据或查询结果（服务端流式生成，`api` 拿到一次性链接后
-//! `file.download` 存到本机）、CSV / TSV / Excel 导入向导（`file.upload` 预览 → 列映射 → 执行）、整库导出 SQL 文件、
+//! `file.download` 存到本机；非关系库另有 NDJSON、文档库按当前条件导出时带投影、PostgreSQL 带 catalog）、
+//! CSV / TSV / Excel 导入向导（`file.upload` 预览 → 列映射 → 执行）、整库导出 SQL 文件、
 //! 运行 SQL 文件（边上传边执行，进度经实时通道）、复制 SELECT / INSERT 模板、清空 / 删除表（输入表名确认）。
 
 use std::cell::{Cell, RefCell};
@@ -67,42 +68,107 @@ async fn download(server: &str, url: &str, filename: &str) {
     }
 }
 
+/// 有 catalog（PostgreSQL 的数据库）时作为查询参数带上。
+fn cat_query(catalog: &str) -> Value {
+    if catalog.is_empty() {
+        json!({})
+    } else {
+        json!({"catalog": catalog})
+    }
+}
+
 // ---------- 导出数据 ----------
+
+/// 导出的对象与条件（网页版 openExport 的参数）。
+#[derive(Clone, Debug, Default)]
+pub struct ExportOpts {
+    /// 数据库（只有 PostgreSQL 用）
+    pub catalog: String,
+    pub db: String,
+    /// 导出这张表 / 集合 / 索引（与 `text` 二选一）
+    pub table: Option<String>,
+    pub where_: String,
+    pub order_by: String,
+    /// 导出一条查询的结果（该连接的查询语言）
+    pub text: Option<String>,
+    /// 文档库的投影 JSON（只取哪些字段）
+    pub projection: String,
+}
 
 /// 导出表数据（可带当前筛选条件）或一条查询的结果。
 pub fn export_dialog(server: &str, conn: &Conn, db: &str, table: Option<&str>, where_: &str, order_by: &str, sql: Option<&str>) {
-    let (server, conn, db) = (server.to_string(), conn.clone(), db.to_string());
-    let (table, where_, order_by, sql) = (table.map(String::from), where_.to_string(), order_by.to_string(), sql.map(String::from));
+    export_dialog_ex(server, conn, ExportOpts { db: db.to_string(), table: table.map(String::from), where_: where_.to_string(), order_by: order_by.to_string(), text: sql.map(String::from), ..Default::default() });
+}
+
+/// 导出（同网页版 ExportDialog）：CSV / TSV / Excel / JSON / SQL INSERT / Markdown，由服务端流式生成一次性下载链接。
+/// 非关系库没有 SQL INSERT，另有 NDJSON（每行一篇文档），默认 JSON；文档库按当前条件导出时带上投影。
+pub fn export_dialog_ex(server: &str, conn: &Conn, o: ExportOpts) {
+    let (server, conn) = (server.to_string(), conn.clone());
     glib::spawn_future_local(async move {
-        let title = match (&table, &sql) {
+        let relational = crate::features::drivers::hosts::nav::is_relational(&server, &conn);
+        let title = match (&o.table, &o.text) {
             (Some(t), None) => trf!("dataio.exportTitle", name = t),
             _ => tr("dataio.exportResultTitle"),
         };
         let d = Dialog::new(None, &title, 480);
-        let g = util::FormGrid::new();
-        let formats = ["csv", "tsv", "xlsx", "json", "sql", "markdown"];
+        let grid = gtk::Grid::new();
+        grid.set_row_spacing(10);
+        grid.set_column_spacing(12);
+        let row = Cell::new(0);
+        // 一行：标签 + 控件，返回标签（按格式显示 / 隐藏时一起处理）
+        let add = |label: &str, w: &gtk::Widget| -> gtk::Box {
+            let r = row.get();
+            let l = util::label_with_tip(label, "");
+            l.set_halign(gtk::Align::End);
+            l.set_valign(gtk::Align::Center);
+            grid.attach(&l, 0, r, 1, 1);
+            w.set_hexpand(true);
+            grid.attach(w, 1, r, 1, 1);
+            row.set(r + 1);
+            l
+        };
+        let formats: &[&str] = if relational { &["csv", "tsv", "xlsx", "json", "sql", "markdown"] } else { &["csv", "tsv", "xlsx", "json", "ndjson", "markdown"] };
         let fopts: Vec<(String, String)> = formats.iter().map(|f| (f.to_string(), tr(&format!("dataio.formats.{f}")))).collect();
-        let fmt = util::dropdown(&fopts, "csv");
-        g.add(&tr("dataio.format"), "", &fmt);
-        let has_filter = sql.is_none() && table.is_some() && (!where_.trim().is_empty() || !order_by.trim().is_empty());
+        let fmt = util::dropdown(&fopts, if relational { "csv" } else { "json" });
+        add(&tr("dataio.format"), fmt.upcast_ref());
+        let has_filter = o.text.is_none() && o.table.is_some() && (!o.where_.trim().is_empty() || !o.order_by.trim().is_empty() || !o.projection.trim().is_empty());
         let scope_opts: Vec<(String, String)> = vec![("filtered".into(), tr("dataio.scopeFiltered")), ("all".into(), tr("dataio.scopeAll"))];
         let scope = util::dropdown(&scope_opts, "filtered");
         if has_filter {
-            g.add(&tr("dataio.scope"), "", &scope);
+            add(&tr("dataio.scope"), scope.upcast_ref());
         }
         let header = gtk::Switch::new();
         header.set_active(true);
         header.set_halign(gtk::Align::Start);
-        g.add(&tr("dataio.header"), "", &header);
+        let header_l = add(&tr("dataio.header"), header.upcast_ref());
         let null_text = util::entry("", &tr("dataio.nullTextPh"));
-        g.add(&tr("dataio.nullText"), "", &null_text);
-        let sql_table = util::entry(table.as_deref().unwrap_or(""), "");
-        g.add(&tr("dataio.sqlTable"), "", &sql_table);
+        let null_l = add(&tr("dataio.nullText"), null_text.upcast_ref());
+        let sql_table = util::entry(o.table.as_deref().unwrap_or(""), "");
+        let sql_l = add(&tr("dataio.sqlTable"), sql_table.upcast_ref());
         let max_rows = util::entry("", &tr("dataio.maxRowsPh"));
-        g.add(&tr("dataio.maxRows"), "", &max_rows);
+        add(&tr("dataio.maxRows"), max_rows.upcast_ref());
         let filename = util::entry("", &tr("dataio.filenamePh"));
-        g.add(&tr("dataio.filename"), "", &filename);
-        d.content.append(&g.grid);
+        add(&tr("dataio.filename"), filename.upcast_ref());
+        d.content.append(&grid);
+        // 按格式显示相关的项：表头只对 CSV / TSV / Excel；NULL 文字不对 JSON / SQL / NDJSON；表名只对 SQL
+        let sync = {
+            let (fmt, fopts) = (fmt.clone(), fopts.clone());
+            let (header, header_l, null_text, null_l, sql_table, sql_l) = (header.clone(), header_l.clone(), null_text.clone(), null_l.clone(), sql_table.clone(), sql_l.clone());
+            move || {
+                let f = util::dropdown_value(&fmt, &fopts);
+                let tabular = matches!(f.as_str(), "csv" | "tsv" | "xlsx");
+                header.set_visible(tabular);
+                header_l.set_visible(tabular);
+                let nt = !matches!(f.as_str(), "json" | "sql" | "ndjson");
+                null_text.set_visible(nt);
+                null_l.set_visible(nt);
+                let sq = f == "sql";
+                sql_table.set_visible(sq);
+                sql_l.set_visible(sq);
+            }
+        };
+        sync();
+        fmt.connect_selected_notify(move |_| sync());
         // 说明放进底部左侧的「i」
         d.footer_start.append(&util::info_tip(&tr("dataio.exportHint")));
         d.add_button(&tr("common.cancel"), "cancel", "");
@@ -113,19 +179,27 @@ pub fn export_dialog(server: &str, conn: &Conn, db: &str, table: Option<&str>, w
             return;
         }
         let f = util::dropdown_value(&fmt, &fopts);
-        let mut body = json!({"db": db, "format": f, "header": header.is_active(), "null_text": null_text.text().to_string()});
-        if let Some(q) = &sql {
+        let mut body = json!({"db": o.db, "format": f, "header": header.is_active(), "null_text": null_text.text().to_string()});
+        if !o.catalog.is_empty() {
+            body["catalog"] = json!(o.catalog);
+        }
+        if let Some(q) = &o.text {
+            // 查询文本字段为 text（sql 兼容旧服务器）
+            body["text"] = json!(q);
             body["sql"] = json!(q);
-        } else if let Some(t) = &table {
+        } else if let Some(t) = &o.table {
             body["table"] = json!(t);
             if !has_filter || util::dropdown_value(&scope, &scope_opts) == "filtered" {
-                body["where"] = json!(where_);
-                body["order_by"] = json!(order_by);
+                body["where"] = json!(o.where_);
+                body["order_by"] = json!(o.order_by);
+                if !o.projection.trim().is_empty() {
+                    body["projection"] = json!(o.projection);
+                }
             }
         }
         if f == "sql" {
             let st = sql_table.text().trim().to_string();
-            body["sql_table"] = json!(if st.is_empty() { table.clone().unwrap_or_else(|| "result".into()) } else { st });
+            body["sql_table"] = json!(if st.is_empty() { o.table.clone().unwrap_or_else(|| "result".into()) } else { st });
         }
         if let Ok(n) = max_rows.text().trim().parse::<i64>() {
             if n > 0 {
@@ -146,12 +220,17 @@ pub fn export_dialog(server: &str, conn: &Conn, db: &str, table: Option<&str>, w
 // ---------- 整库导出 SQL ----------
 
 pub fn dump_dialog(server: &str, conn: &Conn, db: &str, preselect: Vec<String>) {
-    let (server, conn, db) = (server.to_string(), conn.clone(), db.to_string());
+    dump_dialog_cat(server, conn, "", db, preselect);
+}
+
+/// 整库导出 SQL；`catalog` 为 PostgreSQL 的数据库（空 = 连接设置的默认数据库）。
+pub fn dump_dialog_cat(server: &str, conn: &Conn, catalog: &str, db: &str, preselect: Vec<String>) {
+    let (server, conn, catalog, db) = (server.to_string(), conn.clone(), catalog.to_string(), db.to_string());
     glib::spawn_future_local(async move {
         let mysql = conn.driver == "mysql";
         let d = Dialog::new(None, &trf!("dataio.dumpTitle", db = db), 560);
         d.window.set_default_height(560);
-        let objs = match api::get(&server, &format!("/connections/{}/databases/{}/objects", api::enc(&conn.id), api::enc(&db))).await {
+        let objs = match api::get_q(&server, &format!("/connections/{}/databases/{}/objects", api::enc(&conn.id), api::enc(&db)), cat_query(&catalog)).await {
             Ok(v) => {
                 let mut list: Vec<(String, bool)> = api::arr(&v, "tables").iter().map(|t| (api::s(t, "name").to_string(), false)).collect();
                 list.extend(api::arr(&v, "views").iter().map(|t| (api::s(t, "name").to_string(), true)));
@@ -233,7 +312,8 @@ pub fn dump_dialog(server: &str, conn: &Conn, db: &str, preselect: Vec<String>) 
             }
             let c = util::dropdown_value(&content, &content_opts);
             let mut body = json!({
-                "databases": [if mysql { db.clone() } else { "main".to_string() }],
+                // SQLite 只有 main；其余（MySQL 的库、PostgreSQL 的模式）按当前库
+                "databases": [if conn.driver == "sqlite" { "main".to_string() } else { db.clone() }],
                 "no_data": c == "structure", "no_structure": c == "data", "no_drop": !drop.is_active(),
                 "extended_insert": extended.is_active(), "gzip": gzip.is_active(),
             });
@@ -245,6 +325,9 @@ pub fn dump_dialog(server: &str, conn: &Conn, db: &str, preselect: Vec<String>) 
             }
             if sel.len() != objs.len() {
                 body["tables"] = json!(sel);
+            }
+            if !catalog.is_empty() {
+                body["catalog"] = json!(catalog);
             }
             d.close();
             match api::post(&server, &format!("/connections/{}/dump/export", api::enc(&conn.id)), body).await {
@@ -259,16 +342,28 @@ pub fn dump_dialog(server: &str, conn: &Conn, db: &str, preselect: Vec<String>) 
 // ---------- 导入 ----------
 
 pub fn import_dialog(server: &str, conn: &Conn, db: &str, table: &str) {
-    let (server, conn, db, table) = (server.to_string(), conn.clone(), db.to_string(), table.to_string());
+    import_dialog_cat(server, conn, "", db, table);
+}
+
+/// 导入到表；`catalog` 为 PostgreSQL 的数据库（空 = 连接设置的默认数据库）。
+/// 非关系库（同网页版 ImportDialog）：另外接受 JSON（文档数组）与 NDJSON（每行一篇），文档原样写入、不需要映射；
+/// 表格文件按字段映射，字段是集合里已有的顶层字段加上文件表头；出错时停止（已导入的保留）或跳过出错的文档。
+pub fn import_dialog_cat(server: &str, conn: &Conn, catalog: &str, db: &str, table: &str) {
+    let (server, conn, catalog, db, table) = (server.to_string(), conn.clone(), catalog.to_string(), db.to_string(), table.to_string());
     glib::spawn_future_local(async move {
+        let relational = crate::features::drivers::hosts::nav::is_relational(&server, &conn);
         let d = Dialog::new(None, &trf!("dataio.importTitle", name = table), 640);
         d.window.set_default_height(560);
-        let cols: Vec<String> = match api::get(&server, &format!("/connections/{}/databases/{}/tables/{}", api::enc(&conn.id), api::enc(&db), api::enc(&table))).await {
-            Ok(v) => api::arr(&v, "columns").iter().filter(|c| api::s(c, "generated").is_empty()).map(|c| api::s(c, "name").to_string()).collect(),
-            Err(e) => {
+        let cols: Vec<String> = match api::get_q(&server, &format!("/connections/{}/databases/{}/tables/{}", api::enc(&conn.id), api::enc(&db), api::enc(&table)), cat_query(&catalog)).await {
+            Ok(v) if relational => api::arr(&v, "columns").iter().filter(|c| api::s(c, "generated").is_empty()).map(|c| api::s(c, "name").to_string()).collect(),
+            // 文档库：集合里已有的顶层字段
+            Ok(v) => api::arr(&v, "fields").iter().map(|f| api::s(f, "name").to_string()).filter(|n| !n.is_empty() && !n.contains('.')).collect(),
+            Err(e) if relational => {
                 util::toast_error(&e.text());
                 return;
             }
+            // 新集合或取不到结构：按文件表头新建字段
+            Err(_) => Vec::new(),
         };
         let stack = gtk::Stack::new();
         stack.set_vexpand(true);
@@ -278,7 +373,7 @@ pub fn import_dialog(server: &str, conn: &Conn, db: &str, table: &str) {
         let pick = util::button(Some("upload"), &tr("dataio.chooseFile"));
         let pick_row = util::hbox(6);
         pick_row.append(&pick);
-        pick_row.append(&util::info_tip(&tr("dataio.importFileTypes")));
+        pick_row.append(&util::info_tip(&tr(if relational { "dataio.importFileTypes" } else { "dataio.importFileTypesDocs" })));
         s1.append(&pick_row);
         let file_l = util::muted("");
         s1.append(&file_l);
@@ -298,7 +393,12 @@ pub fn import_dialog(server: &str, conn: &Conn, db: &str, table: &str) {
         g.add(&tr("dataio.emptyAsNull"), "", &empty_null);
         let null_text = util::entry("", &tr("dataio.nullMarkerPh"));
         g.add(&tr("dataio.nullMarker"), "", &null_text);
-        let policy_opts: Vec<(String, String)> = vec![("rollback".into(), tr("dataio.rollbackAll")), ("skip".into(), tr("dataio.skipBadRows"))];
+        // 文档库一般不能整体撤销：出错时停止（已导入的保留）或跳过出错的文档
+        let policy_opts: Vec<(String, String)> = if relational {
+            vec![("rollback".into(), tr("dataio.rollbackAll")), ("skip".into(), tr("dataio.skipBadRows"))]
+        } else {
+            vec![("rollback".into(), tr("dataio.stopOnErrorDocs")), ("skip".into(), tr("dataio.skipBadDocs"))]
+        };
         let policy = util::dropdown(&policy_opts, "rollback");
         g.add(&tr("dataio.errorPolicy"), "", &policy);
         s2.append(&g.grid);
@@ -332,10 +432,40 @@ pub fn import_dialog(server: &str, conn: &Conn, db: &str, table: &str) {
                 util::clear_box(&map_box);
                 mapping_dds.borrow_mut().clear();
                 let pv = preview.borrow().clone();
+                // JSON / NDJSON 文档：原样写入，不需要映射（列出文件里的字段与几篇样例）
+                if matches!(api::s(&pv, "format"), "json" | "ndjson") {
+                    map_box.append(&util::message_box("hint", &tr("dataio.docsAsIs")));
+                    let fields: Vec<String> = api::arr(&pv, "fields").iter().filter_map(|f| f.as_str().map(String::from)).collect();
+                    if !fields.is_empty() {
+                        let l = util::label(&fields.join(", "));
+                        l.add_css_class("lemi-mono");
+                        l.add_css_class("lemi-small");
+                        l.set_wrap(true);
+                        l.set_max_width_chars(80);
+                        map_box.append(&l);
+                    }
+                    for doc in api::arr(&pv, "docs").iter().take(8) {
+                        let l = util::muted_line(&crate::widgets::grid::cells::compact_json(doc, 200));
+                        l.add_css_class("lemi-mono");
+                        l.add_css_class("lemi-small");
+                        map_box.append(&l);
+                    }
+                    return;
+                }
                 let sample: Vec<Vec<String>> = api::arr(&pv, "sample").iter().map(|r| r.as_array().map(|a| a.iter().map(crate::core::model::value_text).collect()).unwrap_or_default()).collect();
                 let n = sample.iter().map(|r| r.len()).max().unwrap_or(0);
                 let hdr = header.is_active();
                 let file_cols: Vec<String> = (0..n).map(|i| if hdr { sample.first().and_then(|r| r.get(i)).cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| trf!("dataio.colN", n = i + 1)) } else { trf!("dataio.colN", n = i + 1) }).collect();
+                // 文档库的映射目标：已有字段加上文件表头里的新字段
+                let mut cols = cols.clone();
+                if !relational && hdr {
+                    for h in sample.first().into_iter().flatten() {
+                        let h = h.trim();
+                        if !h.is_empty() && !cols.iter().any(|c| c == h) {
+                            cols.push(h.to_string());
+                        }
+                    }
+                }
                 let mut opts: Vec<(String, String)> = vec![("-1".into(), tr("dataio.skipColumn"))];
                 opts.extend(file_cols.iter().enumerate().map(|(i, c)| (i.to_string(), c.clone())));
                 let norm = |s: &str| s.trim().to_lowercase().replace([' ', '_', '-', '.'], "");
@@ -416,7 +546,9 @@ pub fn import_dialog(server: &str, conn: &Conn, db: &str, table: &str) {
                 let file_path = file_path.clone();
                 let parent = util::root_window(b);
                 glib::spawn_future_local(async move {
-                    if let Some(p) = dialogs::open_file(parent.as_ref(), &tr("dataio.chooseFile"), &[("CSV / TSV / Excel", &["*.csv", "*.tsv", "*.txt", "*.xlsx"])]).await {
+                    let docs: &[(&str, &[&str])] = &[("JSON / NDJSON / CSV / TSV / Excel", &["*.json", "*.ndjson", "*.jsonl", "*.csv", "*.tsv", "*.txt", "*.xlsx"])];
+                    let tables: &[(&str, &[&str])] = &[("CSV / TSV / Excel", &["*.csv", "*.tsv", "*.txt", "*.xlsx"])];
+                    if let Some(p) = dialogs::open_file(parent.as_ref(), &tr("dataio.chooseFile"), if relational { tables } else { docs }).await {
                         file_l.set_text(&p.to_string_lossy());
                         file_path.replace(Some(p));
                         up(String::new());
@@ -449,24 +581,33 @@ pub fn import_dialog(server: &str, conn: &Conn, db: &str, table: &str) {
                     m.insert(col.clone(), json!(i));
                 }
             }
-            if m.is_empty() {
+            let pv = preview.borrow().clone();
+            let doc_file = matches!(api::s(&pv, "format"), "json" | "ndjson");
+            if m.is_empty() && !doc_file {
                 util::toast_error(&tr("dataio.noMapping"));
                 continue;
             }
-            let pv = preview.borrow().clone();
             let sheet = sheet_dd.selected_item().and_downcast::<gtk::StringObject>().map(|s| s.string().to_string()).unwrap_or_default();
             ok.set_sensitive(false);
-            let body = json!({
+            let mut body = json!({
                 "import_id": api::s(&pv, "import_id"), "db": db, "table": table, "sheet": sheet, "header": header.is_active(), "mapping": m,
                 "empty_as_null": empty_null.is_active(), "null_text": null_text.text().to_string(), "skip_errors": util::dropdown_value(&policy, &policy_opts) == "skip",
             });
+            if !catalog.is_empty() {
+                body["catalog"] = json!(catalog);
+            }
             let r = api::post(&server, &format!("/connections/{}/import/run", api::enc(&conn.id)), body).await;
             ok.set_sensitive(true);
             match r {
                 Ok(v) => {
                     util::clear_box(&s3);
                     let failed = api::i(&v, "failed");
-                    let msg = if failed > 0 { trf!("dataio.importedWithFailed", n = api::i(&v, "inserted"), f = failed) } else { trf!("dataio.imported", n = api::i(&v, "inserted")) };
+                    let msg = match (relational, failed > 0) {
+                        (true, true) => trf!("dataio.importedWithFailed", n = api::i(&v, "inserted"), f = failed),
+                        (true, false) => trf!("dataio.imported", n = api::i(&v, "inserted")),
+                        (false, true) => trf!("dataio.importedDocsWithFailed", n = api::i(&v, "inserted"), f = failed),
+                        (false, false) => trf!("dataio.importedDocs", n = api::i(&v, "inserted")),
+                    };
                     s3.append(&util::message_box("ok", &msg));
                     s3.append(&util::muted(&trf!("dataio.duration", ms = api::i(&v, "duration_ms"))));
                     let errs: Vec<String> = api::arr(&v, "errors").iter().map(crate::core::model::value_text).collect();
@@ -494,9 +635,15 @@ pub fn import_dialog(server: &str, conn: &Conn, db: &str, table: &str) {
 // ---------- 运行 SQL 文件 ----------
 
 pub fn run_sql_file_dialog(server: &str, conn: &Conn, db: &str) {
-    let (server, conn, db) = (server.to_string(), conn.clone(), db.to_string());
+    run_sql_file_dialog_cat(server, conn, "", db);
+}
+
+/// 运行 SQL 文件；`catalog` 为 PostgreSQL 的数据库（空 = 连接设置的默认数据库）。
+pub fn run_sql_file_dialog_cat(server: &str, conn: &Conn, catalog: &str, db: &str) {
+    let (server, conn, catalog, db) = (server.to_string(), conn.clone(), catalog.to_string(), db.to_string());
     glib::spawn_future_local(async move {
-        let mysql = conn.driver == "mysql";
+        // 目标库：MySQL 的库、PostgreSQL 的模式（SQLite 只有 main）
+        let has_db = conn.driver == "mysql" || conn.driver == "postgres";
         let d = Dialog::new(None, &tr("dataio.runTitle"), 520);
         let g = util::FormGrid::new();
         let file_row = util::hbox(6);
@@ -508,7 +655,7 @@ pub fn run_sql_file_dialog(server: &str, conn: &Conn, db: &str) {
         file_row.append(&pick);
         g.add(&tr("dataio.file"), &tr("dataio.fileTypes"), &file_row);
         let target = util::entry(&db, "");
-        if mysql {
+        if has_db {
             g.add(&tr("dataio.targetDb"), &tr("dataio.targetDbHelp"), &target);
         }
         let policy_opts: Vec<(String, String)> = vec![("stop".into(), tr("dataio.stopOnError")), ("continue".into(), tr("dataio.continueOnError"))];
@@ -584,7 +731,10 @@ pub fn run_sql_file_dialog(server: &str, conn: &Conn, db: &str) {
                     pb.set_text(Some(&t));
                 })
             };
-            let form = json!({"db": if mysql { target.text().to_string() } else { String::new() }, "continue_on_error": if util::dropdown_value(&policy, &policy_opts) == "continue" { "true" } else { "false" }, "size": size.to_string()});
+            let mut form = json!({"db": if has_db { target.text().to_string() } else { String::new() }, "continue_on_error": if util::dropdown_value(&policy, &policy_opts) == "continue" { "true" } else { "false" }, "size": size.to_string()});
+            if !catalog.is_empty() {
+                form["catalog"] = json!(catalog);
+            }
             let r = call("file.upload", json!({"server": server, "path": format!("/api/v1/connections/{}/dump/import", api::enc(&conn.id)), "file": p.to_string_lossy(), "form": form})).await;
             rpc().off(sub);
             run.set_sensitive(true);
@@ -643,9 +793,14 @@ fn maybe_quote(name: &str, d: &str) -> String {
 }
 
 pub fn copy_template(server: &str, conn: &Conn, db: &str, table: &str, insert: bool) {
-    let (server, conn, db, table) = (server.to_string(), conn.clone(), db.to_string(), table.to_string());
+    copy_template_cat(server, conn, "", db, table, insert);
+}
+
+/// 复制 SELECT / INSERT 模板；`catalog` 为 PostgreSQL 的数据库。
+pub fn copy_template_cat(server: &str, conn: &Conn, catalog: &str, db: &str, table: &str, insert: bool) {
+    let (server, conn, catalog, db, table) = (server.to_string(), conn.clone(), catalog.to_string(), db.to_string(), table.to_string());
     glib::spawn_future_local(async move {
-        match api::get(&server, &format!("/connections/{}/databases/{}/tables/{}", api::enc(&conn.id), api::enc(&db), api::enc(&table))).await {
+        match api::get_q(&server, &format!("/connections/{}/databases/{}/tables/{}", api::enc(&conn.id), api::enc(&db), api::enc(&table)), cat_query(&catalog)).await {
             Ok(v) => {
                 let d = conn.driver.as_str();
                 let cols = api::arr(&v, "columns");
@@ -671,7 +826,12 @@ pub fn copy_template(server: &str, conn: &Conn, db: &str, table: &str, insert: b
 
 /// 清空或删除表：输入表名确认，生产库再确认一次，经临时会话执行。
 pub fn danger_table_op(server: &str, conn: &Conn, db: &str, table: &str, op: &str) {
-    let (server, conn, db, table, op) = (server.to_string(), conn.clone(), db.to_string(), table.to_string(), op.to_string());
+    danger_table_op_cat(server, conn, "", db, table, op);
+}
+
+/// 清空或删除表；`catalog` 为 PostgreSQL 的数据库（会话开在这个数据库上）。
+pub fn danger_table_op_cat(server: &str, conn: &Conn, catalog: &str, db: &str, table: &str, op: &str) {
+    let (server, conn, catalog, db, table, op) = (server.to_string(), conn.clone(), catalog.to_string(), db.to_string(), table.to_string(), op.to_string());
     glib::spawn_future_local(async move {
         let d = conn.driver.as_str();
         let name = if d == "mysql" && !db.is_empty() { format!("{}.{}", quote_ident(&db, d), quote_ident(&table, d)) } else { quote_ident(&table, d) };
@@ -700,7 +860,11 @@ pub fn danger_table_op(server: &str, conn: &Conn, db: &str, table: &str, op: &st
         if conn.is_prod() && !dialogs::confirm(None, &tr("dataio.prodDangerTitle"), &trf!("dataio.prodDangerHint", conn = conn.name, sql = sql), &tr("common.confirm"), true).await {
             return;
         }
-        let sid = match api::post(&server, &format!("/connections/{}/sessions", api::enc(&conn.id)), json!({"db": db})).await {
+        let mut sbody = json!({"db": db});
+        if !catalog.is_empty() {
+            sbody["catalog"] = json!(catalog);
+        }
+        let sid = match api::post(&server, &format!("/connections/{}/sessions", api::enc(&conn.id)), sbody).await {
             Ok(v) => api::s(&v, "id").to_string(),
             Err(e) => {
                 util::toast_error(&e.text());

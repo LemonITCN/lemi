@@ -17,6 +17,7 @@ use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk, pango};
 use serde_json::{json, Value};
 
+use super::cells;
 use super::model::{is_default, plain_display, GridModel, RowState};
 use crate::core::{icons, palette, tr};
 
@@ -1565,13 +1566,15 @@ impl GridView {
         }
     }
 
+    /// 置为默认值；文档结果里是「删除字段」（提交为 {"$none": true}）。
     pub fn set_default_selected(&self) {
         let cells = self.selected_cells();
         let mut changed = false;
         {
             let mut m = self.imp().model.borrow_mut();
+            let v = if m.doc_mode() { json!({"$none": true}) } else { json!({"$default": true}) };
             for (r, c) in &cells {
-                changed |= m.set_value(*r, *c, json!({"$default": true}), true);
+                changed |= m.set_value(*r, *c, v.clone(), true);
             }
         }
         if changed {
@@ -1652,18 +1655,25 @@ impl GridView {
         let rg = self.imp().ranges.borrow().last().copied().unwrap_or(Range { r0: 0, c0: 0, r1: 0, c1: 0 });
         if data.len() == 1 && data[0].len() == 1 && (rg.r1 > rg.r0 || rg.c1 > rg.c0) {
             let v = data[0][0].clone();
-            let cells = self.selected_cells();
+            let sel = self.selected_cells();
+            let mut skipped = 0;
             {
                 let mut m = self.imp().model.borrow_mut();
-                for (r, c) in cells {
-                    m.set_value(r, c, Value::String(v.clone()), true);
+                for (r, c) in sel {
+                    if !paste_one(&mut m, r, c, &v) {
+                        skipped += 1;
+                    }
                 }
+            }
+            if skipped > 0 {
+                crate::widgets::util::toast_error(&crate::trf!("grid.pasteSkipped", n = skipped));
             }
             self.imp().layouts.borrow_mut().clear();
             self.queue_draw();
             self.emit(GridEvent::Changed);
             return 1;
         }
+        let mut skipped = 0;
         if g.transposed {
             // 转置时按显示方向铺：显示行 = 列
             let mut m = self.imp().model.borrow_mut();
@@ -1678,7 +1688,7 @@ impl GridView {
                         break;
                     }
                     let c = g.vis[dr];
-                    m.set_value(r, c, Value::String(v.clone()), true);
+                    paste_one(&mut m, r, c, v);
                 }
             }
         } else {
@@ -1697,9 +1707,14 @@ impl GridView {
                         break;
                     }
                     let c = g.vis[dc];
-                    m.set_value(r, c, Value::String(v.clone()), true);
+                    if !paste_one(&mut m, r, c, v) {
+                        skipped += 1;
+                    }
                 }
             }
+        }
+        if skipped > 0 {
+            crate::widgets::util::toast_error(&crate::trf!("grid.pasteSkipped", n = skipped));
         }
         let rows = data.len();
         let cols = data.iter().map(|d| d.len()).max().unwrap_or(1);
@@ -1727,21 +1742,25 @@ impl GridView {
             return;
         }
         let (r, c) = g.data(dr, dc);
-        let (editable, v, kind, enums) = {
+        let (editable, v, kind, enums, doc) = {
             let m = self.imp().model.borrow();
             let deleted = m.row_state(r) == RowState::Deleted;
             let col = m.cols.get(c).cloned().unwrap_or_default();
-            (m.col_editable(c) && !deleted, m.value(r, c).cloned().unwrap_or(Value::Null), col.kind.clone(), col.enum_values.clone())
+            (m.cell_editable(r, c) && !deleted, m.value(r, c).cloned().unwrap_or(Value::Null), col.kind.clone(), col.enum_values.clone(), m.doc_mode())
         };
         if !editable {
             return;
         }
-        let needs_panel = match &v {
-            Value::Object(_) => !is_default(&v),
-            Value::String(s) => s.contains('\n') || (kind == "text" && s.chars().count() > 200),
-            _ => false,
-        } || kind == "json"
-            || kind == "binary";
+        // 文档结果：特殊类型（$ext）、没有的字段（$none）、$json 的标量在格子里直接改；$json 的对象与数组在值面板里按 JSON 改
+        let doc_inline = doc
+            && (cells::is_ext_cell(&v) || cells::is_none_cell(&v) || v.as_object().and_then(|o| o.get("$json")).map(|j| !j.is_object() && !j.is_array()).unwrap_or(false));
+        let needs_panel = !doc_inline
+            && (match &v {
+                Value::Object(_) => !is_default(&v),
+                Value::String(s) => s.contains('\n') || (kind == "text" && s.chars().count() > 200),
+                _ => false,
+            } || kind == "json"
+                || kind == "binary");
         if needs_panel {
             self.emit(GridEvent::OpenValue(r, c));
             return;
@@ -1753,11 +1772,15 @@ impl GridView {
             im.focus_out();
         }
         self.imp().preedit.borrow_mut().clear();
-        let current = match &v {
-            Value::Null => String::new(),
-            Value::String(s) => s.clone(),
-            o if is_default(o) => String::new(),
-            o => o.to_string(),
+        let current = if doc {
+            cells::edit_text(&v)
+        } else {
+            match &v {
+                Value::Null => String::new(),
+                Value::String(s) => s.clone(),
+                o if is_default(o) => String::new(),
+                o => o.to_string(),
+            }
         };
         let ed = if !enums.is_empty() {
             let mut choices = enums.clone();
@@ -1881,7 +1904,17 @@ impl GridView {
             ed.dropdown.as_ref().and_then(|dd| ed.choices.get(dd.selected() as usize).cloned())
         };
         ed.widget.unparent();
-        if let Some(text) = text {
+        let doc = imp.model.borrow().doc_mode();
+        if let (Some(text), true) = (text.clone(), doc) {
+            let cur = imp.model.borrow().value(ed.r, ed.c).cloned().unwrap_or(Value::Null);
+            match cells::doc_edited_value(&cur, &text) {
+                Ok(Some(v)) => {
+                    self.set_value(ed.r, ed.c, v);
+                }
+                Ok(None) => {}
+                Err((key, typ)) => crate::widgets::util::toast_error(&crate::core::tr(&key).replace("{type}", &typ)),
+            }
+        } else if let Some(text) = text {
             let (cur, is_enum) = {
                 let m = imp.model.borrow();
                 (m.value(ed.r, ed.c).cloned().unwrap_or(Value::Null), ed.dropdown.is_some())
@@ -2046,6 +2079,7 @@ impl GridView {
         let null_c = palette::color("grid_null");
         let special_c = palette::try_color("syntax.string").unwrap_or_else(|| palette::color("info"));
         let zebra = gdk::RGBA::new(text.red(), text.green(), text.blue(), 0.022);
+        let none_bg = gdk::RGBA::new(text.red(), text.green(), text.blue(), 0.05);
         let pad = (8.0 * z).round();
 
         snapshot.append_color(&bg, &rect(0.0, 0.0, g.w, g.h));
@@ -2088,7 +2122,11 @@ impl GridView {
                     // 文字
                     let v = m.value(r, c).cloned().unwrap_or(Value::Null);
                     let kind = m.cols.get(c).map(|x| x.kind.as_str()).unwrap_or("");
-                    let numeric = m.cols.get(c).map(|x| x.numeric).unwrap_or(false);
+                    let numeric = m.cols.get(c).map(|x| x.numeric).unwrap_or(false) || cells::is_numeric_cell(&v);
+                    if cells::is_none_cell(&v) {
+                        // 文档里没有这个字段：淡淡的凹陷底色，与 NULL 区分
+                        snapshot.append_color(&none_bg, &rect(x, y, cw, g.row_h));
+                    }
                     let (t, is_null, special) = self.display_text(&v, kind);
                     let maxw = (cw - pad * 2.0).max(4.0) as i32;
                     let layout = self.layout_for((r, c), &t, maxw, &cell_font);
@@ -2271,4 +2309,23 @@ impl GridView {
             self.snapshot_child(&ed.widget, snapshot);
         }
     }
+}
+
+/// 粘贴一个值：文档结果的特殊类型与 $json 按编辑框的规则保持类型，不合法时跳过（返回 false）。
+fn paste_one(m: &mut GridModel, r: usize, c: usize, text: &str) -> bool {
+    if m.doc_mode() {
+        let cur = m.value(r, c).cloned().unwrap_or(Value::Null);
+        if cells::is_ext_cell(&cur) || cells::is_json_cell(&cur) {
+            return match cells::doc_edited_value(&cur, text) {
+                Ok(Some(v)) => {
+                    m.set_value(r, c, v, true);
+                    true
+                }
+                Ok(None) => true,
+                Err(_) => false,
+            };
+        }
+    }
+    m.set_value(r, c, Value::String(text.to_string()), true);
+    true
 }

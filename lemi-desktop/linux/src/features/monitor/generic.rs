@@ -1,6 +1,8 @@
 //! 通用监控（MySQL / SQLite 以外的驱动，docs/drivers.md §12.9）：按 GET /monitor 返回的分区元数据渲染——
 //! 表格（会话、大小排行、慢查询，可对行执行动作）、键值（设置、全部状态值）、指标曲线（按 refresh_sec 取样，
 //! 计数器换算成每秒速率）。
+//! 驱动在 `DriverUi.monitor_panels` 里登记了某个分区 ID 时，这个分区整个换成驱动的面板（例如 Redis 的大键分析、慢日志），
+//! 通用的取数与定时刷新不再进行（面板自己负责）。
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -15,6 +17,7 @@ use super::panes::{body_margins, fetch, interval_dropdown, loading_state, pane_b
 use super::table::{count_line, row_count, text_popover, Column, DataTable, KvTable, MenuItem};
 use crate::core::api;
 use crate::core::tr;
+use crate::features::drivers::{self, MonitorPanelCtx};
 use crate::trf;
 use crate::widgets::{dialogs, util};
 
@@ -37,6 +40,8 @@ pub struct Section {
     pub actions: Vec<Action>,
     pub metrics: Vec<MetricDef>,
     pub help: String,
+    /// GET /monitor 返回的原样元数据（交给驱动面板）
+    pub raw: Value,
 }
 
 impl Section {
@@ -51,8 +56,24 @@ impl Section {
             actions: api::arr(v, "actions").iter().map(|a| Action { id: api::s(a, "id").to_string(), label: format::loc_of(a), danger: api::b(a, "danger") }).collect(),
             metrics: api::arr(v, "metrics").iter().map(MetricDef::parse).collect(),
             help,
+            raw: v.clone(),
         }
     }
+}
+
+/// 驱动登记了这个分区的专用面板（DriverUi.monitor_panels）时，把分区的内容换成驱动面板，并停掉通用的取数；
+/// 返回 true 表示换过了。
+fn attach_driver_panel(root: &gtk::Box, ctx: &PaneCtx, sec: &Section, poll: &Poll) -> bool {
+    let Some(f) = drivers::get(&ctx.conn.driver).and_then(|d| d.monitor_panels.get(&sec.id).cloned()) else { return false };
+    let mctx = std::rc::Rc::new(MonitorPanelCtx { server: ctx.server.clone(), conn: ctx.conn.clone(), section: sec.raw.clone(), can_manage: ctx.can_manage(), prod: ctx.conn.is_prod() });
+    let w = f(mctx);
+    util::clear_box(root);
+    w.set_vexpand(true);
+    w.set_hexpand(true);
+    root.append(&w);
+    poll.loaded.set(true);
+    poll.stopped.set(true);
+    true
 }
 
 // ---------- 表格分区 ----------
@@ -207,6 +228,9 @@ impl GenericTablePane {
                 p.load();
             }
         });
+        if attach_driver_panel(&p.root, &p.ctx, &p.sec, &p.poll) {
+            return p;
+        }
         watch_mapped(p.root.upcast_ref(), &p, |p| &p.poll, |p| p.load(), true);
         p
     }
@@ -335,6 +359,9 @@ impl GenericKvPane {
                 p.load();
             }
         });
+        if attach_driver_panel(&p.root, &p.ctx, &p.sec, &p.poll) {
+            return p;
+        }
         watch_mapped(p.root.upcast_ref(), &p, |p| &p.poll, |p| p.load(), false);
         p
     }
@@ -456,6 +483,9 @@ impl GenericMetricsPane {
         let interval = sec.refresh_sec.max(1);
         let interval = if sec.refresh_sec == 0 { 5 } else { interval };
         let p = Rc::new(GenericMetricsPane { root, ctx, sec, stack, err, updated, groups, cards, all, points: RefCell::new(Vec::new()), prev: RefCell::new(None), poll: Poll::new(interval) });
+        if attach_driver_panel(&p.root, &p.ctx, &p.sec, &p.poll) {
+            return p;
+        }
         watch_mapped(p.root.upcast_ref(), &p, |p| &p.poll, |p| p.load(), true);
         p
     }

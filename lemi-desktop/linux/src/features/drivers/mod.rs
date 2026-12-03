@@ -25,7 +25,8 @@ use crate::core::model::Conn;
 #[derive(Clone)]
 pub struct MenuItem {
     pub label: String,
-    /// 图标名（网页版图标集），可空
+    /// 图标名（网页版图标集），可空；GTK 的弹出菜单（gio::Menu）不显示图标，保留与网页版、Windows 端一致
+    #[allow(dead_code)]
     pub icon: &'static str,
     /// 危险动作（红色、放在最后一组）
     pub danger: bool,
@@ -49,7 +50,8 @@ pub struct NodeCtx {
     pub node: Value,
     /// 用户能写这个连接（不是只读连接、也不是只读成员）
     pub can_write: bool,
-    /// 用户是连接管理者
+    /// 用户是连接管理者（契约字段，驱动按需使用）
+    #[allow(dead_code)]
     pub can_manage: bool,
     /// 动作完成后刷新节点所在的层与节点的下一层
     pub refresh: Rc<dyn Fn()>,
@@ -120,6 +122,8 @@ pub struct StructureCtx {
 pub struct DataViewCtx {
     pub server: String,
     pub conn: Conn,
+    /// 契约字段（目前只有 PostgreSQL 有 catalog，没有驱动数据视图用到）
+    #[allow(dead_code)]
     pub catalog: String,
     pub db: String,
     pub table: String,
@@ -157,10 +161,6 @@ pub struct ActionField {
 }
 
 impl ActionField {
-    pub fn text(key: &str) -> Self {
-        ActionField { key: key.into(), kind: "text".into(), ..Default::default() }
-    }
-
     /// 通用的参数字段（同网页版 actionFields，参数约定见 docs/drivers.md §12.8）。
     pub fn generic(action: &str, node: &Value) -> Vec<ActionField> {
         let r = node.get("ref").cloned().unwrap_or(Value::Null);

@@ -2,6 +2,7 @@
 //! （`grid.copy`）、从表格软件粘贴（`grid.parse_paste`）、右键菜单、表头菜单、值面板、外键跳转，
 //! 以及提交前的变更集（`grid.changeset`）。表格页、控制台结果、智能体结果表都用它。
 
+pub mod cells;
 pub mod model;
 pub mod view;
 
@@ -15,6 +16,7 @@ use gtk::{gio, glib};
 use serde_json::{json, Value};
 
 use self::model::{Col, GridModel};
+use crate::features::drivers::MenuItem;
 use self::view::{GridEvent, GridView};
 use crate::core::model::ResultColumn;
 use crate::core::rpc::{call, RpcError};
@@ -33,6 +35,8 @@ struct GridCtx {
     table: String,
     /// 表结构（TableInfo）：外键、被引用、可空、枚举、生成列
     info: Value,
+    /// 数据模型：relational（空）/ document / keyvalue / search（非关系库的结果按文档处理）
+    model: String,
 }
 
 #[derive(Default)]
@@ -44,6 +48,8 @@ struct Hooks {
     selection: Option<Rc<dyn Fn()>>,
     open_table: Option<Rc<dyn Fn(String, String, String)>>,
     load_full: Option<LoadFull>,
+    /// 行右键菜单的追加项（驱动的行菜单、整篇文档）：参数为数据行号
+    extra_menu: Option<Rc<dyn Fn(usize) -> Vec<MenuItem>>>,
 }
 
 pub struct DataGrid {
@@ -98,7 +104,33 @@ impl DataGrid {
     pub fn set_data(&self, cols: &[ResultColumn], rows: Vec<Vec<Value>>, editable: bool, key_cols: Vec<String>) {
         let mut cs: Vec<Col> = cols.iter().map(Col::from_result).collect();
         self.apply_info(&mut cs);
-        self.view.set_model(GridModel::new(cs, rows, editable, key_cols));
+        let mut m = GridModel::new(cs, rows, editable, key_cols);
+        m.model = self.ctx.borrow().model.clone();
+        self.view.set_model(m);
+    }
+
+    /// 数据模型（relational / document / keyvalue / search）：文档类结果的编辑、复制、筛选与值面板按文档处理。
+    /// 在 `set_data` 之前调用。
+    pub fn set_data_model(&self, model: &str) {
+        let model = if model == "relational" { String::new() } else { model.to_string() };
+        self.ctx.borrow_mut().model = model.clone();
+        self.view.model_mut().model = model;
+    }
+
+    /// 文档类结果（非关系库）。
+    pub fn doc_mode(&self) -> bool {
+        self.view.model().doc_mode()
+    }
+
+    /// 行右键菜单的追加项（参数为数据行号；新行不追加）。
+    pub fn set_extra_menu(&self, f: Rc<dyn Fn(usize) -> Vec<MenuItem>>) {
+        self.hooks.borrow_mut().extra_menu = Some(f);
+    }
+
+    /// 结果的列与原始行（不含未提交的修改）。
+    pub fn data_snapshot(&self) -> (Vec<ResultColumn>, Vec<Vec<Value>>) {
+        let m = self.view.model();
+        (m.cols.iter().map(|c| c.raw.clone()).collect(), m.rows.clone())
     }
 
     pub fn append_rows(&self, rows: Vec<Vec<Value>>) {
@@ -255,6 +287,18 @@ impl DataGrid {
     pub fn copy(self: &Rc<Self>, format: &str) {
         let (rows, cols) = self.view.selected_matrix();
         if rows.is_empty() || cols.is_empty() {
+            return;
+        }
+        // 文档类结果的 JSON：按字段还原成文档（$json 展开、$ext 写成 Extended JSON、没有的字段省略）
+        if format == "json" && self.doc_mode() {
+            let text = {
+                let m = self.view.model();
+                let names: Vec<String> = cols.iter().map(|c| m.cols[*c].origin.clone()).collect();
+                let data: Vec<Vec<Value>> = rows.iter().map(|r| cols.iter().map(|c| m.value(*r, *c).cloned().unwrap_or(Value::Null)).collect()).collect();
+                cells::docs_json(&names, &data)
+            };
+            util::copy_text(&text);
+            util::toast_info(&trf!("grid.copied", n = rows.len()));
             return;
         }
         let params = {
@@ -473,8 +517,11 @@ impl DataGrid {
         let m = self.view.model();
         let editable = m.editable;
         let has_rows = m.total() > 0;
+        let doc = m.doc_mode();
+        let model = m.model.clone();
+        let n0 = m.n0();
         let focus = self.view.focus_data();
-        let col_editable = focus.map(|(_, c)| m.col_editable(c)).unwrap_or(false);
+        let col_editable = focus.map(|(r, c)| m.cell_editable(r, c)).unwrap_or(false);
         let edited = focus.map(|(r, c)| m.is_edited(r, c)).unwrap_or(false);
         let deleted_row = focus.map(|(r, _)| m.deleted.contains(&r)).unwrap_or(false);
         drop(m);
@@ -482,7 +529,13 @@ impl DataGrid {
         let sec1 = gio::Menu::new();
         sec1.append_item(&item_accel(&tr("grid.copy"), "grid.copy", "<Control>c"));
         let copy_as = gio::Menu::new();
-        for (fmt, label) in [("csv", "CSV".to_string()), ("json", "JSON".to_string()), ("insert", "INSERT".to_string()), ("update", "UPDATE".to_string()), ("markdown", "Markdown".to_string()), ("where", tr("grid.copyWhere"))] {
+        // 文档类结果没有 SQL 的 INSERT / UPDATE / WHERE
+        let formats: Vec<(&str, String)> = if doc {
+            vec![("csv", "CSV".to_string()), ("json", "JSON".to_string()), ("markdown", "Markdown".to_string())]
+        } else {
+            vec![("csv", "CSV".to_string()), ("json", "JSON".to_string()), ("insert", "INSERT".to_string()), ("update", "UPDATE".to_string()), ("markdown", "Markdown".to_string()), ("where", tr("grid.copyWhere"))]
+        };
+        for (fmt, label) in formats {
             let it = gio::MenuItem::new(Some(&label), None);
             it.set_action_and_target_value(Some("grid.copy-as"), Some(&fmt.to_variant()));
             copy_as.append_item(&it);
@@ -491,10 +544,29 @@ impl DataGrid {
         menu.append_section(None, &sec1);
         if has_rows && focus.is_some() {
             let sec2 = gio::Menu::new();
-            if self.hooks.borrow().filter.is_some() {
+            // 键值库（Redis 键视图）没有筛选条件
+            if self.hooks.borrow().filter.is_some() && model != "keyvalue" {
                 sec2.append(Some(&tr("grid.filterBy")), Some("grid.filter"));
             }
             sec2.append(Some(&tr("grid.viewValue")), Some("grid.view-value"));
+            // 驱动的行菜单、整篇文档（只对原有的行）
+            let extra = match (self.hooks.borrow().extra_menu.clone(), focus) {
+                (Some(f), Some((r, _))) if r < n0 => f(r),
+                _ => Vec::new(),
+            };
+            if !extra.is_empty() {
+                let group = gio::SimpleActionGroup::new();
+                for (i, it) in extra.iter().enumerate() {
+                    let name = format!("x{i}");
+                    let a = gio::SimpleAction::new(&name, None);
+                    a.set_enabled(it.sensitive);
+                    let run = it.run.clone();
+                    a.connect_activate(move |_, _| run());
+                    group.add_action(&a);
+                    sec2.append(Some(&it.label), Some(&format!("gridx.{name}")));
+                }
+                self.view.insert_action_group("gridx", Some(&group));
+            }
             menu.append_section(None, &sec2);
         }
         if editable {
@@ -504,7 +576,12 @@ impl DataGrid {
             }
             sec3.append_item(&item_accel(&tr("grid.paste"), "grid.paste", "<Control>v"));
             sec3.append_item(&item_accel(&tr("grid.setNull"), "grid.set-null", "Delete"));
-            sec3.append(Some(&tr("grid.setDefault")), Some("grid.set-default"));
+            // 关系库：置为默认值；文档：删除字段（键值库的行不是文档，没有这一项）
+            if !doc {
+                sec3.append(Some(&tr("grid.setDefault")), Some("grid.set-default"));
+            } else if model != "keyvalue" {
+                sec3.append(Some(&tr("grid.deleteField")), Some("grid.set-default"));
+            }
             if edited {
                 sec3.append(Some(&tr("grid.revertCell")), Some("grid.revert"));
             }
@@ -660,10 +737,24 @@ impl DataGrid {
     /// 按当前单元格的值筛选（WHERE 片段由核心生成）。
     fn filter_by_cell(self: &Rc<Self>) {
         let Some((r, c)) = self.view.focus_data() else { return };
-        let (col, v) = {
+        let (col, v, name, model) = {
             let m = self.view.model();
-            (serde_json::to_value(&m.cols[c].raw).unwrap_or(Value::Null), m.value(r, c).cloned().unwrap_or(Value::Null))
+            (serde_json::to_value(&m.cols[c].raw).unwrap_or(Value::Null), m.value(r, c).cloned().unwrap_or(Value::Null), m.cols[c].origin.clone(), m.model.clone())
         };
+        // 非关系库的条件按数据模型的写法（文档：过滤器 JSON；搜索：query string）
+        let local = match model.as_str() {
+            "document" => Some(cells::doc_filter_for(&name, &v)),
+            "search" => Some(cells::search_filter_for(&name, &v)),
+            "keyvalue" => return,
+            _ => None,
+        };
+        if let Some(cond) = local {
+            let cb = self.hooks.borrow().filter.clone();
+            if let Some(f) = cb {
+                f(cond);
+            }
+            return;
+        }
         let (dialect, language) = {
             let c = self.ctx.borrow();
             (c.dialect.clone(), c.language.clone())
@@ -683,11 +774,11 @@ impl DataGrid {
 
     /// 值面板：查看 / 编辑单个单元格的完整值。
     pub fn open_value(self: &Rc<Self>, r: usize, c: usize) {
-        let (col, v, editable) = {
+        let (col, v, editable, doc) = {
             let m = self.view.model();
             let Some(col) = m.cols.get(c).cloned() else { return };
             let deleted = m.deleted.contains(&r);
-            (col, m.value(r, c).cloned().unwrap_or(Value::Null), m.col_editable(c) && !deleted)
+            (col, m.value(r, c).cloned().unwrap_or(Value::Null), m.cell_editable(r, c) && !deleted, m.doc_mode() && m.model != "keyvalue")
         };
         let loader: Option<Pin<Box<dyn Future<Output = Result<Value, RpcError>>>>> = if r < self.view.model().n0() {
             self.hooks.borrow().load_full.clone().map(|f| f(r, c))
@@ -697,7 +788,7 @@ impl DataGrid {
         let me = self.clone();
         let parent = util::root_window(&self.root);
         glib::spawn_future_local(async move {
-            if let Some(newv) = crate::widgets::value_panel::open(parent.as_ref(), &col, v, editable, loader).await {
+            if let Some(newv) = crate::widgets::value_panel::open_ex(parent.as_ref(), &col, v, editable, loader, doc).await {
                 me.view.set_value(r, c, newv);
             }
         });

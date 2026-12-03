@@ -1,6 +1,10 @@
-//! 表格标签（与网页版 TableView 一致）：打开一张表的数据，WHERE / ORDER BY 筛选（带补全）、分页、精确计数，
-//! 像 Excel 一样编辑后一次提交（`grid.changeset` → `/data/apply`），提交前可以看将执行的 SQL；
+//! 表格标签（与网页版 TableView 一致）：打开一张表的数据，筛选（带补全）、分页、精确计数，
+//! 像 Excel 一样编辑后一次提交（`grid.changeset` → `/data/apply`），提交前可以看将执行的语句；
 //! 生产库提交前确认；外键跳转；导出、导入、设计表、DDL、在控制台打开。
+//! 非关系库（docs/drivers.md §5）：筛选与排序按数据模型解释（文档：过滤器 / 排序 JSON 与投影；搜索：Query DSL 或 query string；
+//! 键值：没有筛选），响应里没有 TableInfo；有 cursor 时按 cursor 翻页；Redis 键在表格上方显示键信息；修改不在同一事务里时
+//! 预览与报错都会标出；文档结果可切换「表格 / JSON / 树」；行菜单追加驱动登记的项；工具栏的结构按钮打开结构标签。
+//! 驱动登记了数据视图（DriverUi.data_view，例如 Redis 键视图）时 `open` 改开驱动的视图标签。
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -17,8 +21,11 @@ use crate::core::ctx::ctx;
 use crate::core::model::{Conn, QueryResult};
 use crate::core::rpc::call;
 use crate::core::tr;
+use crate::features::drivers::hosts::docview::{self, DocResultView};
+use crate::features::drivers::hosts::{dataview, nav};
+use crate::features::drivers::{self, MenuItem, RowCtx};
 use crate::trf;
-use crate::widgets::grid::DataGrid;
+use crate::widgets::grid::{cells, DataGrid};
 use crate::widgets::sql_editor::SqlEditor;
 use crate::widgets::{dialogs, util};
 
@@ -35,14 +42,26 @@ pub struct TablePage {
     pub root: gtk::Box,
     server: String,
     conn: Conn,
+    /// 数据库（只有 PostgreSQL 用）
+    catalog: String,
     db: String,
     table: String,
+    /// relational | document | keyvalue | search
+    model: String,
+    language: String,
     grid: Rc<DataGrid>,
+    view: Rc<DocResultView>,
     where_e: Rc<FragmentEntry>,
     order_e: Rc<FragmentEntry>,
+    /// 文档库的投影（只取哪些字段）
+    proj_e: Option<Rc<FragmentEntry>>,
     sort: RefCell<Option<(String, bool)>>,
     limit: Cell<i64>,
     offset: Cell<i64>,
+    /// 非关系库按 cursor 翻页：当前页的 cursor、之前各页的 cursor（上一页时弹出）、下一页的 cursor
+    cursor: RefCell<String>,
+    cursor_stack: RefCell<Vec<String>>,
+    next_cursor: RefCell<String>,
     result: RefCell<Option<QueryResult>>,
     info: RefCell<Value>,
     loading: Cell<bool>,
@@ -65,13 +84,29 @@ pub struct TablePage {
     spinner: gtk::Spinner,
     design_btn: gtk::Button,
     import_btn: gtk::Button,
+    key_bar: gtk::Box,
     me: RefCell<Weak<TablePage>>,
 }
 
-/// 打开表格标签；同一张表已有标签时激活它（并按给定的条件刷新）。
+/// 表格标签的键（没有 catalog 时与旧版一致，智能体工具按它找已开的标签）。
+pub fn table_key(server: &str, conn: &Conn, catalog: &str, db: &str, table: &str) -> String {
+    if catalog.is_empty() {
+        format!("table:{server}:{}:{db}:{table}", conn.id)
+    } else {
+        format!("table:{server}:{}:{db}:{table}@{catalog}", conn.id)
+    }
+}
+
+/// 打开表格标签；同一张表已有标签时激活它（并按给定的条件刷新）。`params` 里可带 catalog、where、order_by、projection、limit、columns。
+/// 连接的驱动登记了数据视图（例如 Redis 键视图）时改开驱动的视图标签，返回 None。
 pub fn open(server: &str, conn: &Conn, db: &str, table: &str, params: &Value, from_ai: bool) -> Option<Rc<TablePage>> {
+    let catalog = api::s(params, "catalog").to_string();
+    if dataview::has_view(conn) {
+        dataview::open(server, conn, &catalog, db, table, from_ai);
+        return None;
+    }
     let wb = crate::app::workbench()?;
-    let key = format!("table:{server}:{}:{db}:{table}", conn.id);
+    let key = table_key(server, conn, &catalog, db, table);
     if let Some(ex) = wb.find_key(&key) {
         wb.open(&key, ex.page.clone(), from_ai, true);
         let page = ex.page.as_any().downcast_ref::<TablePage>().and_then(|p| p.me.borrow().upgrade())?;
@@ -90,10 +125,22 @@ pub fn open(server: &str, conn: &Conn, db: &str, table: &str, params: &Value, fr
     Some(page)
 }
 
+/// 筛选输入框的标签与占位（按数据模型；示例里的花括号不能写进词条，作为参数传入）。
+fn filter_ui(model: &str) -> (String, String, String, String) {
+    match model {
+        "document" => (tr("table.kw.filter"), tr("table.kw.sort"), trf!("table.examplePh", example = r#"{"age": {"$gt": 18}}"#), trf!("table.exampleShort", example = r#"{"age": -1}"#)),
+        "search" => (tr("table.kw.query"), tr("table.kw.sort"), trf!("table.esWherePh", example = "status:paid AND amount:>100"), trf!("table.exampleShort", example = "created_at:desc")),
+        _ => ("WHERE".into(), "ORDER BY".into(), tr("table.wherePh"), String::new()),
+    }
+}
+
 impl TablePage {
     pub fn new(server: &str, conn: &Conn, db: &str, table: &str, params: &Value) -> Rc<Self> {
         let root = util::vbox(0);
-        let language = ctx().driver(server, &conn.driver).map(|d| d.language()).unwrap_or_else(|| format!("sql:{}", conn.driver));
+        let catalog = api::s(params, "catalog").to_string();
+        let language = nav::language_of(server, conn);
+        let model = nav::model_of(server, conn);
+        let relational = model == "relational";
         // 工具栏
         let bar = util::hbox(2);
         bar.add_css_class("lemi-toolbar");
@@ -103,7 +150,7 @@ impl TablePage {
         let add = util::icon_button("row-add", &tr("grid.addRow"));
         let del = util::icon_button("row-remove", &tr("grid.deleteRows"));
         let revert = util::icon_button("undo", &tr("table.revertAll"));
-        let preview = util::icon_button("code", &tr("table.previewSQL"));
+        let preview = util::icon_button("code", &tr(if relational { "table.previewSQL" } else { "table.previewCmd" }));
         let submit_btn = util::button(Some("check"), &tr("table.submit"));
         submit_btn.set_sensitive(false);
         edit_box.append(&gtk::Separator::new(gtk::Orientation::Vertical));
@@ -127,36 +174,66 @@ impl TablePage {
         let import_btn = util::icon_button("upload", &tr("table.import"));
         let design_btn = util::icon_button("columns", &tr("table.design"));
         let ddl = util::icon_button("code", &tr("table.ddl"));
+        let structure = util::icon_button("columns", &tr("structure.title"));
         let console = util::icon_button("terminal", &tr("table.openConsole"));
-        for w in [export.upcast_ref::<gtk::Widget>(), import_btn.upcast_ref(), design_btn.upcast_ref(), ddl.upcast_ref(), console.upcast_ref()] {
+        for w in [export.upcast_ref::<gtk::Widget>(), import_btn.upcast_ref(), design_btn.upcast_ref(), ddl.upcast_ref(), structure.upcast_ref(), console.upcast_ref()] {
             bar.append(w);
         }
+        // 关系库：设计表与 DDL；非关系库：结构标签
+        ddl.set_visible(relational);
+        design_btn.set_visible(relational);
+        structure.set_visible(!relational);
+        import_btn.set_visible(model != "keyvalue" && conn.can_write());
         root.append(&bar);
-        // 筛选
+        // 筛选（键值库没有）
         let filters = util::hbox(8);
         filters.add_css_class("lemi-filterbar");
-        let where_e = FragmentEntry::new("WHERE", &tr("table.wherePh"), server, &conn.id, db, &language, &format!("SELECT * FROM {} WHERE ", quote_ident(table, &conn.driver)));
-        let order_e = FragmentEntry::new("ORDER BY", "", server, &conn.id, db, &language, &format!("SELECT * FROM {} ORDER BY ", quote_ident(table, &conn.driver)));
+        let (wkw, okw, wph, oph) = filter_ui(&model);
+        // 补全只对 SQL：按「SELECT * FROM 表 WHERE …」请求 lang.complete
+        let comp_lang = if relational { language.clone() } else { String::new() };
+        let where_e = FragmentEntry::new(&wkw, &wph, server, &conn.id, db, &comp_lang, &format!("SELECT * FROM {} WHERE ", quote_ident(table, &conn.driver)));
+        let order_e = FragmentEntry::new(&okw, &oph, server, &conn.id, db, &comp_lang, &format!("SELECT * FROM {} ORDER BY ", quote_ident(table, &conn.driver)));
         where_e.root.set_hexpand(true);
         order_e.root.set_hexpand(true);
         filters.append(&where_e.root);
         filters.append(&order_e.root);
+        let proj_e = if model == "document" {
+            let e = FragmentEntry::new(&tr("table.kw.projection"), &trf!("table.exampleShort", example = r#"{"name": 1, "age": 1}"#), server, &conn.id, db, "", "");
+            e.root.set_hexpand(true);
+            filters.append(&e.root);
+            e.set_text(api::s(params, "projection"));
+            Some(e)
+        } else {
+            None
+        };
+        filters.set_visible(model != "keyvalue");
         root.append(&filters);
-        // 主体
+        // 键信息条（Redis 键在表格上方显示类型、TTL、编码、内存、长度）
+        let key_bar = util::hbox(14);
+        key_bar.add_css_class("lemi-keybar");
+        key_bar.set_visible(false);
+        root.append(&key_bar);
+        // 主体：数据表格（文档结果可切换 JSON / 树）
         let grid = DataGrid::new();
-        let language = ctx().driver(server, &conn.driver).map(|d| d.language()).unwrap_or_else(|| format!("sql:{}", conn.driver));
         grid.set_context(&conn.driver, &language, db, table);
+        grid.set_data_model(&model);
+        let doc_mode0 = match api::s(params, "doc_view") {
+            "" => docview::default_view(&language),
+            m => m.to_string(),
+        };
+        let view = DocResultView::new(grid.clone(), &doc_mode0);
         let err_box = util::message_box("error", "");
         err_box.set_visible(false);
         util::margin(&err_box, 12);
         root.append(&err_box);
-        root.append(&grid.root);
+        root.append(&view.root);
         // 状态栏
         let status = util::hbox(6);
         status.add_css_class("lemi-resultbar");
         let status_range = util::label("");
         let status_total = gtk::Button::with_label(&tr("table.count"));
         status_total.add_css_class("flat");
+        status_total.set_visible(model != "keyvalue");
         let status_dur = util::muted_line("");
         let status_pending = util::label("");
         status_pending.add_css_class("lemi-warning");
@@ -187,14 +264,22 @@ impl TablePage {
             root,
             server: server.to_string(),
             conn: conn.clone(),
+            catalog,
             db: db.to_string(),
             table: table.to_string(),
+            model: model.clone(),
+            language,
             grid: grid.clone(),
+            view: view.clone(),
             where_e: where_e.clone(),
             order_e: order_e.clone(),
+            proj_e: proj_e.clone(),
             sort: RefCell::new(None),
             limit: Cell::new(limit0),
             offset: Cell::new(0),
+            cursor: RefCell::new(String::new()),
+            cursor_stack: RefCell::new(Vec::new()),
+            next_cursor: RefCell::new(String::new()),
             result: RefCell::new(None),
             info: RefCell::new(Value::Null),
             loading: Cell::new(false),
@@ -216,6 +301,7 @@ impl TablePage {
             spinner,
             design_btn: design_btn.clone(),
             import_btn: import_btn.clone(),
+            key_bar,
             me: RefCell::new(Weak::new()),
         });
         page.me.replace(Rc::downgrade(&page));
@@ -267,10 +353,21 @@ impl TablePage {
         prev.connect_clicked(move |_| f8());
         let f9 = act(|p| p.page(1));
         next.connect_clicked(move |_| f9());
-        let f10 = act(|p| crate::features::dataio::export_dialog(&p.server, &p.conn, &p.db, Some(&p.table), &p.where_e.text(), &p.effective_order(), None));
+        let f10 = act(|p| {
+            let o = crate::features::dataio::ExportOpts {
+                catalog: p.catalog.clone(),
+                db: p.db.clone(),
+                table: Some(p.table.clone()),
+                where_: p.where_e.text(),
+                order_by: p.effective_order(),
+                projection: p.projection(),
+                ..Default::default()
+            };
+            crate::features::dataio::export_dialog_ex(&p.server, &p.conn, o);
+        });
         export.connect_clicked(move |_| f10());
         let f11 = act(|p| {
-            crate::features::dataio::import_dialog(&p.server, &p.conn, &p.db, &p.table);
+            crate::features::dataio::import_dialog_cat(&p.server, &p.conn, &p.catalog, &p.db, &p.table);
         });
         import_btn.connect_clicked(move |_| f11());
         let f12 = act(|p| crate::features::designer::open(&p.server, &p.conn, &p.db, &p.table));
@@ -280,11 +377,9 @@ impl TablePage {
             crate::features::ddl::open(&p.server, &p.conn, &p.db, kind, &p.table);
         });
         ddl.connect_clicked(move |_| f13());
-        let f14 = act(|p| {
-            let w = p.where_e.text();
-            let sql = format!("SELECT * FROM {}{};", quote_ident(&p.table, &p.conn.driver), if w.trim().is_empty() { String::new() } else { format!(" WHERE {w}") });
-            crate::features::console::open(&p.server, &p.conn, &p.db, &sql, false);
-        });
+        let f15 = act(|p| crate::features::drivers::hosts::open_structure(&p.server, &p.conn, &p.catalog, &p.db, &p.table, ""));
+        structure.connect_clicked(move |_| f15());
+        let f14 = act(|p| p.open_console());
         console.connect_clicked(move |_| f14());
         {
             let w = Rc::downgrade(&page);
@@ -296,7 +391,11 @@ impl TablePage {
                 }
             });
         }
-        for e in [&where_e, &order_e] {
+        let mut entries = vec![where_e.clone(), order_e.clone()];
+        if let Some(e) = &proj_e {
+            entries.push(e.clone());
+        }
+        for e in entries {
             let w = Rc::downgrade(&page);
             e.connect_activate(move || {
                 if let Some(p) = w.upgrade() {
@@ -312,36 +411,47 @@ impl TablePage {
                 crate::app::refresh_tabs();
             }
         });
-        let w = Rc::downgrade(&page);
-        grid.connect_sort(move |col, dir| {
-            if let Some(p) = w.upgrade() {
-                p.order_e.set_text("");
-                p.sort.replace(dir.map(|d| (col.clone(), d)));
-                p.grid.set_sort(p.sort.borrow().clone());
-                p.reload(false);
-            }
-        });
-        let w = Rc::downgrade(&page);
-        grid.connect_filter(move |cond| {
-            if let Some(p) = w.upgrade() {
-                let cur = p.where_e.text();
-                let nw = if cur.trim().is_empty() { cond } else { format!("({}) AND {cond}", cur.trim()) };
-                p.where_e.set_text(&nw);
-                p.reload(false);
-            }
-        });
+        // 键值库（Redis 键视图）没有排序与筛选
+        if model != "keyvalue" {
+            let w = Rc::downgrade(&page);
+            grid.connect_sort(move |col, dir| {
+                if let Some(p) = w.upgrade() {
+                    p.order_e.set_text("");
+                    p.sort.replace(dir.map(|d| (col.clone(), d)));
+                    p.grid.set_sort(p.sort.borrow().clone());
+                    p.reload(false);
+                }
+            });
+            let w = Rc::downgrade(&page);
+            grid.connect_filter(move |cond| {
+                if let Some(p) = w.upgrade() {
+                    let nw = cells::merge_filter(&p.model, &p.where_e.text(), &cond);
+                    p.where_e.set_text(&nw);
+                    p.reload(false);
+                }
+            });
+        }
         let w = Rc::downgrade(&page);
         grid.connect_submit(move || {
             if let Some(p) = w.upgrade() {
                 glib::spawn_future_local(async move { p.apply(false).await });
             }
         });
-        let w = Rc::downgrade(&page);
-        grid.connect_open_table(move |db, table, wh| {
-            if let Some(p) = w.upgrade() {
-                open(&p.server, &p.conn, &db, &table, &json!({"where": wh}), false);
-            }
-        });
+        if relational {
+            let w = Rc::downgrade(&page);
+            grid.connect_open_table(move |db, table, wh| {
+                if let Some(p) = w.upgrade() {
+                    let mut params = json!({"where": wh});
+                    if !p.catalog.is_empty() {
+                        params["catalog"] = json!(p.catalog);
+                    }
+                    open(&p.server, &p.conn, &db, &table, &params, false);
+                }
+            });
+        } else {
+            let w = Rc::downgrade(&page);
+            grid.set_extra_menu(Rc::new(move |row| w.upgrade().map(|p| p.row_menu(row)).unwrap_or_default()));
+        }
         let w = Rc::downgrade(&page);
         grid.set_load_full(Rc::new(move |r, c| {
             let w = w.clone();
@@ -354,15 +464,49 @@ impl TablePage {
         page
     }
 
+    fn relational(&self) -> bool {
+        self.model == "relational"
+    }
+
+    fn projection(&self) -> String {
+        if self.model == "document" {
+            self.proj_e.as_ref().map(|e| e.text()).unwrap_or_default()
+        } else {
+            String::new()
+        }
+    }
+
+    /// 表头点排序生成的排序条件：关系库为 SQL，文档库为排序 JSON，搜索库为 字段:asc。
+    fn sort_text(&self) -> String {
+        let Some((c, desc)) = self.sort.borrow().clone() else { return String::new() };
+        match self.model.as_str() {
+            "relational" => format!("{} {}", quote_ident(&c, &self.conn.driver), if desc { "DESC" } else { "ASC" }),
+            "document" => {
+                let mut m = serde_json::Map::new();
+                m.insert(c, json!(if desc { -1 } else { 1 }));
+                Value::Object(m).to_string()
+            }
+            _ => format!("{c}:{}", if desc { "desc" } else { "asc" }),
+        }
+    }
+
     fn effective_order(&self) -> String {
         let o = self.order_e.text();
         if !o.trim().is_empty() {
             return o.trim().to_string();
         }
-        match &*self.sort.borrow() {
-            Some((c, desc)) => format!("{} {}", quote_ident(c, &self.conn.driver), if *desc { "DESC" } else { "ASC" }),
-            None => String::new(),
-        }
+        self.sort_text()
+    }
+
+    /// 在控制台打开：关系库生成 SELECT；非关系库用查询语言登记的浏览模板，没有时打开空白控制台。
+    fn open_console(&self) {
+        let w = self.where_e.text();
+        let sql = if self.relational() {
+            format!("SELECT * FROM {}{};", quote_ident(&self.table, &self.conn.driver), if w.trim().is_empty() { String::new() } else { format!(" WHERE {w}") })
+        } else {
+            drivers::language(&self.language).and_then(|l| l.browse_template).map(|f| f(&self.table, w.trim())).unwrap_or_default()
+        };
+        crate::features::console::open_cat(&self.server, &self.conn, &self.catalog, &self.db, &sql, false);
     }
 
     /// 重新加载（有未提交的修改时先确认）。`keep_offset` 保留当前页。
@@ -382,13 +526,28 @@ impl TablePage {
         }
         if !keep_offset {
             self.offset.set(0);
+            self.cursor.replace(String::new());
+            self.cursor_stack.borrow_mut().clear();
         }
         let seq = self.seq.get() + 1;
         self.seq.set(seq);
         self.loading.set(true);
         self.spinner.start();
         self.spinner.set_visible(true);
-        let body = json!({"db": self.db, "table": self.table, "where": self.where_e.text().trim(), "order_by": self.effective_order(), "limit": self.limit.get(), "offset": self.offset.get()});
+        let mut body = json!({"db": self.db, "table": self.table, "where": self.where_e.text().trim(), "order_by": self.effective_order(), "limit": self.limit.get(), "offset": self.offset.get()});
+        if !self.catalog.is_empty() {
+            body["catalog"] = json!(self.catalog);
+        }
+        if !self.relational() {
+            let proj = self.projection();
+            if !proj.trim().is_empty() {
+                body["projection"] = json!(proj.trim());
+            }
+            let cur = self.cursor.borrow().clone();
+            if !cur.is_empty() {
+                body["cursor"] = json!(cur);
+            }
+        }
         let r = api::post(&self.server, &format!("/connections/{}/data/query", api::enc(&self.conn.id)), body).await;
         if seq != self.seq.get() {
             return;
@@ -397,43 +556,86 @@ impl TablePage {
         self.spinner.stop();
         self.spinner.set_visible(false);
         match r {
-            Ok(v) => {
-                let res: QueryResult = serde_json::from_value(v.get("result").cloned().unwrap_or(Value::Null)).unwrap_or_default();
-                let info = v.get("table").cloned().unwrap_or(Value::Null);
-                self.error.replace(String::new());
-                self.err_box.set_visible(false);
-                self.grid.root.set_visible(true);
-                self.grid.set_table_info(&info);
-                let key = {
-                    let k = res.editable_key();
-                    if k.is_empty() {
-                        info.get("key").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
-                    } else {
-                        k
-                    }
-                };
-                self.grid.set_row_offset(self.offset.get() as usize);
-                self.grid.set_data(&res.columns, res.rows.clone(), res.editable_ok(), key);
-                self.grid.set_sort(self.sort.borrow().clone());
-                let editable = res.editable_ok();
-                let is_view = info.get("kind").and_then(Value::as_str) == Some("view");
-                self.edit_box.set_visible(editable);
-                self.ro_badge.set_visible(!editable);
-                self.ro_badge.set_tooltip_text(Some(&res.editable_reason()));
-                let has_ddl = ctx().driver(&self.server, &self.conn.driver).map(|d| d.has_cap("ddl")).unwrap_or(true);
-                self.design_btn.set_visible(has_ddl && !is_view);
-                self.import_btn.set_visible(!is_view && self.conn.can_write());
-                self.info.replace(info);
-                self.result.replace(Some(res));
-            }
+            Ok(v) => self.apply_response(&v),
             Err(e) => {
                 self.error.replace(e.text());
                 self.err_box.set_text(&e.text());
                 self.err_box.set_visible(true);
-                self.grid.root.set_visible(false);
+                self.view.root.set_visible(false);
             }
         }
         self.render_status();
+    }
+
+    /// 装入 /data/query 的响应（自测直接喂写死的响应）。
+    pub fn apply_response(&self, v: &Value) {
+        let res: QueryResult = serde_json::from_value(v.get("result").cloned().unwrap_or(Value::Null)).unwrap_or_default();
+        let info = v.get("table").cloned().unwrap_or(Value::Null);
+        self.next_cursor.replace(v.get("result").map(|r| api::s(r, "cursor").to_string()).unwrap_or_default());
+        self.error.replace(String::new());
+        self.err_box.set_visible(false);
+        self.view.root.set_visible(true);
+        self.grid.set_table_info(&info);
+        let key = {
+            let k = res.editable_key();
+            if k.is_empty() {
+                info.get("key").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
+            } else {
+                k
+            }
+        };
+        self.grid.set_row_offset(self.offset.get() as usize);
+        self.grid.set_data(&res.columns, res.rows.clone(), res.editable_ok(), key);
+        self.grid.set_sort(self.sort.borrow().clone());
+        self.view.set_document(res.model == "document" || self.model == "document");
+        let editable = res.editable_ok();
+        let is_view = info.get("kind").and_then(Value::as_str) == Some("view");
+        self.edit_box.set_visible(editable);
+        self.ro_badge.set_visible(!editable);
+        self.ro_badge.set_tooltip_text(Some(&res.editable_reason()));
+        if self.relational() {
+            let has_ddl = ctx().driver(&self.server, &self.conn.driver).map(|d| d.has_cap("ddl")).unwrap_or(true);
+            self.design_btn.set_visible(has_ddl && !is_view);
+            self.import_btn.set_visible(!is_view && self.conn.can_write());
+        }
+        self.render_key_info(v.get("key_info"));
+        self.info.replace(info);
+        self.result.replace(Some(res));
+        self.render_status();
+    }
+
+    /// 键信息条（Redis 键）：类型、TTL、编码、内存、长度与驱动给的其他信息。
+    fn render_key_info(&self, k: Option<&Value>) {
+        util::clear_box(&self.key_bar);
+        let Some(k) = k.filter(|k| k.is_object()) else {
+            self.key_bar.set_visible(false);
+            return;
+        };
+        self.key_bar.set_visible(true);
+        self.key_bar.append(&util::badge(api::s(k, "type"), "accent"));
+        let ttl = k.get("ttl").and_then(Value::as_i64).unwrap_or(-1);
+        let mut facts: Vec<(String, String)> = vec![(tr("table.key.ttl"), if ttl < 0 { tr("table.key.noExpire") } else { trf!("table.key.seconds", n = ttl) })];
+        let enc = api::s(k, "encoding");
+        if !enc.is_empty() {
+            facts.push((tr("table.key.encoding"), enc.to_string()));
+        }
+        if let Some(m) = k.get("memory").and_then(Value::as_f64).filter(|m| *m > 0.0) {
+            facts.push((tr("table.key.memory"), util::format_bytes(m)));
+        }
+        facts.push((tr("table.key.length"), crate::core::model::value_text(k.get("length").unwrap_or(&json!(0)))));
+        if let Some(o) = k.get("extra").and_then(Value::as_object) {
+            for (n, v) in o {
+                facts.push((n.clone(), match v { Value::String(s) => s.clone(), other => cells::compact_json(other, 120) }));
+            }
+        }
+        for (n, v) in facts {
+            let bx = util::hbox(4);
+            bx.append(&util::muted_line(&n));
+            let l = util::label(&v);
+            l.add_css_class("lemi-mono");
+            bx.append(&l);
+            self.key_bar.append(&bx);
+        }
     }
 
     fn render_status(&self) {
@@ -453,7 +655,7 @@ impl TablePage {
         self.status_pending.set_visible(c > 0);
         let reason = res.as_ref().filter(|r| !r.editable_ok()).map(|r| r.editable_reason()).unwrap_or_default();
         self.status_reason.set_text(&if reason.is_empty() { String::new() } else { format!("· {reason}") });
-        self.prev.set_sensitive(self.offset.get() > 0);
+        self.prev.set_sensitive(self.offset.get() > 0 || !self.cursor.borrow().is_empty());
         self.next.set_sensitive(more);
         self.submit_btn.set_sensitive(c > 0);
         self.submit_btn.set_label(&if c > 0 { format!("{} {c}", tr("table.submit")) } else { tr("table.submit") });
@@ -464,13 +666,28 @@ impl TablePage {
         }
     }
 
+    /// 翻页：非关系库有 cursor 时按 cursor 续取（ES 超过 1 万条后的 search_after），上一页弹出之前的 cursor。
     fn page(self: &Rc<Self>, dir: i64) {
+        if !self.relational() {
+            let next = self.next_cursor.borrow().clone();
+            if dir > 0 && !next.is_empty() {
+                let cur = self.cursor.borrow().clone();
+                self.cursor_stack.borrow_mut().push(cur);
+                self.cursor.replace(next);
+            } else if dir < 0 {
+                let prev = self.cursor_stack.borrow_mut().pop().unwrap_or_default();
+                self.cursor.replace(prev);
+            }
+        }
         self.offset.set((self.offset.get() + dir * self.limit.get()).max(0));
         self.reload(true);
     }
 
     async fn count(&self) {
-        let body = json!({"db": self.db, "table": self.table, "where": self.where_e.text().trim()});
+        let mut body = json!({"db": self.db, "table": self.table, "where": self.where_e.text().trim()});
+        if !self.catalog.is_empty() {
+            body["catalog"] = json!(self.catalog);
+        }
         match api::post(&self.server, &format!("/connections/{}/data/count", api::enc(&self.conn.id)), body).await {
             Ok(v) => {
                 self.total.set(api::i(&v, "count"));
@@ -480,7 +697,7 @@ impl TablePage {
         }
     }
 
-    /// 提交（`dry` 只看将执行的 SQL）。
+    /// 提交（`dry` 只看将执行的语句）。
     async fn apply(self: &Rc<Self>, dry: bool) {
         if self.grid.change_count() == 0 {
             return;
@@ -500,16 +717,28 @@ impl TablePage {
             }
         }
         body["dry_run"] = json!(dry);
+        if !self.catalog.is_empty() {
+            body["catalog"] = json!(self.catalog);
+        }
         match api::post(&self.server, &format!("/connections/{}/data/apply", api::enc(&self.conn.id)), body).await {
             Ok(v) => {
+                // 关系库的变更集总在一个事务里；非关系库不能保证时 atomic = false
+                let atomic = v.get("atomic").and_then(Value::as_bool).unwrap_or(true);
                 if dry {
                     let stmts: Vec<String> = api::arr(&v, "statements").iter().filter_map(|s| s.as_str().map(String::from)).collect();
-                    self.preview(stmts.join("\n")).await;
+                    self.preview(stmts, atomic).await;
                     return;
                 }
                 let failed = v.get("failed_at").and_then(Value::as_i64).unwrap_or(-1);
                 if failed >= 0 {
-                    util::toast_error(&trf!("table.applyFailed", n = failed + 1, err = api::s(&v, "error")));
+                    let applied = api::i(&v, "applied");
+                    if !atomic && applied > 0 {
+                        // 前面几处已经生效、不会撤销：重新加载显示真实数据
+                        util::toast_error(&trf!("table.applyFailedPartial", n = failed + 1, applied = applied, err = api::s(&v, "error")));
+                        self.load(true, true).await;
+                    } else {
+                        util::toast_error(&trf!(if atomic { "table.applyFailed" } else { "table.applyFailedNone" }, n = failed + 1, err = api::s(&v, "error")));
+                    }
                     return;
                 }
                 util::toast_ok(&trf!("table.applied", n = api::i(&v, "applied")));
@@ -519,12 +748,24 @@ impl TablePage {
         }
     }
 
-    async fn preview(self: &Rc<Self>, sql: String) {
-        let d = dialogs::Dialog::new(None, &tr("table.previewSQL"), 720);
+    async fn preview(self: &Rc<Self>, stmts: Vec<String>, atomic: bool) {
+        let title = tr(if self.relational() { "table.previewSQL" } else { "table.previewCmd" });
+        let d = dialogs::Dialog::new(None, &title, 720);
         d.window.set_default_height(420);
-        let language = ctx().driver(&self.server, &self.conn.driver).map(|x| x.language()).unwrap_or_default();
-        let ed = SqlEditor::new(&language, false);
-        ed.set_text(&sql);
+        if !atomic && stmts.len() > 1 {
+            let row = util::hbox(6);
+            let ic = crate::core::icons::image("warning", 14);
+            ic.add_css_class("lemi-warning");
+            row.append(&ic);
+            let l = util::label(&tr("table.nonAtomic"));
+            l.add_css_class("lemi-warning");
+            l.set_wrap(true);
+            l.set_max_width_chars(80);
+            row.append(&l);
+            d.content.append(&row);
+        }
+        let ed = SqlEditor::new(&self.language, false);
+        ed.set_text(&stmts.join("\n"));
         ed.root.set_size_request(-1, 300);
         ed.root.add_css_class("lemi-code-block");
         d.content.append(&ed.root);
@@ -548,8 +789,47 @@ impl TablePage {
             }
             (col, Value::Object(key))
         };
-        let v = api::post(&self.server, &format!("/connections/{}/data/cell", api::enc(&self.conn.id)), json!({"db": self.db, "table": self.table, "column": col, "key": key})).await?;
+        let mut body = json!({"db": self.db, "table": self.table, "column": col, "key": key});
+        if !self.catalog.is_empty() {
+            body["catalog"] = json!(self.catalog);
+        }
+        let v = api::post(&self.server, &format!("/connections/{}/data/cell", api::enc(&self.conn.id)), body).await?;
         Ok(v.get("value").cloned().unwrap_or(Value::Null))
+    }
+
+    /// 非关系库行菜单的追加项：驱动登记的行菜单（RowCtx：整篇文档按单元格拼回）。
+    fn row_menu(self: &Rc<Self>, row: usize) -> Vec<MenuItem> {
+        let Some(hook) = drivers::get(&self.conn.driver).and_then(|d| d.row_menu.clone()) else { return Vec::new() };
+        let (cols, rows) = self.grid.data_snapshot();
+        let Some(cells_row) = rows.get(row).cloned() else { return Vec::new() };
+        let map: serde_json::Map<String, Value> = cols.iter().enumerate().map(|(i, c)| (c.name.clone(), cells_row.get(i).cloned().unwrap_or(Value::Null))).collect();
+        // 整篇文档：按单元格拼回；有截断的值时拼不完整，交给驱动自己取
+        let doc_cells = Value::Object(map.clone());
+        let truncated = map.values().any(|v| v.get("$trunc").is_some() || (v.get("$bin").is_some() && v.get("len").and_then(Value::as_u64).map(|n| (gtk::glib::base64_decode(api::s(v, "$bin")).len() as u64) < n).unwrap_or(false)));
+        let full_document: Rc<dyn Fn() -> drivers::DocFuture> = Rc::new(move || {
+            let doc = if truncated { None } else { Some(cells::cells_to_doc(&doc_cells)) };
+            Box::pin(async move { doc })
+        });
+        let w = Rc::downgrade(self);
+        let reload: Rc<dyn Fn()> = Rc::new(move || {
+            if let Some(p) = w.upgrade() {
+                let p2 = p.clone();
+                glib::spawn_future_local(async move { p2.load(true, true).await });
+            }
+        });
+        let ctx = RowCtx {
+            server: self.server.clone(),
+            conn: self.conn.clone(),
+            catalog: self.catalog.clone(),
+            db: self.db.clone(),
+            table: self.table.clone(),
+            row: map,
+            key_cols: self.grid.view.model().key_cols.clone(),
+            editable: self.grid.view.model().editable,
+            full_document,
+            reload,
+        };
+        hook(&ctx)
     }
 
     /// 等当前加载完成。
@@ -630,6 +910,7 @@ impl TablePage {
     pub fn grid(&self) -> Rc<DataGrid> {
         self.grid.clone()
     }
+
 }
 
 impl TabPage for TablePage {
@@ -643,7 +924,11 @@ impl TabPage for TablePage {
         self.table.clone()
     }
     fn icon(&self) -> &'static str {
-        "table"
+        if self.model == "keyvalue" {
+            "key"
+        } else {
+            "table"
+        }
     }
     fn server(&self) -> String {
         self.server.clone()
@@ -681,11 +966,19 @@ impl TabPage for TablePage {
         }
     }
     fn persist(&self) -> Value {
-        json!({"kind": "table", "server": self.server, "connection_id": self.conn.id, "db": self.db, "table": self.table, "where": self.where_e.text(), "order_by": self.order_e.text(), "limit": self.limit.get()})
+        let mut v = json!({"kind": "table", "server": self.server, "connection_id": self.conn.id, "db": self.db, "table": self.table, "where": self.where_e.text(), "order_by": self.order_e.text(), "limit": self.limit.get()});
+        if !self.catalog.is_empty() {
+            v["catalog"] = json!(self.catalog);
+        }
+        if self.model == "document" {
+            v["projection"] = json!(self.projection());
+            v["doc_view"] = json!(self.view.mode());
+        }
+        v
     }
     fn read_state(&self, max_rows: usize) -> Value {
         let (cols, rows) = self.grid.sample(max_rows);
-        json!({
+        let mut st = json!({
             "kind": "table", "title": self.table, "connection_id": self.conn.id, "db": self.db, "table": self.table,
             "where": self.where_e.text(), "order_by": self.effective_order(), "sql": Value::Null, "offset": self.offset.get(),
             "selection": self.grid.selection_info(),
@@ -693,7 +986,14 @@ impl TabPage for TablePage {
             "total_loaded": self.grid.total(), "has_more": self.result.borrow().as_ref().map(|r| r.has_more).unwrap_or(false),
             "pending_changes": self.changes.get(),
             "error": if self.error.borrow().is_empty() { Value::Null } else { json!(*self.error.borrow()) },
-        })
+        });
+        if !self.relational() {
+            st["model"] = json!(self.model);
+            if !self.catalog.is_empty() {
+                st["catalog"] = json!(self.catalog);
+            }
+        }
+        st
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -878,6 +1178,10 @@ impl FragmentEntry {
     }
 
     fn request(self: &Rc<Self>, explicit: bool) {
+        // 没有语言（非关系库的过滤器 / 排序 / 投影）时不补全
+        if self.language.is_empty() {
+            return;
+        }
         let text = self.entry.text().to_string();
         let pos = self.entry.position().max(0) as i64;
         // 光标前一个字符不是标识符的一部分、也不是点时不自动弹出

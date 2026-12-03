@@ -1,7 +1,13 @@
 //! 对象树（§9.2）：服务器 → 工作空间 →（文件夹）→ 连接 → 通用对象树 `/nav`（docs/drivers.md §3）。
-//! GtkListView + GtkTreeListModel，展开时才加载；搜索过滤；右键菜单按 /nav 的 actions 词表；
+//! GtkListView + GtkTreeListModel，展开时才加载；右键菜单按 /nav 的 actions 词表；
 //! 连接可拖到文件夹 / 工作空间改分组；连接显示健康状态点、环境标签、只读锁；生产连接左侧红线。
 //! 远程服务器版本较旧、没有 /nav 时退回 /databases + /objects（与旧树一致）。
+//! 名称过滤：关系库在本地过滤；非关系库的非根层把过滤框的内容（停顿 300 毫秒后）作为 filter 交给 /nav，按别的条件取的层
+//! 自动重新取（展开着的立即取，收起的下次展开时取）；一层有 next_cursor 时末尾是「加载更多」（同键的文件夹合并对象数）。
+//! 带下一层（children）的分组默认展开，用户收起过的记在客户端设置 `ui.linux_tree.collapsed`（重启后仍收起）。
+//! 节点显示名按驱动登记的 label（Redis 的库 0 显示为 db0）→ 分组文案 → name。非关系库与 PostgreSQL 另有的节点按动作词表
+//! 分组出菜单，驱动登记的菜单项插在危险操作之前，驱动可以接管动作；结构类动作打开结构标签，管理动作打开通用的 /actions 对话框。
+//! 刷新一层时按节点键就地更新（展开着的子树不收起）。
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -16,8 +22,13 @@ use crate::core::api;
 use crate::core::ctx::{ctx, Topic};
 use crate::core::model::{role_rank, Conn, Server};
 use crate::core::{icons, tr};
+use crate::features::drivers::hosts::{self, nav};
+use crate::features::drivers::{self, NodeCtx};
 use crate::trf;
 use crate::widgets::{dialogs, util};
+
+/// 收起过的默认展开分组最多记多少个。
+const MAX_COLLAPSED: usize = 500;
 
 #[derive(Clone, Debug)]
 #[allow(clippy::large_enum_variant)]
@@ -28,7 +39,8 @@ pub enum Kind {
     Conn { server: String, ws: String, conn: Conn },
     Nav { server: String, ws: String, conn_id: String, node: Value },
     Status { text: String, error: bool, action: String },
-    More { server: String, ws: String, conn_id: String, path: Value, catalog: String, cursor: String },
+    /// 「加载更多」：续取这一层（filter 是取这一层时交给服务端的过滤条件）
+    More { server: String, ws: String, conn_id: String, path: Value, catalog: String, cursor: String, filter: String },
 }
 
 impl Default for Kind {
@@ -48,7 +60,8 @@ mod node_imp {
         pub children: RefCell<Option<gio::ListStore>>,
         pub loaded: Cell<bool>,
         pub loading: Cell<bool>,
-        pub auto_expanded: Cell<bool>,
+        /// 下一层是按哪个过滤条件取的（非关系库的非根层交给服务端过滤）
+        pub level_filter: RefCell<String>,
         pub rev: Cell<u64>,
         pub parent: RefCell<glib::WeakRef<super::TreeNode>>,
     }
@@ -149,15 +162,23 @@ impl TreeNode {
             Kind::Server { id } => ctx().server(id).map(|s| s.display_name()).unwrap_or_default(),
             Kind::Workspace { name, .. } | Kind::Folder { name, .. } => name.clone(),
             Kind::Conn { conn, .. } => conn.name.clone(),
-            Kind::Nav { node, .. } => {
+            Kind::Nav { server, conn_id, node, .. } => {
+                let name = node.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                // 驱动登记的显示名（Redis 的库 0 显示为 db0）→ 分组的本地化名称 → name
+                if let Some(c) = ctx().conn(server, conn_id) {
+                    let l = drivers::label_of(&c, node);
+                    if !l.is_empty() && l != name {
+                        return l;
+                    }
+                }
                 let key = nav_group_key(node);
                 if !key.is_empty() && crate::core::strings::has(&key) {
                     return tr(&key);
                 }
-                node.get("name").and_then(Value::as_str).unwrap_or("").to_string()
+                name
             }
             Kind::Status { text, .. } => text.clone(),
-            Kind::More { .. } => tr("linux.tree.loadMore"),
+            Kind::More { .. } => tr("explorer.loadMore"),
         }
     }
 }
@@ -191,6 +212,11 @@ pub struct Explorer {
     rows: RefCell<Vec<Rc<Row>>>,
     me: RefCell<Weak<Explorer>>,
     menu_node: RefCell<Option<TreeNode>>,
+    /// 交给服务端的名称过滤（过滤框停顿 300 毫秒后的内容）
+    nav_filter: RefCell<String>,
+    filter_timer: RefCell<Option<glib::SourceId>>,
+    /// 用户收起过的默认展开分组（「服务器/连接/节点键」）
+    collapsed: RefCell<HashSet<String>>,
 }
 
 /// 节点的稳定键（搜索命中集合用）。
@@ -206,8 +232,117 @@ fn node_key(n: &TreeNode) -> String {
     }
 }
 
+/// 收起状态的键：服务器 / 连接 / 节点键。
+fn collapse_key(n: &TreeNode) -> Option<String> {
+    match n.kind() {
+        Kind::Nav { server, conn_id, node, .. } => Some(format!("{server}/{conn_id}/{}", api::s(&node, "key"))),
+        _ => None,
+    }
+}
+
+/// 节点所在连接是否非关系库（名称过滤交给服务端、菜单按动作词表）。
+fn non_relational(server: &str, conn_id: &str) -> bool {
+    ctx().conn(server, conn_id).map(|c| !nav::is_relational(server, &c)).unwrap_or(false)
+}
+
 impl Explorer {
     pub fn new() -> Rc<Self> {
+        let ex = Self::build();
+        // 服务器清单变化：重建根；健康状态变化：刷新连接行
+        {
+            let w = Rc::downgrade(&ex);
+            ctx().on(Topic::Servers, move || {
+                if let Some(ex) = w.upgrade() {
+                    ex.sync_servers();
+                }
+            });
+            let w = Rc::downgrade(&ex);
+            ctx().on(Topic::Health, move || {
+                if let Some(ex) = w.upgrade() {
+                    for r in ex.rows.borrow().iter() {
+                        if let Some((n, _, _)) = r.bound.borrow().as_ref() {
+                            if matches!(n.kind(), Kind::Conn { .. }) {
+                                n.bump();
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        ex.sync_servers();
+        ex
+    }
+
+    /// 自测：不接服务器清单，根是一个连接，下面是写死的 /nav 节点（不请求接口）。
+    pub fn for_selftest(server: &str, ws: &str, conn: &Conn, nodes: &[Value], next_cursor: &str) -> Rc<Self> {
+        let ex = Self::build();
+        let c = TreeNode::new(Kind::Conn { server: server.to_string(), ws: ws.to_string(), conn: conn.clone() }, None);
+        ex.roots.append(&c);
+        let mut kids: Vec<TreeNode> = nodes.iter().map(|n| TreeNode::new(Kind::Nav { server: server.to_string(), ws: ws.to_string(), conn_id: conn.id.clone(), node: n.clone() }, Some(&c))).collect();
+        if !next_cursor.is_empty() {
+            kids.push(TreeNode::new(Kind::More { server: server.to_string(), ws: ws.to_string(), conn_id: conn.id.clone(), path: json!([]), catalog: String::new(), cursor: next_cursor.to_string(), filter: String::new() }, Some(&c)));
+        }
+        ex.set_children(&c, kids);
+        if let Some(r) = ex.tree.row(0) {
+            r.set_expanded(true);
+        }
+        ex
+    }
+
+    /// 自测：把某个分组标为用户收起过的（检查收起状态会记住）。
+    pub fn mark_collapsed_for_selftest(&self, conn_id: &str, key: &str, server: &str) -> bool {
+        let k = format!("{server}/{conn_id}/{key}");
+        self.collapsed.borrow_mut().insert(k.clone());
+        self.save_collapsed();
+        self.collapsed.borrow().contains(&k)
+    }
+
+    /// 当前显示的行数（自测用）。
+    pub fn visible_rows(&self) -> u32 {
+        self.selection.n_items()
+    }
+
+    /// 自测：展开某几类节点（只展开带着下一层或已加载过的，不请求接口）。
+    pub fn expand_kinds_for_selftest(&self, kinds: &[&str]) {
+        let mut i = 0;
+        while i < self.tree.n_items() {
+            if let Some(row) = self.tree.row(i) {
+                if let Some(n) = row.item().and_downcast::<TreeNode>() {
+                    if let Kind::Nav { node, .. } = n.kind() {
+                        let ready = n.imp().loaded.get() || node.get("children").map(Value::is_array).unwrap_or(false);
+                        if kinds.contains(&api::s(&node, "kind")) && ready && !row.is_expanded() {
+                            row.set_expanded(true);
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+
+    /// 自测：在过滤框里输入（非关系库的层会按它重新取）。
+    pub fn set_filter_for_selftest(&self, text: &str) {
+        self.search.set_text(text);
+    }
+
+    /// 自测：节点（按 /nav 的键）所在的行是否展开；`set` 给定时先展开 / 收起它。
+    pub fn row_expanded_for_selftest(&self, key: &str, set: Option<bool>) -> Option<bool> {
+        for i in 0..self.tree.n_items() {
+            let Some(row) = self.tree.row(i) else { continue };
+            let Some(n) = row.item().and_downcast::<TreeNode>() else { continue };
+            if let Kind::Nav { node, .. } = n.kind() {
+                if api::s(&node, "key") == key {
+                    if let Some(v) = set {
+                        row.set_expanded(v);
+                    }
+                    return Some(row.is_expanded());
+                }
+            }
+        }
+        None
+    }
+
+    fn build() -> Rc<Self> {
         let roots = gio::ListStore::new::<TreeNode>();
         let tree = gtk::TreeListModel::new(roots.clone(), false, false, |item| {
             let n = item.downcast_ref::<TreeNode>()?;
@@ -285,6 +420,11 @@ impl Explorer {
             rows: RefCell::new(Vec::new()),
             me: RefCell::new(Weak::new()),
             menu_node: RefCell::new(None),
+            nav_filter: RefCell::new(String::new()),
+            filter_timer: RefCell::new(None),
+            collapsed: RefCell::new(
+                ctx().setting("ui.linux_tree.collapsed").as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default(),
+            ),
         });
         ex.me.replace(Rc::downgrade(&ex));
         ex.setup_factory(&factory);
@@ -321,28 +461,6 @@ impl Explorer {
                 }
             });
         }
-        // 服务器清单变化：重建根；健康状态变化：刷新连接行
-        {
-            let w = Rc::downgrade(&ex);
-            ctx().on(Topic::Servers, move || {
-                if let Some(ex) = w.upgrade() {
-                    ex.sync_servers();
-                }
-            });
-            let w = Rc::downgrade(&ex);
-            ctx().on(Topic::Health, move || {
-                if let Some(ex) = w.upgrade() {
-                    for r in ex.rows.borrow().iter() {
-                        if let Some((n, _, _)) = r.bound.borrow().as_ref() {
-                            if matches!(n.kind(), Kind::Conn { .. }) {
-                                n.bump();
-                            }
-                        }
-                    }
-                }
-            });
-        }
-        ex.sync_servers();
         ex
     }
 
@@ -421,11 +539,49 @@ impl Explorer {
         }
     }
 
-    /// 重新加载某个节点的子节点（展开着就立即取）。
+    /// 重新加载某个节点的子节点（展开着就立即取）。/nav 的层按节点键就地更新，展开着的子树不收起。
     pub fn reload_node(&self, n: &TreeNode) {
+        if n.imp().loaded.get() && !n.imp().loading.get() {
+            match n.kind() {
+                Kind::Conn { server, ws, conn } => {
+                    self.load_nav_ex(n, &server, &ws, &conn.id, json!([]), "", "", "", true);
+                    return;
+                }
+                Kind::Nav { server, ws, conn_id, node } if node.get("children").and_then(Value::as_array).is_none() => {
+                    let path = node.get("path").cloned().unwrap_or(json!([]));
+                    let catalog = nav::ref_of(&node, "catalog");
+                    let filter = self.filter_for(n);
+                    self.load_nav_ex(n, &server, &ws, &conn_id, path, &catalog, "", &filter, true);
+                    return;
+                }
+                Kind::Nav { .. } => {
+                    // 带着下一层的分组：重新取它所在的层
+                    if let Some(p) = n.parent() {
+                        self.reload_node(&p);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         n.imp().loaded.set(false);
         n.bump();
         self.load_children(n);
+    }
+
+    /// 这个节点的下一层交给服务端的过滤条件：非关系库连接的非根层用当前的过滤条件，其余不带。
+    fn filter_for(&self, n: &TreeNode) -> String {
+        match n.kind() {
+            Kind::Nav { server, conn_id, node, .. } => {
+                let path_empty = node.get("path").and_then(Value::as_array).map(|a| a.is_empty()).unwrap_or(true);
+                if !path_empty && non_relational(&server, &conn_id) {
+                    self.nav_filter.borrow().clone()
+                } else {
+                    String::new()
+                }
+            }
+            _ => String::new(),
+        }
     }
 
     // ---------- 加载子节点 ----------
@@ -563,12 +719,16 @@ impl Explorer {
                     if kids.is_empty() {
                         kids.push(self.status(n, &tr("common.empty"), false, ""));
                     }
+                    // 带着的下一层沿用所在层的过滤条件
+                    let lf = n.parent().map(|p| p.imp().level_filter.borrow().clone()).unwrap_or_default();
+                    n.imp().level_filter.replace(lf);
                     self.set_children(n, kids);
                     return;
                 }
                 let path = node.get("path").cloned().unwrap_or(json!([]));
                 let catalog = node.get("ref").and_then(|r| r.get("catalog")).and_then(Value::as_str).unwrap_or("").to_string();
-                self.load_nav(n, &server, &ws, &conn_id, path, &catalog, "");
+                let filter = self.filter_for(n);
+                self.load_nav_ex(n, &server, &ws, &conn_id, path, &catalog, "", &filter, false);
             }
             _ => {}
         }
@@ -577,14 +737,30 @@ impl Explorer {
     /// 取 /nav 的一层；`cursor` 非空时是「加载更多」。
     #[allow(clippy::too_many_arguments)]
     fn load_nav(&self, n: &TreeNode, server: &str, ws: &str, conn_id: &str, path: Value, catalog: &str, cursor: &str) {
+        let filter = if cursor.is_empty() { String::new() } else { n.imp().level_filter.borrow().clone() };
+        self.load_nav_ex(n, server, ws, conn_id, path, catalog, cursor, &filter, false);
+    }
+
+    /// 取 /nav 的一层。`filter` 交给服务端（非关系库的非根层）；`keep` 为刷新已加载的层（按节点键就地更新，展开着的子树不收起）。
+    #[allow(clippy::too_many_arguments)]
+    fn load_nav_ex(&self, n: &TreeNode, server: &str, ws: &str, conn_id: &str, path: Value, catalog: &str, cursor: &str, filter: &str, keep: bool) {
         n.imp().loading.set(true);
-        if cursor.is_empty() {
+        if cursor.is_empty() && !keep {
             self.replace_children(n, vec![self.status(n, &tr("common.loading"), false, "").upcast()]);
         }
         n.bump();
+        // 「加载更多」行转圈
+        if !cursor.is_empty() {
+            for k in Self::kids(n) {
+                if matches!(k.kind(), Kind::More { .. }) {
+                    k.imp().loading.set(true);
+                    k.bump();
+                }
+            }
+        }
         let me = self.me.borrow().clone();
         let n = n.clone();
-        let (server, ws, conn_id, catalog, cursor) = (server.to_string(), ws.to_string(), conn_id.to_string(), catalog.to_string(), cursor.to_string());
+        let (server, ws, conn_id, catalog, cursor, filter) = (server.to_string(), ws.to_string(), conn_id.to_string(), catalog.to_string(), cursor.to_string(), filter.to_string());
         glib::spawn_future_local(async move {
             let mut q = json!({"path": path.to_string(), "limit": "500"});
             if !catalog.is_empty() {
@@ -593,39 +769,100 @@ impl Explorer {
             if !cursor.is_empty() {
                 q["cursor"] = json!(cursor);
             }
+            if !filter.is_empty() {
+                q["filter"] = json!(filter);
+            }
             let r = api::get_q(&server, &format!("/connections/{}/nav", api::enc(&conn_id)), q).await;
             let r = match r {
                 Err(e) if e.status == 404 || e.code == "not_found" && e.message.is_empty() => legacy_nav(&server, &conn_id, &path).await,
                 other => other,
             };
             let Some(ex) = me.upgrade() else { return };
+            // 期间这一层换了过滤条件（重新取过）：丢弃这一页
+            if !cursor.is_empty() && *n.imp().level_filter.borrow() != filter {
+                n.imp().loading.set(false);
+                n.bump();
+                return;
+            }
             match r {
                 Ok(v) => {
-                    let mut kids: Vec<TreeNode> = Vec::new();
+                    let next = api::s(&v, "next_cursor").to_string();
+                    let nodes: Vec<Value> = api::arr(&v, "nodes").to_vec();
+                    // 还有下一页时末尾是「加载更多」
+                    let more = || -> Option<TreeNode> {
+                        if next.is_empty() {
+                            None
+                        } else {
+                            Some(TreeNode::new(Kind::More { server: server.clone(), ws: ws.clone(), conn_id: conn_id.clone(), path: path.clone(), catalog: catalog.clone(), cursor: next.clone(), filter: filter.clone() }, Some(&n)))
+                        }
+                    };
+                    let mk = |node: &Value| TreeNode::new(Kind::Nav { server: server.clone(), ws: ws.clone(), conn_id: conn_id.clone(), node: node.clone() }, Some(&n));
                     if !cursor.is_empty() {
-                        // 保留已有的，去掉末尾的「加载更多」
-                        let store = n.store();
-                        for i in 0..store.n_items() {
-                            if let Some(k) = store.item(i).and_downcast::<TreeNode>() {
-                                if !matches!(k.kind(), Kind::More { .. } | Kind::Status { .. }) {
-                                    kids.push(k);
+                        // 加载更多：同键的节点只留一个，分页扫描的文件夹按各页累加对象数
+                        let old: Vec<TreeNode> = Self::kids(&n).into_iter().filter(|k| matches!(k.kind(), Kind::Nav { .. })).collect();
+                        let old_json: Vec<Value> = old.iter().map(|k| if let Kind::Nav { node, .. } = k.kind() { node } else { Value::Null }).collect();
+                        let (merged, added) = nav::merge_nodes(&old_json, &nodes, !next.is_empty());
+                        let mut kids: Vec<TreeNode> = Vec::new();
+                        for (k, j) in old.iter().zip(merged.iter()) {
+                            if let Kind::Nav { server: s0, ws: w0, conn_id: c0, node } = k.kind() {
+                                if node != *j {
+                                    k.set_kind(Kind::Nav { server: s0, ws: w0, conn_id: c0, node: j.clone() });
                                 }
                             }
+                            kids.push(k.clone());
+                        }
+                        kids.extend(added.iter().map(mk));
+                        if let Some(m) = more() {
+                            kids.push(m);
+                        }
+                        ex.reconcile(&n, kids);
+                    } else {
+                        let mut kids: Vec<TreeNode> = Vec::new();
+                        // 刷新：同键的节点沿用原来的对象（展开状态不丢）
+                        let old: Vec<TreeNode> = if keep { Self::kids(&n) } else { Vec::new() };
+                        for node in &nodes {
+                            let key = api::s(node, "key");
+                            let reuse = old.iter().find(|o| matches!(o.kind(), Kind::Nav { node: ref x, .. } if api::s(x, "key") == key)).cloned();
+                            match reuse {
+                                Some(o) => {
+                                    ex.update_node(&o, node);
+                                    kids.push(o);
+                                }
+                                None => kids.push(mk(node)),
+                            }
+                        }
+                        if let Some(m) = more() {
+                            kids.push(m);
+                        }
+                        if kids.is_empty() {
+                            kids.push(ex.status(&n, &tr("common.empty"), false, ""));
+                        }
+                        n.imp().level_filter.replace(filter.clone());
+                        if keep {
+                            ex.reconcile(&n, kids);
+                        } else {
+                            ex.set_children(&n, kids);
                         }
                     }
-                    for node in api::arr(&v, "nodes") {
-                        kids.push(TreeNode::new(Kind::Nav { server: server.clone(), ws: ws.clone(), conn_id: conn_id.clone(), node: node.clone() }, Some(&n)));
-                    }
-                    let next = api::s(&v, "next_cursor").to_string();
-                    if !next.is_empty() {
-                        kids.push(TreeNode::new(Kind::More { server: server.clone(), ws: ws.clone(), conn_id: conn_id.clone(), path: path.clone(), catalog: catalog.clone(), cursor: next }, Some(&n)));
-                    }
-                    if kids.is_empty() {
-                        kids.push(ex.status(&n, &tr("common.empty"), false, ""));
-                    }
-                    ex.set_children(&n, kids);
+                    n.imp().loaded.set(true);
+                    n.imp().loading.set(false);
+                    n.bump();
+                    ex.refresh_filter();
                 }
                 Err(e) => {
+                    if !cursor.is_empty() || keep {
+                        // 续取或刷新失败：已有的节点不动
+                        for k in Self::kids(&n) {
+                            if k.imp().loading.get() {
+                                k.imp().loading.set(false);
+                                k.bump();
+                            }
+                        }
+                        n.imp().loading.set(false);
+                        n.bump();
+                        util::toast_error(&e.text());
+                        return;
+                    }
                     let action = if api::is_host_key_error(&e) { "edit-conn" } else { "" };
                     let kid = ex.status(&n, &e.text(), true, action);
                     ex.set_children(&n, vec![kid]);
@@ -640,6 +877,80 @@ impl Explorer {
                 }
             }
         });
+    }
+
+    fn kids(n: &TreeNode) -> Vec<TreeNode> {
+        let store = n.imp().children.borrow().clone();
+        match store {
+            Some(s) => (0..s.n_items()).filter_map(|i| s.item(i).and_downcast::<TreeNode>()).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// 刷新时沿用的节点换成新数据；带着下一层的分组（已加载过）一并就地更新它的下一层。
+    fn update_node(&self, o: &TreeNode, node: &Value) {
+        let Kind::Nav { server, ws, conn_id, node: old } = o.kind() else { return };
+        if old != *node {
+            o.set_kind(Kind::Nav { server: server.clone(), ws: ws.clone(), conn_id: conn_id.clone(), node: node.clone() });
+        }
+        if !o.imp().loaded.get() {
+            return;
+        }
+        if let Some(list) = node.get("children").and_then(Value::as_array) {
+            let old_kids = Self::kids(o);
+            let mut kids: Vec<TreeNode> = Vec::new();
+            for c in list {
+                let key = api::s(c, "key");
+                match old_kids.iter().find(|k| matches!(k.kind(), Kind::Nav { node: ref x, .. } if api::s(x, "key") == key)).cloned() {
+                    Some(k) => {
+                        self.update_node(&k, c);
+                        kids.push(k);
+                    }
+                    None => kids.push(TreeNode::new(Kind::Nav { server: server.clone(), ws: ws.clone(), conn_id: conn_id.clone(), node: c.clone() }, Some(o))),
+                }
+            }
+            if kids.is_empty() {
+                kids.push(self.status(o, &tr("common.empty"), false, ""));
+            }
+            self.reconcile(o, kids);
+        }
+    }
+
+    /// 把一个节点的子节点换成 `want`，沿用的对象留在原处（只删掉没有了的、插入新出现的），展开状态不丢。
+    fn reconcile(&self, n: &TreeNode, want: Vec<TreeNode>) {
+        if !self.is_attached(n) {
+            return;
+        }
+        let store = n.store();
+        let mut i: u32 = 0;
+        for w in &want {
+            let cur = store.item(i).and_downcast::<TreeNode>();
+            if cur.as_ref() == Some(w) {
+                i += 1;
+                continue;
+            }
+            // 在后面：中间的都不要了
+            let mut found = None;
+            for j in (i + 1)..store.n_items() {
+                if store.item(j).and_downcast::<TreeNode>().as_ref() == Some(w) {
+                    found = Some(j);
+                    break;
+                }
+            }
+            match found {
+                Some(j) => store.splice(i, j - i, &[] as &[glib::Object]),
+                None => store.insert(i, w),
+            }
+            i += 1;
+        }
+        let n_items = store.n_items();
+        if n_items > i {
+            store.splice(i, n_items - i, &[] as &[glib::Object]);
+        }
+        n.imp().loaded.set(true);
+        n.imp().loading.set(false);
+        n.bump();
+        self.refresh_filter();
     }
 
     // ---------- 行 ----------
@@ -740,6 +1051,23 @@ impl Explorer {
             });
         }
         row.root.add_controller(click);
+        // 单击「加载更多」就续取
+        let more_click = gtk::GestureClick::new();
+        more_click.set_button(gdk::BUTTON_PRIMARY);
+        {
+            let w = Rc::downgrade(self);
+            let r = Rc::downgrade(&row);
+            more_click.connect_released(move |_, _, _, _| {
+                let (Some(ex), Some(row)) = (w.upgrade(), r.upgrade()) else { return };
+                let node = row.bound.borrow().as_ref().map(|(n, _, _)| n.clone());
+                if let Some(n) = node {
+                    if matches!(n.kind(), Kind::More { .. }) {
+                        glib::idle_add_local_once(move || ex.load_more(&n));
+                    }
+                }
+            });
+        }
+        row.root.add_controller(more_click);
         // 拖动连接到文件夹 / 工作空间
         let drag = gtk::DragSource::new();
         drag.set_actions(gdk::DragAction::MOVE);
@@ -807,7 +1135,15 @@ impl Explorer {
         let w = Rc::downgrade(self);
         let n2 = node.clone();
         let eid = tlr.connect_expanded_notify(move |r| {
-            if r.is_expanded() {
+            // 行被销毁（上级收起、这一层重新取）时也会通知，那时 item 已经是空的：不算用户收起
+            if r.item().is_none() {
+                return;
+            }
+            let expanded = r.is_expanded();
+            if let Some(ex) = w.upgrade() {
+                ex.note_expanded(&n2, expanded);
+            }
+            if expanded {
                 let w = w.clone();
                 let n2 = n2.clone();
                 glib::idle_add_local_once(move || {
@@ -825,11 +1161,14 @@ impl Explorer {
                     ex.load_children(&n2);
                 }
             });
-        } else if !node.imp().auto_expanded.get() && nav_default_expanded(node) {
-            // 绑定回调里不能改模型（列表正在排布行）：放到空闲时再展开
-            node.imp().auto_expanded.set(true);
+        } else if nav_default_expanded(node) && !collapse_key(node).map(|k| self.collapsed.borrow().contains(&k)).unwrap_or(false) {
+            // 带着下一层的分组默认展开（用户收起过的除外）。绑定回调里不能改模型（列表正在排布行）：放到空闲时再展开
             let t = tlr.clone();
-            glib::idle_add_local_once(move || t.set_expanded(true));
+            glib::idle_add_local_once(move || {
+                if t.item().is_some() && !t.is_expanded() {
+                    t.set_expanded(true);
+                }
+            });
         }
         row.bound.replace(Some((node.clone(), id, Some((tlr.clone(), eid)))));
         fill_row(row, node);
@@ -848,11 +1187,7 @@ impl Explorer {
                 }
             }
             Kind::Status { action, .. } if !action.is_empty() => self.run_action(&n, &action),
-            Kind::More { server, ws, conn_id, path, catalog, cursor } => {
-                if let Some(p) = n.parent() {
-                    self.load_nav(&p, &server, &ws, &conn_id, path, &catalog, &cursor);
-                }
-            }
+            Kind::More { .. } => self.load_more(&n),
             _ => {
                 if n.expandable() {
                     tlr.set_expanded(!tlr.is_expanded());
@@ -861,37 +1196,182 @@ impl Explorer {
         }
     }
 
+    // ---------- 展开状态 ----------
+
+    /// 用户展开 / 收起了一个节点：默认展开的分组被收起时记住（重启后仍收起），再展开时忘掉。
+    fn note_expanded(&self, n: &TreeNode, expanded: bool) {
+        if !nav_default_expanded(n) {
+            return;
+        }
+        let Some(k) = collapse_key(n) else { return };
+        let changed = {
+            let mut set = self.collapsed.borrow_mut();
+            if expanded {
+                set.remove(&k)
+            } else {
+                set.insert(k)
+            }
+        };
+        if changed {
+            self.save_collapsed();
+        }
+    }
+
+    fn save_collapsed(&self) {
+        let mut list: Vec<String> = self.collapsed.borrow().iter().cloned().collect();
+        list.sort();
+        list.truncate(MAX_COLLAPSED);
+        ctx().update_settings(json!({"ui": {"linux_tree": {"collapsed": list}}}));
+    }
+
+    // ---------- 加载更多 ----------
+
+    /// 续取「加载更多」所在的一层。
+    fn load_more(self: &Rc<Self>, more: &TreeNode) {
+        let Kind::More { server, ws, conn_id, path, catalog, cursor, .. } = more.kind() else { return };
+        if more.imp().loading.get() {
+            return;
+        }
+        if let Some(p) = more.parent() {
+            self.load_nav(&p, &server, &ws, &conn_id, path, &catalog, &cursor);
+        }
+    }
+
     // ---------- 搜索 ----------
 
     fn apply_filter(&self, q: &str) {
         self.query.replace(q.trim().to_lowercase());
         self.refresh_filter();
+        // 停顿 300 毫秒后把过滤条件交给服务端（非关系库的非根层）
+        if let Some(id) = self.filter_timer.borrow_mut().take() {
+            id.remove();
+        }
+        let w = self.me.borrow().clone();
+        let id = glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+            if let Some(ex) = w.upgrade() {
+                ex.filter_timer.borrow_mut().take();
+                ex.apply_nav_filter();
+            }
+        });
+        self.filter_timer.replace(Some(id));
     }
 
-    /// 计算命中集合：自己或任何已加载的子孙匹配就保留；命中的祖先自动展开。
+    /// 过滤条件变了：按别的条件取的层重新取（展开着的立即取，收起的清掉、下次展开时再取）。
+    fn apply_nav_filter(&self) {
+        let f = self.search.text().trim().to_string();
+        if *self.nav_filter.borrow() == f {
+            return;
+        }
+        self.nav_filter.replace(f.clone());
+        // 展开着的节点
+        let mut expanded: Vec<TreeNode> = Vec::new();
+        for i in 0..self.tree.n_items() {
+            if let Some(row) = self.tree.row(i) {
+                if row.is_expanded() {
+                    if let Some(n) = row.item().and_downcast::<TreeNode>() {
+                        expanded.push(n);
+                    }
+                }
+            }
+        }
+        let mut stale: Vec<(TreeNode, bool)> = Vec::new();
+        fn walk(n: &TreeNode, ex: &Explorer, _f: &str, expanded: &[TreeNode], out: &mut Vec<(TreeNode, bool)>) {
+            for k in Explorer::kids(n) {
+                if let Kind::Nav { node, .. } = k.kind() {
+                    if k.imp().loaded.get() && node.get("children").and_then(Value::as_array).is_none() {
+                        let want = ex.filter_for(&k);
+                        if *k.imp().level_filter.borrow() != want {
+                            out.push((k.clone(), expanded.contains(&k)));
+                            continue;
+                        }
+                    }
+                }
+                walk(&k, ex, _f, expanded, out);
+            }
+        }
+        for i in 0..self.roots.n_items() {
+            if let Some(r) = self.roots.item(i).and_downcast::<TreeNode>() {
+                walk(&r, self, &f, &expanded, &mut stale);
+            }
+        }
+        for (n, open) in stale {
+            if open {
+                n.imp().loaded.set(false);
+                self.load_children(&n);
+            } else {
+                n.imp().loaded.set(false);
+                n.imp().level_filter.replace(String::new());
+                self.replace_children(&n, Vec::new());
+                n.bump();
+            }
+        }
+    }
+
+    /// 计算命中集合。关系库：自己或任何已加载的子孙名称匹配就保留；非关系库：库与分组（容器）不按名称过滤、上级显示时跟着显示，
+    /// 服务端已经按当前条件过滤过的层整层算匹配。命中的祖先自动展开。
     fn refresh_filter(&self) {
         let q = self.query.borrow().clone();
+        let raw = self.search.text().trim().to_string();
         let mut set = HashSet::new();
         if !q.is_empty() {
-            fn walk(n: &TreeNode, q: &str, set: &mut HashSet<String>) -> bool {
-                let mut hit = n.name().to_lowercase().contains(q);
+            let mut nonrel: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+            // 第一遍（自下而上）：强匹配 = 自己匹配或有子孙匹配
+            fn strong(n: &TreeNode, q: &str, raw: &str, nonrel: &mut std::collections::HashMap<String, bool>, out: &mut std::collections::HashMap<String, bool>) -> bool {
+                let mut hit = match n.kind() {
+                    Kind::Nav { server, conn_id, node, .. } => {
+                        let nr = *nonrel.entry(format!("{server}/{conn_id}")).or_insert_with(|| non_relational(&server, &conn_id));
+                        if nr {
+                            let server_matched = n.parent().map(|p| !raw.is_empty() && *p.imp().level_filter.borrow() == raw).unwrap_or(false);
+                            server_matched || (!nav::is_container(&node) && n.name().to_lowercase().contains(q))
+                        } else {
+                            n.name().to_lowercase().contains(q)
+                        }
+                    }
+                    _ => n.name().to_lowercase().contains(q),
+                };
                 if let Some(store) = n.imp().children.borrow().as_ref() {
                     for i in 0..store.n_items() {
                         if let Some(k) = store.item(i).and_downcast::<TreeNode>() {
-                            if walk(&k, q, set) {
+                            if strong(&k, q, raw, nonrel, out) {
                                 hit = true;
                             }
                         }
                     }
                 }
-                if hit {
-                    set.insert(node_key(n));
-                }
+                out.insert(node_key(n), hit);
                 hit
+            }
+            let mut strong_map = std::collections::HashMap::new();
+            for i in 0..self.roots.n_items() {
+                if let Some(n) = self.roots.item(i).and_downcast::<TreeNode>() {
+                    strong(&n, &q, &raw, &mut nonrel, &mut strong_map);
+                }
+            }
+            // 第二遍（自上而下）：显示 = 强匹配，或非关系库的容器且上级显示
+            fn shown(n: &TreeNode, parent_shown: bool, strong_map: &std::collections::HashMap<String, bool>, nonrel: &std::collections::HashMap<String, bool>, set: &mut HashSet<String>) {
+                let key = node_key(n);
+                let mut show = strong_map.get(&key).copied().unwrap_or(false);
+                if !show && parent_shown {
+                    if let Kind::Nav { server, conn_id, node, .. } = n.kind() {
+                        if nonrel.get(&format!("{server}/{conn_id}")).copied().unwrap_or(false) && nav::is_container(&node) {
+                            show = true;
+                        }
+                    }
+                }
+                if show {
+                    set.insert(key);
+                }
+                if let Some(store) = n.imp().children.borrow().as_ref() {
+                    for i in 0..store.n_items() {
+                        if let Some(k) = store.item(i).and_downcast::<TreeNode>() {
+                            shown(&k, show, strong_map, nonrel, set);
+                        }
+                    }
+                }
             }
             for i in 0..self.roots.n_items() {
                 if let Some(n) = self.roots.item(i).and_downcast::<TreeNode>() {
-                    walk(&n, &q, &mut set);
+                    shown(&n, false, &strong_map, &nonrel, &mut set);
                 }
             }
         }
@@ -1010,6 +1490,67 @@ impl Explorer {
         }
     }
 
+    /// 某个对象的结构改了（驱动结构页 changed、管理动作完成）：重新取对象所在的层；没找到对象时重新取它所在的库。
+    pub fn reload_object(&self, server: &str, conn_id: &str, catalog: &str, db: &str, table: &str) {
+        let mut parents: Vec<TreeNode> = Vec::new();
+        let mut dbs: Vec<TreeNode> = Vec::new();
+        fn walk(n: &TreeNode, server: &str, conn_id: &str, catalog: &str, db: &str, table: &str, parents: &mut Vec<TreeNode>, dbs: &mut Vec<TreeNode>) {
+            for k in Explorer::kids(n) {
+                if let Kind::Nav { server: s0, conn_id: c0, node, .. } = k.kind() {
+                    if s0 == server && c0 == conn_id && nav::ref_of(&node, "catalog") == catalog && nav::ref_of(&node, "db") == db {
+                        if !table.is_empty() && nav::ref_of(&node, "table") == table {
+                            if let Some(p) = k.parent() {
+                                if !parents.contains(&p) {
+                                    parents.push(p);
+                                }
+                            }
+                        } else if api::s(&node, "kind") == "database" && k.imp().loaded.get() {
+                            dbs.push(k.clone());
+                        }
+                    }
+                }
+                walk(&k, server, conn_id, catalog, db, table, parents, dbs);
+            }
+        }
+        for i in 0..self.roots.n_items() {
+            if let Some(r) = self.roots.item(i).and_downcast::<TreeNode>() {
+                walk(&r, server, conn_id, catalog, db, table, &mut parents, &mut dbs);
+            }
+        }
+        let list = if parents.is_empty() { dbs } else { parents };
+        for p in list {
+            if p.imp().loaded.get() {
+                self.reload_node(&p);
+            }
+        }
+    }
+
+    /// 驱动界面扩展用的节点上下文；refresh 重新取节点所在的层与节点自己的下一层。
+    fn node_ctx(self: &Rc<Self>, n: &TreeNode, conn: &Conn, node: &Value) -> NodeCtx {
+        let me = Rc::downgrade(self);
+        let nn = n.clone();
+        NodeCtx {
+            server: n.server_id(),
+            conn: conn.clone(),
+            node: node.clone(),
+            can_write: conn.can_write(),
+            can_manage: conn.can_manage(),
+            refresh: Rc::new(move || {
+                let Some(ex) = me.upgrade() else { return };
+                // 节点自己的下一层（加载过的）
+                if nn.expandable() && nn.imp().loaded.get() && ex.is_attached(&nn) {
+                    ex.reload_node(&nn);
+                }
+                // 节点所在的层（改名、删除后节点本身变了）
+                if let Some(p) = nn.parent() {
+                    if ex.is_attached(&p) && p.imp().loaded.get() {
+                        ex.reload_node(&p);
+                    }
+                }
+            }),
+        }
+    }
+
     fn selected_node(&self) -> Option<TreeNode> {
         self.selection.selected_item().and_downcast::<gtk::TreeListRow>().and_then(|r| r.item()).and_downcast::<TreeNode>()
     }
@@ -1018,11 +1559,11 @@ impl Explorer {
     pub fn new_console_for_selection(&self) {
         if let Some(n) = self.selected_node() {
             if let Some(c) = n.conn() {
-                let db = match n.kind() {
-                    Kind::Nav { node, .. } => node.get("ref").and_then(|r| r.get("db")).and_then(Value::as_str).unwrap_or("").to_string(),
-                    _ => String::new(),
+                let (catalog, db) = match n.kind() {
+                    Kind::Nav { node, .. } => (nav::ref_of(&node, "catalog"), nav::ref_of(&node, "db")),
+                    _ => (String::new(), String::new()),
                 };
-                crate::features::console::open(&n.server_id(), &c, &db, "", false);
+                crate::features::console::open_cat(&n.server_id(), &c, &catalog, &db, "", false);
                 return;
             }
         }
@@ -1146,6 +1687,31 @@ impl Explorer {
                     menu.append_section(None, &s2);
                 }
             }
+            Kind::Nav { node, server, conn_id, .. } if !ctx().conn(&server, &conn_id).map(|c| nav::legacy(&server, &c, &node)).unwrap_or(true) => {
+                // 非关系库与 PostgreSQL 另有的节点：按动作词表分组，驱动追加的菜单项插在危险操作之前
+                let Some(conn) = ctx().conn(&server, &conn_id) else { return };
+                let mut groups: Vec<Vec<String>> = nav::menu_groups(&node, conn.can_write(), conn.can_manage()).into_iter().map(|g| g.into_iter().map(String::from).collect()).collect();
+                let extra = drivers::get(&conn.driver).and_then(|d| d.menu.clone()).map(|f| f(&self.node_ctx(n, &conn, &node))).unwrap_or_default();
+                let danger_last = groups.last().map(|g| g.iter().all(|a| nav::is_danger(a))).unwrap_or(false);
+                let extra_at = if danger_last { groups.len() - 1 } else { groups.len() };
+                let xg = gio::SimpleActionGroup::new();
+                let mut inserted = extra.is_empty();
+                for (gi, g) in groups.drain(..).enumerate() {
+                    if gi == extra_at && !inserted {
+                        menu.append_section(None, &extra_section(&extra, &xg));
+                        inserted = true;
+                    }
+                    let s = gio::Menu::new();
+                    for a in &g {
+                        add(&s, &nav::action_label(a), a);
+                    }
+                    menu.append_section(None, &s);
+                }
+                if !inserted {
+                    menu.append_section(None, &extra_section(&extra, &xg));
+                }
+                self.list.insert_action_group("treex", Some(&xg));
+            }
             Kind::Nav { node, server, conn_id, .. } => {
                 let can_write = ctx().conn(&server, &conn_id).map(|c| c.can_write()).unwrap_or(false);
                 let actions: Vec<String> = api::arr(&node, "actions").iter().filter_map(|v| v.as_str().map(String::from)).collect();
@@ -1202,8 +1768,24 @@ impl Explorer {
         let server = n.server_id();
         let ws = n.ws_id();
         let parent = util::root_window(&self.root);
+        // /nav 节点上驱动接管了的动作（DriverUi.actions，任何动作都可以接管）交给驱动
+        if let Kind::Nav { node, .. } = n.kind() {
+            if let Some(c) = n.conn() {
+                if let Some(f) = Self::driver_action(&c, verb) {
+                    f(&self.node_ctx(n, &c, &node));
+                    return;
+                }
+            }
+        }
         match verb {
-            "refresh" => self.reload_node(n),
+            "refresh" => {
+                // 对象节点刷新它所在的层
+                if n.expandable() {
+                    self.reload_node(n);
+                } else if let Some(p) = n.parent() {
+                    self.reload_node(&p);
+                }
+            }
             "login" => crate::features::servers::prompt_login(&server),
             "logout" => crate::features::servers::logout(&server),
             "reconnect" => crate::features::servers::reconnect(&server),
@@ -1263,8 +1845,7 @@ impl Explorer {
             }
             "console" => {
                 let Some(c) = n.conn() else { return };
-                let db = nav_ref(n, "db");
-                crate::features::console::open(&server, &c, &db, "", false);
+                crate::features::console::open_cat(&server, &c, &nav_ref(n, "catalog"), &nav_ref(n, "db"), "", false);
             }
             "monitor" | "accounts" | "backup-plans" | "backup-now" | "health" if matches!(n.kind(), Kind::Conn { .. }) => {
                 let Some(c) = n.conn() else { return };
@@ -1279,9 +1860,46 @@ impl Explorer {
             _ => {
                 let Some(c) = n.conn() else { return };
                 let Kind::Nav { node, .. } = n.kind() else { return };
-                crate::features::nav_action(&server, &c, &node, verb, parent.as_ref());
+                let legacy = nav::legacy(&server, &c, &node);
+                let catalog = nav::ref_of(&node, "catalog");
+                let db = nav::ref_of(&node, "db");
+                let object = nav::object_of(&node);
+                match verb {
+                    "data" => hosts::open_data(&server, &c, &catalog, &db, &object, &Value::Null),
+                    "export" if !legacy || !catalog.is_empty() => {
+                        let table = if nav::ref_of(&node, "table").is_empty() { None } else { Some(object) };
+                        crate::features::dataio::export_dialog_ex(&server, &c, crate::features::dataio::ExportOpts { catalog, db, table, ..Default::default() });
+                    }
+                    "copy_name" if !legacy => {
+                        util::copy_text(&nav::copy_name_of(&node));
+                        util::toast_info(&tr("common.copied"));
+                    }
+                    v if !legacy && nav::structure_section(v).is_some() => {
+                        hosts::open_structure(&server, &c, &catalog, &db, &object, nav::structure_section(v).unwrap_or("fields"));
+                    }
+                    v if !legacy && nav::is_admin(v) => {
+                        let ctx = self.node_ctx(n, &c, &node);
+                        hosts::run_action(&ctx, v, parent.as_ref());
+                    }
+                    // 关系库的表操作带上 catalog（PostgreSQL 的数据库；空 = 连接设置的默认数据库）
+                    "import" if legacy => crate::features::dataio::import_dialog_cat(&server, &c, &catalog, &db, &object),
+                    "dump" if legacy => {
+                        let typ = { let t = nav::ref_of(&node, "type"); if t.is_empty() { api::s(&node, "kind").to_string() } else { t } };
+                        let tables = if matches!(typ.as_str(), "table" | "view") { vec![object] } else { Vec::new() };
+                        crate::features::dataio::dump_dialog_cat(&server, &c, &catalog, &db, tables);
+                    }
+                    "run_sql_file" if legacy => crate::features::dataio::run_sql_file_dialog_cat(&server, &c, &catalog, &db),
+                    "truncate" | "drop" if legacy => crate::features::dataio::danger_table_op_cat(&server, &c, &catalog, &db, &object, verb),
+                    "copy_select" | "copy_insert" => crate::features::dataio::copy_template_cat(&server, &c, &catalog, &db, &object, verb == "copy_insert"),
+                    _ => crate::features::nav_action(&server, &c, &node, verb, parent.as_ref()),
+                }
             }
         }
+    }
+
+    /// 驱动登记接管的动作（DriverUi.actions）。
+    fn driver_action(c: &Conn, verb: &str) -> Option<Rc<dyn Fn(&NodeCtx)>> {
+        drivers::get(&c.driver).and_then(|d| d.actions.get(verb).cloned())
     }
 
     /// 自测：展开到第一张表。
@@ -1494,12 +2112,19 @@ fn fill_row(row: &Row, n: &TreeNode) {
                 row.root.set_tooltip_text(Some(&format!("{}{}", tr(&format!("health.status.{st}")), if err.is_empty() { String::new() } else { format!("：{err}") })));
             }
         }
-        Kind::Nav { node, .. } => {
+        Kind::Nav { node, server, conn_id, .. } => {
             icons::set_image(&row.icon, &nav_icon(&node));
             let kind = api::s(&node, "kind");
             let detail = api::s(&node, "detail");
             let comment = api::s(&node, "comment");
+            // 驱动登记的显示名已经带了细节（Redis 的库节点「db0 · 1,204 键」）时，右边不再重复显示
+            let labeled = ctx()
+                .conn(&server, &conn_id)
+                .and_then(|c| drivers::get(&c.driver).and_then(|d| d.label.as_ref().and_then(|f| f(&node))))
+                .map(|l| !l.is_empty() && l != api::s(&node, "name"))
+                .unwrap_or(false);
             let d = match kind {
+                _ if labeled => String::new(),
                 "folder" => node.get("count").and_then(Value::as_i64).map(|c| c.to_string()).unwrap_or_else(|| detail.to_string()),
                 "database" | "catalog" => node.get("size_bytes").and_then(Value::as_f64).filter(|b| *b > 0.0).map(util::format_bytes).unwrap_or_else(|| detail.to_string()),
                 _ => if !detail.is_empty() { detail.to_string() } else { comment.to_string() },
@@ -1533,8 +2158,24 @@ fn fill_row(row: &Row, n: &TreeNode) {
         Kind::More { .. } => {
             icons::set_image(&row.icon, "more");
             row.label.add_css_class("lemi-muted");
+            row.root.set_tooltip_text(Some(&tr("explorer.loadMore")));
         }
     }
+}
+
+/// 驱动追加的菜单项：每项一个动作（按 sensitive 置灰）。
+fn extra_section(items: &[drivers::MenuItem], group: &gio::SimpleActionGroup) -> gio::Menu {
+    let sec = gio::Menu::new();
+    for (i, it) in items.iter().enumerate() {
+        let name = format!("x{i}");
+        let a = gio::SimpleAction::new(&name, None);
+        a.set_enabled(it.sensitive);
+        let run = it.run.clone();
+        a.connect_activate(move |_, _| run());
+        group.add_action(&a);
+        sec.append(Some(&it.label), Some(&format!("treex.{name}")));
+    }
+    sec
 }
 
 fn set_bar_color(bar: &gtk::Box, c: &gdk::RGBA) {

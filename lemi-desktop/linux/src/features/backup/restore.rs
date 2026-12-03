@@ -389,9 +389,14 @@ impl Wizard {
         api::s(&self.run, "driver").to_string()
     }
 
-    /// 能改库名还原：MySQL 的库、MongoDB 的库、Redis 的逻辑库号、PostgreSQL 的模式（只有自研导入器能改名）。
+    /// 能否按库名映射改名还原：服务端在 /backups/methods 的 restore_methods 里按各驱动的声明给出所选还原方式的 rename；
+    /// 取不到时按内置规则（MySQL 的库、MongoDB 的库、Redis 的逻辑库号、PostgreSQL 的模式只有自研导入器能改名）。
     fn can_map(&self) -> bool {
-        matches!(self.driver().as_str(), "mysql" | "mongodb" | "redis") || (self.is_pg() && self.method.borrow().as_str() == "lemi")
+        let method = self.method.borrow().clone();
+        if let Some(r) = self.rmethods.borrow().iter().find(|m| api::s(m, "id") == method).and_then(|m| m.get("rename")).and_then(Value::as_bool) {
+            return r;
+        }
+        matches!(self.driver().as_str(), "mysql" | "mongodb" | "redis") || (self.is_pg() && method == "lemi")
     }
 
     /// 预检结果里显示库名（按库区分的驱动），其他（SQLite）显示连接名。

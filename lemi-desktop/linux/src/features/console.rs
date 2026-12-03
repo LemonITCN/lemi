@@ -1,6 +1,11 @@
-//! 控制台（与网页版 ConsoleView 一致）：SQL 编辑器 + 服务端会话（手动事务、取消、续取）+ 多结果标签，
+//! 控制台（与网页版 ConsoleView 一致）：编辑器 + 服务端会话（手动事务、取消、续取）+ 多结果标签，
 //! 结果用数据表格显示（单表带主键时可以直接改）。执行全部 / 当前语句 / 选中，EXPLAIN 树，查询历史与收藏，
-//! 打开 / 保存 .sql 文件。生产连接上执行危险语句前确认。
+//! 打开 / 保存 .sql 文件。语言按连接驱动的查询语言（SQL、mongo、redis、es…），「执行当前语句」按核心的 lang.statement_at
+//! 切分（ES 的 Dev Tools 格式按请求块）。
+//! 执行前按核心 lang.classify 分类：禁止的语句一律不执行（结果区写明原因）；需要确认的语句非 SQL 语言在任何环境都确认
+//! （连同查询语言登记的 danger 原因），SQL 只在生产库确认危险语句。
+//! 文档类结果（model = document）可切换「表格 / JSON / 树」，命令结果（kind = doc）用 JSON 查看器；非关系库的行菜单有
+//! 「查看整篇文档」与驱动登记的行菜单。PostgreSQL 连接开了「显示全部数据库」时工具栏有数据库下拉（换数据库开新会话）。
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -17,15 +22,31 @@ use crate::core::ctx::ctx;
 use crate::core::model::{Conn, QueryResult};
 use crate::core::rpc::{call, rpc, RpcError};
 use crate::core::{icons, tr};
+use crate::features::drivers::hosts::docview::{self, DocResultView};
+use crate::features::drivers::hosts::{json::JsonView, nav};
+use crate::features::drivers::{self, MenuItem, RowCtx};
 use crate::trf;
-use crate::widgets::grid::{sample_text, DataGrid};
-use crate::widgets::sql_editor::SqlEditor;
+use crate::widgets::grid::{cells, sample_text, DataGrid};
+use crate::widgets::sql_editor::{SqlEditor, Utf16Map};
 use crate::widgets::{dialogs, util};
 
 pub struct ConsolePage {
     pub root: gtk::Box,
     server: String,
     conn: Conn,
+    /// 数据库（只有 PostgreSQL 有 catalog 层；空 = 连接设置的默认数据库）
+    catalog: RefCell<String>,
+    /// 会话所在的数据库（catalog 为空时由服务端给出默认数据库的名字）
+    session_catalog: RefCell<String>,
+    catalogs: RefCell<Vec<String>>,
+    cat_dd: gtk::DropDown,
+    /// 查询语言（sql:mysql、mongo、redis、es…）
+    language: String,
+    relational: bool,
+    /// 文档类结果的视图：table / json / tree（标签记住用户的选择）
+    doc_view: RefCell<String>,
+    view: RefCell<Option<Rc<DocResultView>>>,
+    json_views: RefCell<Vec<Rc<JsonView>>>,
     db: RefCell<String>,
     title: RefCell<String>,
     editor: Rc<SqlEditor>,
@@ -39,6 +60,8 @@ pub struct ConsolePage {
     grid: RefCell<Option<Rc<DataGrid>>>,
     changes: Cell<usize>,
     db_list: RefCell<Vec<String>>,
+    /// 正在换下拉的选项（set_model 会把选中项改成第一项并发通知，这时不算用户切换）
+    filling: Cell<bool>,
     // 控件
     run_btn: gtk::Button,
     cancel_btn: gtk::Button,
@@ -57,9 +80,29 @@ pub fn open(server: &str, conn: &Conn, db: &str, sql: &str, from_ai: bool) -> Op
     open_ex(server, conn, db, sql, from_ai, "", false)
 }
 
+/// 在某个数据库（catalog，只有 PostgreSQL 用）里打开控制台。
+pub fn open_cat(server: &str, conn: &Conn, catalog: &str, db: &str, sql: &str, from_ai: bool) -> Option<Rc<ConsolePage>> {
+    open_full(server, conn, catalog, db, sql, from_ai, "", false, "")
+}
+
+/// 恢复上次打开的控制台（`persist()` 的内容）。
+pub fn open_persisted(server: &str, conn: &Conn, t: &Value) -> Option<Rc<ConsolePage>> {
+    open_full(server, conn, api::s(t, "catalog"), api::s(t, "db"), api::s(t, "sql"), false, "", false, api::s(t, "doc_view"))
+}
+
 pub fn open_ex(server: &str, conn: &Conn, db: &str, sql: &str, from_ai: bool, title: &str, autorun: bool) -> Option<Rc<ConsolePage>> {
+    open_full(server, conn, "", db, sql, from_ai, title, autorun, "")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_full(server: &str, conn: &Conn, catalog: &str, db: &str, sql: &str, from_ai: bool, title: &str, autorun: bool, doc_view: &str) -> Option<Rc<ConsolePage>> {
     let wb = crate::app::workbench()?;
-    let page = ConsolePage::new(server, conn, db, sql, title);
+    // 有 catalog 层的驱动（PostgreSQL）里连接设置的 database 是数据库而不是模式：误当作库传进来时清掉
+    let db = if nav::has_catalogs(server, conn) && catalog.is_empty() && !db.is_empty() && db == conn.default_db() { "" } else { db };
+    let page = ConsolePage::new(server, conn, catalog, db, sql, title);
+    if !doc_view.is_empty() {
+        page.doc_view.replace(doc_view.to_string());
+    }
     wb.open("", page.clone(), from_ai, true);
     page.editor.grab_focus();
     if autorun {
@@ -102,11 +145,12 @@ pub fn open_sql_file(path: PathBuf) {
 }
 
 impl ConsolePage {
-    pub fn new(server: &str, conn: &Conn, db: &str, sql: &str, title: &str) -> Rc<Self> {
-        let language = ctx().driver(server, &conn.driver).map(|d| d.language()).unwrap_or_else(|| format!("sql:{}", conn.driver));
+    pub fn new(server: &str, conn: &Conn, catalog: &str, db: &str, sql: &str, title: &str) -> Rc<Self> {
+        let language = nav::language_of(server, conn);
+        let relational = nav::is_relational(server, conn);
         let editor = SqlEditor::new(&language, true);
         editor.set_text(sql);
-        editor.set_completion_target(server, &conn.id, "", db);
+        editor.set_completion_target(server, &conn.id, catalog, db);
         let root = util::vbox(0);
         // 工具栏
         let bar = util::hbox(2);
@@ -131,11 +175,21 @@ impl ConsolePage {
         let save_file = util::icon_button("save", &tr("menu.save_file"));
         let db_dd = gtk::DropDown::from_strings(&[]);
         db_dd.set_tooltip_text(Some(&tr("linux.console.database")));
+        db_dd.set_visible(false);
+        // 数据库（catalog）下拉：PostgreSQL 设置了「显示全部数据库」时，换数据库会开新的会话
+        let cat_dd = gtk::DropDown::from_strings(&[]);
+        cat_dd.set_tooltip_text(Some(&tr("console.catalog")));
+        cat_dd.set_visible(false);
         let tx_box = util::hbox(4);
+        // 驱动描述里的控制台能力：没有执行计划 / 事务的语言不显示对应按钮
+        let console_info = ctx().driver(server, &conn.driver).and_then(|d| d.console);
+        explain.set_visible(console_info.as_ref().map(|c| c.explain).unwrap_or(true));
+        tx_box.set_visible(console_info.as_ref().map(|c| c.transactions).unwrap_or(true));
         for w in [run_btn.upcast_ref::<gtk::Widget>(), run_all.upcast_ref(), cancel_btn.upcast_ref(), explain.upcast_ref(), format.upcast_ref()] {
             bar.append(w);
         }
         bar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        bar.append(&cat_dd);
         bar.append(&db_dd);
         bar.append(&tx_box);
         bar.append(&util::spacer());
@@ -178,6 +232,15 @@ impl ConsolePage {
             root,
             server: server.to_string(),
             conn: conn.clone(),
+            catalog: RefCell::new(catalog.to_string()),
+            session_catalog: RefCell::new(String::new()),
+            catalogs: RefCell::new(Vec::new()),
+            cat_dd: cat_dd.clone(),
+            language: language.clone(),
+            relational,
+            doc_view: RefCell::new(docview::default_view(&language)),
+            view: RefCell::new(None),
+            json_views: RefCell::new(Vec::new()),
             db: RefCell::new(db.to_string()),
             title: RefCell::new(title.to_string()),
             editor: editor.clone(),
@@ -191,6 +254,7 @@ impl ConsolePage {
             grid: RefCell::new(None),
             changes: Cell::new(0),
             db_list: RefCell::new(Vec::new()),
+            filling: Cell::new(false),
             run_btn: run_btn.clone(),
             cancel_btn: cancel_btn.clone(),
             db_dd: db_dd.clone(),
@@ -313,10 +377,25 @@ impl ConsolePage {
         let w = Rc::downgrade(&page);
         db_dd.connect_selected_notify(move |dd| {
             let Some(p) = w.upgrade() else { return };
+            if p.filling.get() {
+                return;
+            }
             let list = p.db_list.borrow().clone();
             let Some(name) = list.get(dd.selected() as usize).cloned() else { return };
             if name != *p.db.borrow() {
                 glib::spawn_future_local(async move { p.use_db(&name).await });
+            }
+        });
+        let w = Rc::downgrade(&page);
+        cat_dd.connect_selected_notify(move |dd| {
+            let Some(p) = w.upgrade() else { return };
+            if p.filling.get() {
+                return;
+            }
+            let list = p.catalogs.borrow().clone();
+            let Some(cat) = list.get(dd.selected() as usize).cloned() else { return };
+            if cat != p.current_catalog() {
+                glib::spawn_future_local(async move { p.switch_catalog(&cat).await });
             }
         });
         // 初始化：库清单与会话
@@ -343,37 +422,125 @@ impl ConsolePage {
         }
     }
 
+    /// 库下拉：关系库取 /databases（PostgreSQL 是当前数据库里的模式），其他按对象树根层的库；
+    /// 有 catalog 层且连接设置了「显示全部数据库」时另有数据库下拉（对象树根层的 catalog 节点）。
     async fn load_dbs(&self) {
-        let r = api::get(&self.server, &format!("/connections/{}/databases", api::enc(&self.conn.id))).await;
-        if let Ok(v) = r {
+        let catalog = self.catalog.borrow().clone();
+        let mut q = json!({});
+        if !catalog.is_empty() {
+            q["catalog"] = json!(catalog);
+        }
+        let names: Option<Vec<String>> = if self.relational {
+            api::get_q(&self.server, &format!("/connections/{}/databases", api::enc(&self.conn.id)), q.clone())
+                .await
+                .ok()
+                .map(|v| api::arr(&v, "databases").iter().map(|d| api::s(d, "name").to_string()).collect())
+        } else {
+            let mut nq = json!({"path": "[]"});
+            if !catalog.is_empty() {
+                nq["catalog"] = json!(catalog);
+            }
+            api::get_q(&self.server, &format!("/connections/{}/nav", api::enc(&self.conn.id)), nq)
+                .await
+                .ok()
+                .map(|v| api::arr(&v, "nodes").iter().filter(|n| api::s(n, "kind") == "database").map(|n| { let d = nav::ref_of(n, "db"); if d.is_empty() { api::s(n, "name").to_string() } else { d } }).collect())
+        };
+        if let Some(found) = names {
             let mut list: Vec<String> = vec![String::new()];
-            list.extend(api::arr(&v, "databases").iter().map(|d| api::s(d, "name").to_string()));
+            list.extend(found);
             if self.db.borrow().is_empty() && self.conn.driver == "sqlite" {
                 self.db.replace("main".into());
             }
-            let labels: Vec<String> = list.iter().map(|d| if d.is_empty() { tr("console.noDb") } else { d.clone() }).collect();
+            let labels: Vec<String> = list.iter().map(|d| if d.is_empty() { tr("console.noDb") } else { nav::db_label(&self.conn, d) }).collect();
             let model = gtk::StringList::new(&labels.iter().map(String::as_str).collect::<Vec<_>>());
+            self.filling.set(true);
+            self.db_list.replace(list.clone());
             self.db_dd.set_model(Some(&model));
             let cur = self.db.borrow().clone();
-            self.db_list.replace(list.clone());
             if let Some(i) = list.iter().position(|d| *d == cur) {
                 self.db_dd.set_selected(i as u32);
             }
+            self.filling.set(false);
             self.db_dd.set_visible(list.len() > 2);
         }
+        if self.relational && nav::has_catalogs(&self.server, &self.conn) && self.conn.params.get("show_all_databases").and_then(Value::as_bool).unwrap_or(false) {
+            let r = api::get_q(&self.server, &format!("/connections/{}/nav", api::enc(&self.conn.id)), json!({"path": "[]"})).await;
+            let cats: Vec<String> = r
+                .map(|v| api::arr(&v, "nodes").iter().filter(|n| api::s(n, "kind") == "catalog").map(|n| { let c = nav::ref_of(n, "catalog"); if c.is_empty() { api::s(n, "name").to_string() } else { c } }).collect())
+                .unwrap_or_default();
+            let cur = self.current_catalog();
+            let model = gtk::StringList::new(&cats.iter().map(String::as_str).collect::<Vec<_>>());
+            self.filling.set(true);
+            self.catalogs.replace(cats.clone());
+            self.cat_dd.set_model(Some(&model));
+            if let Some(i) = cats.iter().position(|c| *c == cur) {
+                self.cat_dd.set_selected(i as u32);
+            }
+            self.filling.set(false);
+            self.cat_dd.set_visible(cats.len() > 1);
+        }
+    }
+
+    /// 当前的数据库（catalog）：标签指定的，否则会话所在的默认数据库。
+    fn current_catalog(&self) -> String {
+        let c = self.catalog.borrow().clone();
+        if !c.is_empty() {
+            return c;
+        }
+        let s = self.session_catalog.borrow().clone();
+        if !s.is_empty() {
+            return s;
+        }
+        self.conn.params.get("database").and_then(Value::as_str).unwrap_or("").to_string()
+    }
+
+    /// 换数据库（catalog）：结束当前会话（未提交的事务先确认，结束会话会回滚），之后的语句在新数据库的会话里执行。
+    async fn switch_catalog(&self, cat: &str) {
+        if self.in_tx.get() && !dialogs::confirm(None, &tr("console.switchCatalogTitle"), &tr("console.switchCatalogHint"), &tr("common.confirm"), true).await {
+            // 下拉退回原来的数据库
+            let cur = self.current_catalog();
+            if let Some(i) = self.catalogs.borrow().iter().position(|c| *c == cur) {
+                self.cat_dd.set_selected(i as u32);
+            }
+            return;
+        }
+        let sid = self.sid.borrow().clone();
+        if !sid.is_empty() {
+            let server = self.server.clone();
+            glib::spawn_future_local(async move {
+                let _ = api::del(&server, &format!("/sessions/{}", api::enc(&sid))).await;
+            });
+        }
+        self.sid.replace(String::new());
+        self.in_tx.set(false);
+        self.render_tx();
+        self.catalog.replace(cat.to_string());
+        self.session_catalog.replace(String::new());
+        self.db.replace(String::new());
+        self.editor.set_completion_target(&self.server, &self.conn.id, cat, "");
+        self.load_dbs().await;
+        crate::app::refresh_tabs();
     }
 
     async fn open_session(&self) -> Result<(), RpcError> {
         // 连接池满时内核会一直等空闲连接：30 秒还开不出来就报超时，不让标签一直转
-        let r = api::post_timeout(&self.server, &format!("/connections/{}/sessions", api::enc(&self.conn.id)), json!({"db": *self.db.borrow()}), 30_000).await?;
+        let mut body = json!({"db": *self.db.borrow()});
+        let catalog = self.catalog.borrow().clone();
+        if !catalog.is_empty() {
+            body["catalog"] = json!(catalog);
+        }
+        let r = api::post_timeout(&self.server, &format!("/connections/{}/sessions", api::enc(&self.conn.id)), body, 30_000).await?;
         self.sid.replace(api::s(&r, "id").to_string());
         self.read_only.set(api::b(&r, "read_only"));
         self.in_tx.set(false);
+        self.session_catalog.replace(api::s(&r, "catalog").to_string());
         let d = api::s(&r, "database").to_string();
         if !d.is_empty() && self.db.borrow().is_empty() {
-            self.db.replace(d);
+            self.db.replace(d.clone());
+            self.select_db_in_list(&d);
         }
-        self.editor.set_completion_target(&self.server, &self.conn.id, "", &self.db.borrow());
+        self.editor.set_completion_target(&self.server, &self.conn.id, &catalog, &self.db.borrow());
+        crate::app::refresh_tabs();
         Ok(())
     }
 
@@ -418,11 +585,17 @@ impl ConsolePage {
         if sql.trim().is_empty() {
             return None;
         }
-        if self.conn.is_prod() && self.is_dangerous(&sql).await {
-            let ok = dialogs::confirm(None, &tr("console.prodDanger"), &trf!("console.prodDangerHint", name = self.conn.name), &tr("console.runAnyway"), true).await;
-            if !ok {
-                return None;
+        let parent = util::root_window(&self.root);
+        match precheck(parent.as_ref(), &self.server, &self.conn, &self.editor.language(), &sql).await {
+            Precheck::Cancel => return None,
+            Precheck::Forbidden { statement, reason } => {
+                // 不发给服务器（服务端也会拒绝）：结果区写明原因
+                let results = vec![QueryResult { statement, kind: "error".into(), error: trf!("linux.drivers.forbidden", reason = reason), ..Default::default() }];
+                self.results.replace(results.clone());
+                self.show_result(0);
+                return Some(results);
             }
+            Precheck::Go => {}
         }
         self.set_running(true);
         let r = self.with_session("/execute", json!({"sql": sql, "text": sql, "max_rows": ctx().setting_f64("grid.page_size", 500.0) as i64})).await;
@@ -444,21 +617,12 @@ impl ConsolePage {
             }
             Err(e) => vec![QueryResult { statement: sql.clone(), kind: "error".into(), error: e.text(), ..Default::default() }],
         };
-        let first = results.iter().position(|x| x.kind == "rows" || x.kind == "error").unwrap_or(0);
+        let first = results.iter().position(|x| matches!(x.kind.as_str(), "rows" | "error" | "doc" | "text")).unwrap_or(0);
         self.results.replace(results.clone());
         self.render_tx();
         self.show_result(first);
         crate::app::refresh_tabs();
         Some(results)
-    }
-
-    /// 生产库执行前的危险语句检查（核心 lang.classify：DROP、TRUNCATE、无 WHERE 的 UPDATE/DELETE、FLUSHALL 等）。
-    /// 核心不可用时宁可多确认一次。
-    async fn is_dangerous(&self, sql: &str) -> bool {
-        match call("lang.classify", json!({"language": self.editor.language(), "text": sql})).await {
-            Ok(v) => api::arr(&v, "statements").iter().any(|s| api::b(s, "dangerous") || api::b(s, "forbidden")),
-            Err(_) => true,
-        }
     }
 
     fn set_running(&self, on: bool) {
@@ -497,8 +661,7 @@ impl ConsolePage {
         match self.with_session("/explain", json!({"sql": sql, "text": sql})).await {
             Ok(v) => {
                 // 核心把各数据库的计划统一成一棵树（§8.11）
-                let language = ctx().driver(&self.server, &self.conn.driver).map(|d| d.language()).unwrap_or_else(|| format!("sql:{}", self.conn.driver));
-                let parsed = call("explain.parse", json!({"language": language, "format": api::s(&v, "format"), "plan": v.get("result").cloned().unwrap_or(Value::Null)})).await;
+                let parsed = call("explain.parse", json!({"language": self.language, "format": api::s(&v, "format"), "plan": v.get("result").cloned().unwrap_or(Value::Null)})).await;
                 match parsed {
                     Ok(p) => self.show_explain(&p),
                     Err(e) => util::toast_error(&e.text()),
@@ -510,7 +673,7 @@ impl ConsolePage {
 
     async fn use_db(&self, db: &str) {
         self.db.replace(db.to_string());
-        self.editor.set_completion_target(&self.server, &self.conn.id, "", db);
+        self.editor.set_completion_target(&self.server, &self.conn.id, &self.catalog.borrow(), db);
         let sid = self.sid.borrow().clone();
         if !sid.is_empty() {
             if let Err(e) = api::post(&self.server, &format!("/sessions/{}/use", api::enc(&sid)), json!({"db": db})).await {
@@ -594,7 +757,7 @@ impl ConsolePage {
         let mut n_exec = 0;
         for (k, r) in results.iter().enumerate() {
             let label = match r.kind.as_str() {
-                "rows" | "doc" => {
+                "rows" | "doc" | "text" => {
                     n_rows += 1;
                     format!("{} {n_rows}", tr("console.result"))
                 }
@@ -606,7 +769,14 @@ impl ConsolePage {
             };
             let b = gtk::ToggleButton::new();
             let bx = util::hbox(5);
-            bx.append(&icons::image(if r.kind == "rows" { "table" } else if r.kind == "error" { "error" } else { "check" }, 13));
+            let icon = match r.kind.as_str() {
+                "rows" => "table",
+                "error" => "error",
+                "doc" => "code",
+                "text" => "text",
+                _ => "check",
+            };
+            bx.append(&icons::image(icon, 13));
             bx.append(&gtk::Label::new(Some(&label)));
             b.set_child(Some(&bx));
             b.add_css_class("flat");
@@ -637,6 +807,8 @@ impl ConsolePage {
         util::clear_box(&self.body);
         util::clear_box(&self.status);
         self.grid.replace(None);
+        self.view.replace(None);
+        self.json_views.borrow_mut().clear();
         self.changes.set(0);
         let Some(r) = self.results.borrow().get(i).cloned() else {
             self.show_empty();
@@ -645,9 +817,15 @@ impl ConsolePage {
         match r.kind.as_str() {
             "rows" => {
                 let grid = DataGrid::new();
-                let language = ctx().driver(&self.server, &self.conn.driver).map(|d| d.language()).unwrap_or_else(|| format!("sql:{}", self.conn.driver));
-                grid.set_context(&self.conn.driver, &language, &self.db.borrow(), r.editable.get("table").and_then(Value::as_str).unwrap_or(""));
+                grid.set_context(&self.conn.driver, &self.language, &self.db.borrow(), r.editable.get("table").and_then(Value::as_str).unwrap_or(""));
+                // 数据模型：结果带的优先（文档结果），否则按连接的驱动
+                let model = if !r.model.is_empty() { r.model.clone() } else if self.relational { String::new() } else { nav::model_of(&self.server, &self.conn) };
+                grid.set_data_model(&model);
                 grid.set_data(&r.columns, r.rows.clone(), r.editable_ok(), r.editable_key());
+                if !self.relational {
+                    let me = self.me.borrow().clone();
+                    grid.set_extra_menu(Rc::new(move |row| me.upgrade().map(|p| p.row_menu(i, row)).unwrap_or_default()));
+                }
                 let me = self.me.borrow().clone();
                 grid.connect_changed(move |n| {
                     if let Some(p) = me.upgrade() {
@@ -665,15 +843,36 @@ impl ConsolePage {
                 let me = self.me.borrow().clone();
                 grid.connect_open_table(move |db, table, w| {
                     if let Some(p) = me.upgrade() {
-                        crate::features::table::open(&p.server, &p.conn, &db, &table, &json!({"where": w}), false);
+                        let mut params = json!({"where": w});
+                        let cat = p.catalog.borrow().clone();
+                        if !cat.is_empty() {
+                            params["catalog"] = json!(cat);
+                        }
+                        crate::features::table::open(&p.server, &p.conn, &db, &table, &params, false);
                     }
                 });
-                self.body.append(&grid.root);
+                // 文档结果：表格 / JSON / 树（默认视图按查询语言，用户的选择按标签记住）
+                let view = DocResultView::new(grid.clone(), &self.doc_view.borrow());
+                view.set_document(r.model == "document");
+                let me = self.me.borrow().clone();
+                view.connect_mode_changed(move |m| {
+                    if let Some(p) = me.upgrade() {
+                        p.doc_view.replace(m.to_string());
+                    }
+                });
+                self.body.append(&view.root);
                 self.grid.replace(Some(grid));
+                self.view.replace(Some(view));
             }
-            "doc" | "text" => {
-                let text = if r.kind == "doc" { serde_json::to_string_pretty(&r.doc).unwrap_or_default() } else { r.text.clone() };
-                let (sw, tv) = util::text_area(&text, true, 10);
+            "doc" => {
+                // 命令返回的 JSON（Mongo 命令结果、ES 响应、Redis 复杂回复）
+                let v = JsonView::new(r.doc.clone(), "tree", 1);
+                v.root.set_vexpand(true);
+                self.body.append(&v.root);
+                self.json_views.borrow_mut().push(v);
+            }
+            "text" => {
+                let (sw, tv) = util::text_area(&r.text, true, 10);
                 tv.set_editable(false);
                 sw.set_vexpand(true);
                 self.body.append(&sw);
@@ -721,7 +920,8 @@ impl ConsolePage {
             let stmt = r.statement.clone();
             exp.connect_clicked(move |_| {
                 if let Some(p) = me.upgrade() {
-                    crate::features::dataio::export_dialog(&p.server, &p.conn, &p.db.borrow(), None, "", "", Some(&stmt));
+                    let o = crate::features::dataio::ExportOpts { catalog: p.catalog.borrow().clone(), db: p.db.borrow().clone(), text: Some(stmt.clone()), ..Default::default() };
+                    crate::features::dataio::export_dialog_ex(&p.server, &p.conn, o);
                 }
             });
             self.status.append(&exp);
@@ -753,6 +953,9 @@ impl ConsolePage {
                 if let Some(g) = self.grid.borrow().as_ref() {
                     g.append_rows(rows);
                 }
+                if let Some(v) = self.view.borrow().as_ref() {
+                    v.data_changed();
+                }
                 self.render_status();
             }
             Err(e) => util::toast_error(&e.text()),
@@ -778,11 +981,23 @@ impl ConsolePage {
             body["db"] = json!(db);
         }
         body["session"] = json!(*self.sid.borrow());
+        let catalog = self.catalog.borrow().clone();
+        if !catalog.is_empty() {
+            body["catalog"] = json!(catalog);
+        }
         match api::post(&self.server, &format!("/connections/{}/data/apply", api::enc(&self.conn.id)), body).await {
             Ok(a) => {
                 let failed = a.get("failed_at").and_then(Value::as_i64).unwrap_or(-1);
                 if failed >= 0 {
-                    util::toast_error(&trf!("table.applyFailed", n = failed + 1, err = api::s(&a, "error")));
+                    // 非关系库不能保证事务时 atomic = false：前面几处已经生效、不会撤销，重新执行显示真实数据
+                    let atomic = a.get("atomic").and_then(Value::as_bool).unwrap_or(true);
+                    let applied = api::i(&a, "applied");
+                    if !atomic && applied > 0 {
+                        util::toast_error(&trf!("table.applyFailedPartial", n = failed + 1, applied = applied, err = api::s(&a, "error")));
+                        self.run(false, Some(r.statement.clone())).await;
+                    } else {
+                        util::toast_error(&trf!(if atomic { "table.applyFailed" } else { "table.applyFailedNone" }, n = failed + 1, err = api::s(&a, "error")));
+                    }
                     return;
                 }
                 util::toast_ok(&trf!("table.applied", n = api::i(&a, "applied")));
@@ -1117,6 +1332,177 @@ impl ConsolePage {
     }
 }
 
+impl ConsolePage {
+    /// 最后一个返回行的结果（服务端的整篇文档只认当前结果集）。
+    fn last_rows_result(&self) -> Option<usize> {
+        self.results.borrow().iter().rposition(|r| r.kind == "rows")
+    }
+
+    /// 非关系库结果行的右键追加项：查看整篇文档、驱动登记的行菜单（RowCtx）。
+    fn row_menu(self: &Rc<Self>, idx: usize, row: usize) -> Vec<MenuItem> {
+        let Some(r) = self.results.borrow().get(idx).cloned() else { return Vec::new() };
+        if r.kind != "rows" || row >= r.rows.len() {
+            return Vec::new();
+        }
+        let mut items = Vec::new();
+        let current = self.last_rows_result() == Some(idx);
+        if r.model == "document" && current {
+            let w = Rc::downgrade(self);
+            items.push(MenuItem::new(&tr("console.viewDocument"), "code", move || {
+                if let Some(p) = w.upgrade() {
+                    glib::spawn_future_local(async move { p.show_document(row).await });
+                }
+            }));
+        }
+        let Some(hook) = drivers::get(&self.conn.driver).and_then(|d| d.row_menu.clone()) else { return items };
+        let cells_map: serde_json::Map<String, Value> = r.columns.iter().enumerate().map(|(i, c)| (c.name.clone(), r.rows[row].get(i).cloned().unwrap_or(Value::Null))).collect();
+        let db = r.editable.get("db").and_then(Value::as_str).filter(|d| !d.is_empty()).map(String::from).unwrap_or_else(|| self.db.borrow().clone());
+        let me = Rc::downgrade(self);
+        let full_document: Rc<dyn Fn() -> drivers::DocFuture> = {
+            let me = me.clone();
+            Rc::new(move || {
+                let me = me.clone();
+                Box::pin(async move {
+                    let p = me.upgrade()?;
+                    if !current {
+                        return None;
+                    }
+                    p.fetch_document(row).await.ok()
+                })
+            })
+        };
+        let stmt = r.statement.clone();
+        let reload: Rc<dyn Fn()> = Rc::new(move || {
+            if let Some(p) = me.upgrade() {
+                let stmt = stmt.clone();
+                glib::spawn_future_local(async move {
+                    p.run(false, Some(stmt)).await;
+                });
+            }
+        });
+        let ctx = RowCtx {
+            server: self.server.clone(),
+            conn: self.conn.clone(),
+            catalog: self.catalog.borrow().clone(),
+            db,
+            table: r.editable.get("table").and_then(Value::as_str).unwrap_or("").to_string(),
+            row: cells_map,
+            key_cols: r.editable_key(),
+            editable: r.editable_ok() && !self.read_only.get(),
+            full_document,
+            reload,
+        };
+        items.extend(hook(&ctx));
+        items
+    }
+
+    /// 当前结果集第 row 行的整篇文档（GET /sessions/{sid}/document，还原成普通 JSON）。
+    async fn fetch_document(&self, row: usize) -> Result<Value, RpcError> {
+        let sid = self.sid.borrow().clone();
+        let v = api::get_q(&self.server, &format!("/sessions/{}/document", api::enc(&sid)), json!({"row": row.to_string()})).await?;
+        Ok(cells::cells_to_doc(v.get("document").unwrap_or(&Value::Null)))
+    }
+
+    async fn show_document(&self, row: usize) {
+        match self.fetch_document(row).await {
+            Ok(doc) => {
+                let parent = util::root_window(&self.root);
+                crate::features::drivers::hosts::show_json_dialog(parent.as_ref(), &tr("console.document"), doc, 2);
+            }
+            Err(e) => util::toast_error(&e.text()),
+        }
+    }
+}
+
+/// 执行前检查的结论。
+pub enum Precheck {
+    /// 可以执行
+    Go,
+    /// 用户在确认框里取消了
+    Cancel,
+    /// 有一律禁止的语句：不执行
+    Forbidden { statement: String, reason: String },
+}
+
+/// 执行前按核心 lang.classify 分类（docs/desktop.md §8.8）：禁止的语句一律不执行；危险或必须确认的语句——SQL 只在生产库确认，
+/// 其他语言（删库、删集合、删索引、FLUSHALL…）在任何环境都确认，查询语言登记的 danger 原因也合进来（两边的清单不完全一致时宁可多问一次）。
+/// 核心分不了类时生产库照样确认。
+pub async fn precheck(parent: Option<&gtk::Window>, _server: &str, conn: &Conn, language: &str, text: &str) -> Precheck {
+    let sql_lang = nav::is_sql(language);
+    let cl = call("lang.classify", json!({"language": language, "text": text, "lang": if crate::core::strings::is_zh() { "zh-CN" } else { "en" }})).await;
+    let stmts: Vec<Value> = match cl {
+        Ok(v) => api::arr(&v, "statements").to_vec(),
+        Err(_) => {
+            if conn.is_prod() && !dialogs::confirm(parent, &tr("console.prodDanger"), &trf!("console.prodDangerHint", name = conn.name), &tr("console.runAnyway"), true).await {
+                return Precheck::Cancel;
+            }
+            return Precheck::Go;
+        }
+    };
+    let map = Utf16Map::new(text);
+    let slice = |s: &Value| -> String {
+        let a = map.to_char(api::i(s, "start")).max(0) as usize;
+        let b = map.to_char(s.get("end").and_then(Value::as_i64).unwrap_or(text.encode_utf16().count() as i64)).max(0) as usize;
+        text.chars().skip(a).take(b.saturating_sub(a)).collect()
+    };
+    if let Some(bad) = stmts.iter().find(|s| api::b(s, "forbidden")) {
+        let reason = api::s(bad, "reason");
+        return Precheck::Forbidden { statement: slice(bad), reason: if reason.is_empty() { api::s(bad, "keyword").to_string() } else { reason.to_string() } };
+    }
+    let mut reasons: Vec<String> = Vec::new();
+    let mut dangerous = false;
+    for s in &stmts {
+        if api::b(s, "dangerous") || api::b(s, "confirm") {
+            dangerous = true;
+            let r = api::s(s, "reason");
+            reasons.push(if r.is_empty() { api::s(s, "keyword").to_string() } else { r.to_string() });
+        }
+    }
+    // 查询语言登记的确认规则（网页版 LanguageSpec.danger）：核心没标、驱动要确认的也确认
+    if !sql_lang {
+        if let Some(hook) = drivers::language(language).and_then(|l| l.danger) {
+            if stmts.is_empty() {
+                let why = hook(text.trim());
+                if !why.is_empty() {
+                    reasons.push(why);
+                }
+            }
+            for s in &stmts {
+                let why = hook(&slice(s));
+                if !why.is_empty() {
+                    reasons.push(why);
+                }
+            }
+        }
+    }
+    reasons.retain(|r| !r.is_empty());
+    let mut uniq: Vec<String> = Vec::new();
+    for r in reasons {
+        if !uniq.contains(&r) {
+            uniq.push(r);
+        }
+    }
+    if !dangerous && uniq.is_empty() {
+        return Precheck::Go;
+    }
+    let sep = if crate::core::strings::is_zh() { "；" } else { "; " };
+    let joined = uniq.join(sep);
+    let ok = if sql_lang {
+        if !conn.is_prod() {
+            return Precheck::Go;
+        }
+        let msg = if joined.is_empty() { trf!("console.prodDangerHint", name = conn.name) } else { format!("{}\n\n{joined}", trf!("console.prodDangerHint", name = conn.name)) };
+        dialogs::confirm(parent, &tr("console.prodDanger"), &msg, &tr("console.runAnyway"), true).await
+    } else {
+        dialogs::confirm(parent, &tr("console.dangerTitle"), &trf!("console.dangerHint", name = conn.name, reasons = joined), &tr("console.runAnyway"), true).await
+    };
+    if ok {
+        Precheck::Go
+    } else {
+        Precheck::Cancel
+    }
+}
+
 impl TabPage for ConsolePage {
     fn widget(&self) -> gtk::Widget {
         self.root.clone().upcast()
@@ -1129,12 +1515,7 @@ impl TabPage for ConsolePage {
         if !t.is_empty() {
             return t;
         }
-        let db = self.db.borrow().clone();
-        if db.is_empty() {
-            self.conn.name.clone()
-        } else {
-            format!("{} · {db}", self.conn.name)
-        }
+        nav::console_title(&self.server, &self.conn, &self.catalog.borrow(), &self.db.borrow())
     }
     fn icon(&self) -> &'static str {
         "terminal"
@@ -1194,22 +1575,38 @@ impl TabPage for ConsolePage {
         }
     }
     fn persist(&self) -> Value {
-        json!({"kind": "console", "server": self.server, "connection_id": self.conn.id, "db": *self.db.borrow(), "sql": self.editor.text()})
+        json!({"kind": "console", "server": self.server, "connection_id": self.conn.id, "catalog": *self.catalog.borrow(), "db": *self.db.borrow(), "sql": self.editor.text(), "doc_view": *self.doc_view.borrow()})
     }
     fn read_state(&self, max_rows: usize) -> Value {
         let results = self.results.borrow();
         let shown = results.iter().find(|r| r.kind == "rows");
-        json!({
+        let mut st = json!({
             "kind": "console", "title": self.title(), "connection_id": self.conn.id, "db": *self.db.borrow(), "sql": self.editor.text(), "in_tx": self.in_tx.get(),
             "table": Value::Null, "where": Value::Null, "order_by": Value::Null,
-            "results": results.iter().map(|r| json!({"kind": r.kind, "statement": r.statement, "columns": r.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>(), "rows_loaded": r.rows.len(), "affected": r.affected, "error": if r.error.is_empty() { Value::Null } else { json!(r.error) }})).collect::<Vec<_>>(),
+            "results": results.iter().map(|r| {
+                let mut x = json!({"kind": r.kind, "statement": r.statement, "columns": r.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>(), "rows_loaded": r.rows.len(), "affected": r.affected, "error": if r.error.is_empty() { Value::Null } else { json!(r.error) }});
+                if r.kind == "text" {
+                    x["text"] = json!(r.text);
+                }
+                if r.kind == "doc" {
+                    x["doc"] = json!(cells::compact_json(&r.doc, 4000));
+                }
+                x
+            }).collect::<Vec<_>>(),
             "selection": self.grid.borrow().as_ref().map(|g| g.selection_info()).unwrap_or(Value::Null),
             "visible_rows_sample": {
                 "columns": shown.map(|r| r.columns.iter().map(|c| c.name.clone()).collect::<Vec<_>>()).unwrap_or_default(),
                 "rows": shown.map(|r| r.rows.iter().take(max_rows).map(|row| row.iter().map(|v| sample_text(Some(v))).collect::<Vec<_>>()).collect::<Vec<_>>()).unwrap_or_default(),
             },
             "total_loaded": results.iter().map(|r| r.rows.len()).sum::<usize>(),
-        })
+        });
+        if !self.relational {
+            st["language"] = json!(self.language);
+            if !self.catalog.borrow().is_empty() {
+                st["catalog"] = json!(*self.catalog.borrow());
+            }
+        }
+        st
     }
     fn as_any(&self) -> &dyn Any {
         self

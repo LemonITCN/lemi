@@ -19,6 +19,8 @@ pub struct DdlPage {
     root: gtk::Box,
     server: String,
     conn: Conn,
+    /// PostgreSQL 的数据库（空 = 连接设置的默认数据库）
+    catalog: String,
     db: String,
     kind: String,
     name: String,
@@ -26,19 +28,24 @@ pub struct DdlPage {
 }
 
 pub fn open(server: &str, conn: &Conn, db: &str, kind: &str, name: &str) {
+    open_cat(server, conn, "", db, kind, name);
+}
+
+/// 带 catalog 打开（PostgreSQL 非默认数据库里的对象）。
+pub fn open_cat(server: &str, conn: &Conn, catalog: &str, db: &str, kind: &str, name: &str) {
     let Some(wb) = crate::app::workbench() else { return };
     let kind = if kind.is_empty() { "table" } else { kind };
-    let key = format!("ddl:{server}:{}:{db}:{kind}:{name}", conn.id);
+    let key = format!("ddl:{server}:{}:{catalog}:{db}:{kind}:{name}", conn.id);
     if let Some(ex) = wb.find_key(&key) {
         wb.activate(&ex.id);
         return;
     }
-    let page = DdlPage::new(server, conn, db, kind, name);
+    let page = DdlPage::new(server, conn, catalog, db, kind, name);
     wb.open(&key, page, false, true);
 }
 
 impl DdlPage {
-    fn new(server: &str, conn: &Conn, db: &str, kind: &str, name: &str) -> Rc<Self> {
+    fn new(server: &str, conn: &Conn, catalog: &str, db: &str, kind: &str, name: &str) -> Rc<Self> {
         let language = ctx().driver(server, &conn.driver).map(|d| d.language()).unwrap_or_else(|| format!("sql:{}", conn.driver));
         let editor = SqlEditor::new(&language, false);
         let root = util::vbox(0);
@@ -56,7 +63,7 @@ impl DdlPage {
         bar.append(&console);
         root.append(&bar);
         root.append(&editor.root);
-        let page = Rc::new(DdlPage { root, server: server.into(), conn: conn.clone(), db: db.into(), kind: kind.into(), name: name.into(), editor });
+        let page = Rc::new(DdlPage { root, server: server.into(), conn: conn.clone(), catalog: catalog.into(), db: db.into(), kind: kind.into(), name: name.into(), editor });
         let w = Rc::downgrade(&page);
         refresh.connect_clicked(move |_| {
             if let Some(p) = w.upgrade() {
@@ -83,7 +90,10 @@ impl DdlPage {
     fn load(self: &Rc<Self>) {
         let me = self.clone();
         glib::spawn_future_local(async move {
-            let q = json!({"db": me.db, "kind": me.kind, "name": me.name});
+            let mut q = json!({"db": me.db, "kind": me.kind, "name": me.name});
+            if !me.catalog.is_empty() {
+                q["catalog"] = json!(me.catalog);
+            }
             match api::get_q(&me.server, &format!("/connections/{}/ddl", api::enc(&me.conn.id)), q).await {
                 Ok(v) => {
                     let ddl = v.get("ddl").and_then(Value::as_str).unwrap_or("").to_string();
@@ -127,7 +137,7 @@ impl TabPage for DdlPage {
         self.conn.is_prod()
     }
     fn persist(&self) -> Value {
-        json!({"kind": "ddl", "server": self.server, "connection_id": self.conn.id, "db": self.db, "object_kind": self.kind, "name": self.name})
+        json!({"kind": "ddl", "server": self.server, "connection_id": self.conn.id, "catalog": self.catalog, "db": self.db, "object_kind": self.kind, "name": self.name})
     }
     fn as_any(&self) -> &dyn Any {
         self

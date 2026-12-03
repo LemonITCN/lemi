@@ -73,6 +73,9 @@ pub struct GridModel {
     undo: Vec<Undo>,
     pub editable: bool,
     pub key_cols: Vec<String>,
+    /// 数据模型（docs/drivers.md §2）：relational（空）/ document / keyvalue / search。非关系库的结果按文档处理：
+    /// 字段可以缺失（`$none`）、键（_id）不能改、新行没填的字段不写
+    pub model: String,
 }
 
 pub fn is_default(v: &Value) -> bool {
@@ -133,14 +136,47 @@ impl GridModel {
         n
     }
 
+    /// 文档类结果（非关系库）。
+    pub fn doc_mode(&self) -> bool {
+        !self.model.is_empty() && self.model != "relational"
+    }
+
+    /// 新行里没填的单元格：关系库写默认值，文档没有这个字段。
+    pub fn blank(&self) -> Value {
+        if self.doc_mode() {
+            json!({"$none": true})
+        } else {
+            json!({"$default": true})
+        }
+    }
+
     pub fn col_editable(&self, c: usize) -> bool {
         let Some(col) = self.cols.get(c) else { return false };
+        if self.doc_mode() {
+            // 文档结果的列没有来源表信息，按列名提交
+            return self.editable && !col.readonly;
+        }
         self.editable && col.has_source_table() && !col.readonly
+    }
+
+    /// 单元格能否编辑：文档的键（_id）不能改，只有新行可以指定。
+    pub fn cell_editable(&self, r: usize, c: usize) -> bool {
+        if !self.col_editable(c) {
+            return false;
+        }
+        if self.doc_mode() && r < self.n0() {
+            if let Some(col) = self.cols.get(c) {
+                if self.key_cols.contains(&col.origin) {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// 改一个单元格；返回是否真的改了。
     pub fn set_value(&mut self, r: usize, c: usize, v: Value, record: bool) -> bool {
-        if !self.col_editable(c) || self.deleted.contains(&r) {
+        if !self.cell_editable(r, c) || self.deleted.contains(&r) {
             return false;
         }
         if r < self.n0() {
@@ -179,7 +215,8 @@ impl GridModel {
             let n0 = self.n0();
             if let Some(row) = self.added.get_mut(u.r.wrapping_sub(n0)) {
                 if u.c < row.len() {
-                    row[u.c] = u.prev.unwrap_or_else(|| json!({"$default": true}));
+                    let blank = if !self.model.is_empty() && self.model != "relational" { json!({"$none": true}) } else { json!({"$default": true}) };
+                    row[u.c] = u.prev.unwrap_or(blank);
                 }
             }
         } else {
@@ -202,7 +239,7 @@ impl GridModel {
                 let col = &self.cols[c];
                 match copy_from {
                     Some(src) if !self.key_cols.contains(&col.origin) => self.value(src, c).cloned().unwrap_or(Value::Null),
-                    _ => json!({"$default": true}),
+                    _ => self.blank(),
                 }
             })
             .collect();
@@ -269,7 +306,9 @@ impl GridModel {
             out.push(json!({"op": "update", "row": self.rows[*r], "set": set}));
         }
         for row in &self.added {
-            out.push(json!({"op": "insert", "values": row}));
+            // 文档：新行里没有的字段（$none）不写，交给核心时按「不写该列」的 $default 传
+            let values: Vec<Value> = row.iter().map(|v| if crate::widgets::grid::cells::is_none_cell(v) { json!({"$default": true}) } else { v.clone() }).collect();
+            out.push(json!({"op": "insert", "values": values}));
         }
         for r in &self.deleted {
             out.push(json!({"op": "delete", "row": self.rows[*r]}));

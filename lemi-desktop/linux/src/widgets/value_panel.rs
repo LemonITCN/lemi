@@ -1,5 +1,8 @@
 //! 值面板（spec §9.1）：查看与编辑单个单元格的完整值——文本、JSON（格式化与校验）、十六进制、图片预览、日期。
 //! 扩展编码的显示与编辑文本经核心 `grid.cell_text`，保存时经 `grid.parse_value` 转回提交用的值。
+//! 文档类结果（`open_ex` 的 doc_mode，同网页版 ValueEditor 的 docMode）：`$json` 按 JSON 编辑并以 `{"$json": 值}` 提交；
+//! 特殊类型（`$ext`）只改文本、类型不变并按类型校验；可以勾选「没有这个字段」（提交 `{"$none": true}` 删掉字段），
+//! 在没有的字段上输入即新增该字段。
 
 use std::future::Future;
 use std::pin::Pin;
@@ -12,6 +15,7 @@ use serde_json::{json, Value};
 use crate::core::rpc::{call, RpcError};
 use crate::core::tr;
 use crate::widgets::dialogs::Dialog;
+use crate::widgets::grid::cells;
 use crate::widgets::grid::model::{is_default, Col};
 use crate::widgets::util;
 
@@ -73,10 +77,21 @@ fn pretty_json(s: &str) -> Option<String> {
 }
 
 /// 打开值面板；返回新值（None 表示取消或只读查看）。
+#[allow(dead_code)] // 关系库的旧调用方与驱动页面用；表格用 open_ex
 pub async fn open(parent: Option<&gtk::Window>, col: &Col, value: Value, editable: bool, loader: Option<Pin<Box<dyn Future<Output = Result<Value, RpcError>>>>>) -> Option<Value> {
+    open_ex(parent, col, value, editable, loader, false).await
+}
+
+/// 打开值面板；`doc_mode` 为文档类结果（非关系库）。
+pub async fn open_ex(parent: Option<&gtk::Window>, col: &Col, value: Value, editable: bool, loader: Option<Pin<Box<dyn Future<Output = Result<Value, RpcError>>>>>, doc_mode: bool) -> Option<Value> {
     let title = if col.type_name.is_empty() { col.name.clone() } else { format!("{} · {}", col.name, col.type_name.to_lowercase()) };
+    // 特殊类型（ObjectId、Date…）：编辑时类型不变
+    let ext_type = if doc_mode { cells::ext_of(&value).map(|(t, _)| t) } else { None };
     let d = Dialog::new(parent, &title, 680);
-    d.window.set_default_height(520);
+    // 特殊类型只改一行文本：对话框按内容高度
+    if ext_type.is_none() {
+        d.window.set_default_height(520);
+    }
     let binary = value.get("$bin").is_some() || col.kind == "binary";
     let is_date = matches!(col.kind.as_str(), "date" | "datetime" | "timestamp");
     // 原始值交给 grid.parse_value 当 orig：扩展类型（ObjectId、Date…）按类型校验并包回原来的编码
@@ -103,7 +118,10 @@ pub async fn open(parent: Option<&gtk::Window>, col: &Col, value: Value, editabl
     let seg = util::Segmented::new(&opts, initial_mode);
 
     let bar = util::hbox(10);
-    bar.append(&seg.widget);
+    match &ext_type {
+        Some(t) => bar.append(&util::badge(t, "accent")),
+        None => bar.append(&seg.widget),
+    }
     bar.append(&util::spacer());
     let trunc_badge = util::badge(&tr("grid.truncated"), "warning");
     trunc_badge.set_visible(false);
@@ -111,20 +129,39 @@ pub async fn open(parent: Option<&gtk::Window>, col: &Col, value: Value, editabl
     let loading = util::spinner();
     loading.set_visible(false);
     bar.append(&loading);
+    // 文档没有这个字段（提交为 {"$none": true}）
+    let absent = gtk::CheckButton::with_label(&tr("grid.noField"));
+    absent.set_active(cells::is_none_cell(&value));
+    absent.set_visible(doc_mode && editable);
+    bar.append(&absent);
     let null_check = gtk::CheckButton::with_label("NULL");
     null_check.add_css_class("lemi-mono");
     null_check.set_active(value.is_null());
     null_check.set_visible(editable && col.nullable != Some(false));
     bar.append(&null_check);
     d.content.append(&bar);
+    if doc_mode && !editable && cells::is_none_cell(&value) {
+        d.content.append(&util::muted_line(&tr("grid.noFieldHint")));
+    }
 
     let stack = gtk::Stack::new();
-    stack.set_vexpand(true);
+    stack.set_vexpand(ext_type.is_none());
+    // 日期页（日历）不撑高文本页
+    stack.set_vhomogeneous(false);
     // 文本 / JSON / 十六进制共用一个文本框
-    let (sw, tv) = util::text_area("", true, 14);
-    sw.set_vexpand(true);
+    let (sw, tv) = util::text_area("", true, if ext_type.is_some() { 3 } else { 14 });
+    sw.set_vexpand(ext_type.is_none());
     tv.set_editable(editable);
     stack.add_named(&sw, Some("text"));
+    {
+        // 在没有的字段上输入即新增该字段
+        let absent = absent.clone();
+        tv.buffer().connect_changed(move |b| {
+            if absent.is_active() && b.char_count() > 0 && absent.is_visible() {
+                absent.set_active(false);
+            }
+        });
+    }
     // 日期
     let date_box = util::vbox(8);
     let cal = gtk::Calendar::new();
@@ -265,15 +302,31 @@ pub async fn open(parent: Option<&gtk::Window>, col: &Col, value: Value, editabl
             d.close();
             return None;
         }
+        if doc_mode && absent.is_active() {
+            d.close();
+            return Some(json!({"$none": true}));
+        }
         if null_check.is_active() {
             d.close();
             return Some(Value::Null);
         }
         let mode = seg.value();
+        if let Some(t) = &ext_type {
+            let text = util::text_of(&tv);
+            let bad = cells::validate_ext(t, &text);
+            if !bad.is_empty() {
+                err.set_text(&tr(&format!("grid.extErr.{bad}")).replace("{type}", t));
+                err.set_visible(true);
+                continue;
+            }
+        }
         let text = if mode == "date" { date_text(&cal, &time_entry, &col.kind) } else { util::text_of(&tv) };
         let kind = if mode == "hex" {
             "binary".to_string()
-        } else if mode == "json" {
+        } else if mode == "json" && doc_mode && ext_type.is_none() {
+            // 文档的 JSON 值以 {"$json": 值} 提交
+            "document".to_string()
+        } else if mode == "json" && ext_type.is_none() {
             "json".to_string()
         } else {
             col.kind.clone()
