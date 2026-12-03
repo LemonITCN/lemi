@@ -382,7 +382,9 @@ Go 的参考客户端：`lemi-service/internal/desktop/rpctest`（发请求、�
 `accent`、`danger`、`warning`、`success`、`info`、`text`、`text_secondary`、`border`、`bg`、`bg_alt`、`selection`、`grid_modified`（改过的单元格，黄）、`grid_inserted`（新行，绿）、`grid_deleted`（待删除行，红）、`grid_null`（NULL 文字色）、`prod_border`（生产连接边框，红）、`env_test`、`env_dev`、`syntax.<词法类型>`（§8.8）、`chart.series`（图表系列色数组）、`health.up/down/partial/none`。
 
 - 返回的是扁平对象：键就是上面的名字（带点号的也是一个键，例如 `"syntax.keyword"`、`"health.up"`），值是颜色字符串，`chart.series` 是数组。
-- 另有：`text_tertiary`（更淡的文字）、`border_strong`、`bg_hover`、`chart.axis`、`chart.grid`、`chart.label`、`chart.tooltip_bg`、`chart.tooltip_text`（界面画图表提示框时用）。
+- 另有：`text_tertiary`（更淡的文字）、`border_strong`、`bg_hover`、`chart.axis`、`chart.grid`、`chart.label`、`chart.tooltip_bg`、`chart.tooltip_text`（界面画图表提示框时用）、`chart.pointer` / `chart.pointer_shadow`（提示指示线 / 阴影的缺省色，§8.5）。
+- `success_soft`、`danger_soft`、`warning_soft`：状态的浅底色（徽标、提示条），浅色取网页版 `.lm-badge.success`、`--danger-bg`、`.lm-badge.warning`（`#2f8a5b1f`、`#d44c471a`、`#c27c0e21`），深色为 `#4fb37f24`、`#e66a6424`、`#e0a53a24`。
+- `chart.monitor`：监控曲线与健康检查延迟曲线的主色、次色（两色数组，网页版 `--viz-1` / `--viz-2`）：浅色 `["#2a78d6", "#eb6834"]`，深色 `["#3987e5", "#d95926"]`。三端组装这两类图表时放进 option 的 `color`。
 - 取值与网页版样式令牌一致（`lemi-console/src/styles/tokens.css`、表格与健康检查页的状态色）；`accent` 为品牌柠檬黄绿 `#b59a12`；图表系列色取 ECharts 默认主题（深色取 ECharts dark 主题）。
 
 ### 8.4 绘制指令（Scene）
@@ -396,9 +398,17 @@ Go 的参考客户端：`lemi-service/internal/desktop/rpctest`（发请求、�
   "items": [ Item, ... ],            // 按顺序画，后画的在上
   "tips": [ Tip, ... ],              // 悬停提示，Item.tip 是这里的下标
   "acts": [ Act, ... ],              // 可点的动作（图例开关、展开节点），Item.act 是下标
-  "camera": {"alpha": 30, "beta": 40, "distance": 200}   // 只有 3D 图有；界面拖动后带新角度重新请求
+  "camera": {"alpha": 30, "beta": 40, "distance": 200},  // 只有 3D 图有；界面拖动后带新角度重新请求
+  "axis_pointer": {"type": "line", "color": "#b9bec9", "dash": [4, 4]},     // 只有按坐标轴触发提示的图表有（§8.5）；sw 缺省 1
+  "axis_tips": [{"x0": 64, "x1": 74.6, "y0": 40, "y1": 300, "line_x": 69.3, "tip": 3}, ...]
 }
 ```
+
+按坐标轴的提示（图表 `tooltip.trigger = 'axis'`，见 §8.5）：
+
+- `axis_tips` 是沿基轴的分段，按坐标从小到大排列、首尾相接、互不重叠：鼠标落在 `[x0, x1] × [y0, y1]`（只覆盖绘图区）里时，界面画指示器并显示 `tips[tip]`；离开所有分段时收起。分段给 `line_x`（竖直指示线 x = line_x，从 y0 画到 y1，常见）或 `line_y`（水平指示线 y = line_y，从 x0 画到 x1，条形图按 y 分段），二者只给一个。
+- `axis_pointer` 是指示器样式：`type` 为 `line`（按 `color`、`sw`、`dash` 画指示线）、`shadow`（用 `color` 填满该分段 `[x0, x1] × [y0, y1]`）或 `none`（不画指示，只显示提示）。
+- 同一提示也挂在每段一个透明命中矩形上（items 最上层），只做 items 命中测试的界面照样能显示提示；实现了指示器的界面先查 `axis_tips`。
 
 Item（`t` 为类型；颜色都可带透明度；所有坐标为逻辑像素）：
 
@@ -445,11 +455,14 @@ Act：`{"kind": "toggle_series", "index": 2}`、`{"kind": "toggle_node", "id": "
 - `state`：界面按点击顺序累积的动作数组 `[Act, …]`（也接受 `{"acts": [Act, …]}`），核心依次重放，同一项点两次即恢复。动作：系列图例 `{"kind": "toggle_series", "index": <series 下标>}`（同名系列一起开关）；饼图、漏斗、雷达等按数据项的图例 `{"kind": "toggle_item", "name": "<数据名>"}`。option 里的 `legend.selected` 给出初始关闭的项。
 - 背景：`render.chart` 的 `scene.bg` 为空（透明，界面画在自己的底色上）；`render.chart_svg` 用主题底色。`width`/`height` 缺省 640×360，范围 40~10000。
 - 3D `camera`：`alpha` 为俯仰角（-90~90），`beta` 为方位角，`distance` 为 40~400（只当缩放用，200 为 1 倍）；缺省取 `grid3D.viewControl`（alpha 20、beta 40、distance 200），`projection` 取 `grid3D.viewControl.projection`。返回的 `scene.camera` 是规范化后的当前视角，界面拖动以它为基准。
-- 提示：`tooltip.trigger = 'axis'` 时每个类目一条透明矩形（放在最上层）带该类目全部系列的 tip，没有类目轴（时间轴、数值轴）时退回逐项提示；数据点超过 4000 个时不挂逐项提示（大数据折线按像素列抽稀）。
+- 提示：`tooltip.trigger = 'axis'` 时沿基轴分段输出 `axis_tips` 与 `axis_pointer`（§8.4），每段的 tip 汇总各系列在该处的值：类目轴每个类目一段（类目不超过 3000 个）；折线、柱的时间轴与数值轴（监控曲线、延迟曲线）按数据点分段，以相邻点的中点为界，数据点太密时按像素抽样（每段约 3 像素以上），每段列出各系列离该处最近、且落在本段内的数据（空值显示 `-`）。指示器样式取 `tooltip.axisPointer`：`type` 为 `line`（缺省，虚线，颜色缺省 `chart.pointer`，可用 `lineStyle.color/width/type` 改）、`shadow`（颜色缺省 `chart.pointer_shadow`，可用 `shadowStyle.color` 改）、`cross` 按 `line`、`none`。汇总进坐标轴提示的系列不再挂逐项提示；其余系列（例如时间轴上的散点）照常逐项提示。`trigger = 'item'` 时逐项提示；数据点超过 4000 个时不挂逐项提示（大数据折线按像素列抽稀）。
+- 数值格式（Lemi 扩展 `lemi_format`，可写在 `xAxis`/`yAxis`、`series`、`tooltip` 上）：字符串 `bytes`、`bytes_rate`、`percent`、`duration_ms`、`number`、`compact`、`ops`，或对象 `{"type": "bytes", "decimals": 1, "suffix": "/s"}`（`decimals` 固定小数位，`suffix` 追加在最后）。单个值（提示、数据标签、标记线与标记点）的写法与网页版监控页一致：`bytes` 1024 进位（512 B、1.5 KB、10 KB、1.5 GB），`bytes_rate` 同上加 `/s`（B/s 取整），`percent` 值本身是百分数（12.3%、50%），`duration_ms` 值是毫秒（0.35 ms、120 ms、1.50 s、15.0 s、1.5 min、2.0 h），`compact` 千进位（999、1.3K、13K、4.2M），`ops` 为 `compact` 加 `/s`，`number` 为千分位、最多两位小数。坐标轴刻度整根轴用同一个单位（按轴上最大的绝对值选：0 GB、0.3 GB … 1.8 GB；0 s、1 s、2 s），刻度落在该单位的整齐数上，小数位按刻度间隔（0 不补小数）；`percent` 轴为 0%、20% …。优先级：提示里系列的 > tooltip 的 > 值轴的；数据标签与标记里系列的 > 值轴的。
+- 字符串模板：`axisLabel.formatter`（`{value} ms`、`{value}%`，有 `lemi_format` 时 `{value}` 是格式化后的文字）；`tooltip.valueFormatter` 与 `series[].tooltip.valueFormatter`（ECharts 里是函数，这里接受含 `{value}` 的字符串模板，套在提示里每个数值上，系列的优先，空值 `-` 不套）；`series.label.formatter`、`markLine.label.formatter` 等的 `{c}` 是按数值格式格式化后的文字。函数形式的 formatter 在 JSON 里写不出，忽略。
+- 标记线末端（`position: 'end'`，缺省）的标签在绘图区外侧：布局时按标签宽度给 grid 右侧（横线）或上方（竖线）留出位置，不会被画布裁掉；标签放在标签层（压在标记点上面），碰到标记点的气球时挪到气球右侧，右侧放不下时改放到线的上方、气球左侧。
 - 时间：带日期的文字一律按字面时间显示（带时区也不换算），数值按 UTC 毫秒，结果与运行机器的时区无关。
 - 不认识的系列类型：「不支持的图表类型：<类型>」画在图中央；图里还有别的系列时在底部让出一行再画。`chart.kind` 为 `mermaid` 的对象（图）也可以传给 `render.chart` / `render.chart_svg`，按 §8.6 画。
 - 与 ECharts 默认行为的差别（为了不重叠、不被裁掉）：图例会盖住标题时挪到标题下面；grid 上下边距按标题、图例自动加大，画布低于 300 时默认边距按比例缩小；饼、雷达、仪表盘、旭日没写 center 且会压住标题或图例时挪到剩余区域并缩小；`axisLine.onZero` 只移动轴线、标签留在边上；类目不超过 12 个且放不下时标签旋转 45°，否则隔行显示；数值轴太挤时减少分段（写了 splitNumber 就照办）；时间轴默认不画分隔线。
-- 不支持（忽略）：极坐标、日历、地理坐标、graph/tree/parallel/themeRiver/lines/custom 系列（按「不支持的图表类型」画）；dataZoom 拖条、brush、toolbox、timeline、graphic、axisPointer、emphasis/选中态、动画、富文本样式（只保留文字）、多个 grid（只画第一个）、legend 翻页（改为换行）与 legend.formatter、visualMap 拖动手柄、minorTick、折线按 visualMap 分段着色（只给拐点着色）、饼图扇区圆角与阴影、treemap 面包屑与下钻、sankey 边标签、3D 的光照后期与 autoRotate、equation 曲面、bar3D 堆叠。
+- 不支持（忽略）：极坐标、日历、地理坐标、graph/tree/parallel/themeRiver/lines/custom 系列（按「不支持的图表类型」画）；dataZoom 拖条、brush、toolbox、timeline、graphic、坐标轴上的 axisPointer 标签与吸附（只有 tooltip 的指示器，见上）、emphasis/选中态、动画、富文本样式（只保留文字）、多个 grid（只画第一个）、legend 翻页（改为换行）与 legend.formatter、visualMap 拖动手柄、minorTick、折线按 visualMap 分段着色（只给拐点着色）、饼图扇区圆角与阴影、treemap 面包屑与下钻、sankey 边标签、3D 的光照后期与 autoRotate、equation 曲面、bar3D 堆叠。
 
 ### 8.6 Mermaid 与 ER 图
 
@@ -465,7 +478,7 @@ Act：`{"kind": "toggle_series", "index": 2}`、`{"kind": "toggle_node", "id": "
 
 补充约定：
 
-- `render.mermaid`：`scene.bg` 为空（透明）；`w`/`h` 是自然大小，界面放不下时自己整体缩放。`max_width` 只决定甘特图宽度（缺省 800）与长文字折行宽度（min(200, 0.45 × max_width)）。语法错误时返回 `{scene（画出错误信息）, w, h, error: {line, message}}`，`line` 按传入的 `code` 从 1 数；不支持的图类型（mindmap、timeline、gitGraph、journey、C4、xychart、block 等）也按错误返回「不支持的图类型：xxx」，行号为声明所在行。饼图扇区、甘特图任务条带 tip。
+- `render.mermaid`：`scene.bg` 为空（透明）；`w`/`h` 是自然大小，界面放不下时自己整体缩放。为了缩放后字不至于太小，排版尽量紧凑：节点与连线的长标签按界面字体度量自动折行，单行上限约 20 个汉字宽（20 × 该字号下「中」的宽度；给了 `max_width` 时不超过它的 45%、至少 80）；流程图、状态图、类图、ER 图排出来宽高比超过 2.5（或低于 1/2.5）时，长边方向的间距（LR/RL 是层间距，TB/BT 是同层节点间距，太高时反过来）按 √(2.5/宽高比) 收紧（最多收到 45%、不小于 16）后重新布局。`max_width` 另决定甘特图宽度（缺省 800）。语法错误时返回 `{scene（画出错误信息）, w, h, error: {line, message}}`，`line` 按传入的 `code` 从 1 数；不支持的图类型（mindmap、timeline、gitGraph、journey、C4、xychart、block 等）也按错误返回「不支持的图类型：xxx」，行号为声明所在行。饼图扇区、甘特图任务条带 tip。
 - Mermaid 不支持的语法（忽略）：flowchart 子图内单独的 `direction`（整张图一个方向）、`@{shape: …}`、连线 ID（`e1@-->`）、`click`、Markdown 粗斜体样式；sequence 的 `destroy`、`links` 菜单；classDiagram 的 `note`、`click`、`cssClass`、`style`（namespace 不画框）；stateDiagram 的 `--` 并发区（画成一个区）、内部 `direction`、`hide empty description`；gantt 不画今天线（结果确定），不支持 `weekday`、`topAxis`、紧凑模式。
 - `render.erd`：`options` 缺省时 `show_types` 为 true；`compact` = 只显示主键与外键列（对应网页版「只显示键列」）。返回另有 `fks`：补齐了 `from_y`、`to_y`（外键列 / 被引用列所在行的中心，相对表的上边；0 = 连表头）、`nullable`（外键列可空，被引用一端画「零或一」）、`label`（提示里的列映射）的外键列表，界面拖动时原样传给 `render.erd_edges`。
 - ER 场景结构：`items[0]` 是 id 为 `__edges` 的 group（所有连线，画在最下面）；之后每张表一个 group，`id` = 表的 `key`，`tx`/`ty` = 表左上角，组内从 (0, 0) 画起；表头与每行也带 `id`（= 表 key）与 tip。拖动时界面平移该表的 group，并用 `render.erd_edges` 返回的 `scene.items` 替换 `__edges` 的内容（tip 下标与 `render.erd` 场景的前 N 个 tip 一一对应，不用替换 tips）。
@@ -586,7 +599,7 @@ PDF 由界面调用系统打印（打印到 PDF）输出原生渲染的报告视
 |---|---|---|
 | `selftest.samples` | `{}` | `{charts: [{title, chart}], mermaid: [{title, code}], markdown: "…", erd: [{title, request}]}` |
 
-- 三端 `--selftest`（§10）用同一套样例出图：`charts` 覆盖 §8.5 的 19 种类型（另有环形、玫瑰、双轴、dataset + encode），`chart` 结构同 `GET /charts/{id}` 的 chart 对象，直接传给 `render.chart`；`mermaid` 覆盖七种图；`markdown` 覆盖全部块与行内元素（含代码块、mermaid、lemi 引用块）；`erd` 是一份 `render.erd` 的请求。样例就是核心金样测试的输入（`internal/render/*/testdata`），改样例即改金样。
+- 三端 `--selftest`（§10）用同一套样例出图：`charts` 覆盖 §8.5 的 19 种类型（另有环形、玫瑰、双轴、dataset + encode，以及监控曲线（字节）、健康检查延迟曲线（毫秒）、使用率（百分比）、数值格式（紧凑数与模板）四个带 `lemi_format` 与按坐标轴提示的样例），`chart` 结构同 `GET /charts/{id}` 的 chart 对象，直接传给 `render.chart`；`mermaid` 覆盖七种图；`markdown` 覆盖全部块与行内元素（含代码块、mermaid、lemi 引用块）；`erd` 是一份 `render.erd` 的请求。样例就是核心金样测试的输入（`internal/render/*/testdata`），改样例即改金样。
 
 ## 9. 三端界面
 

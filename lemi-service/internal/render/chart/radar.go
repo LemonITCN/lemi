@@ -170,7 +170,7 @@ func (r *renderer) drawRadar(series []*series) {
 			if tips {
 				rows := []scene.TipRow{}
 				for k, ind := range rc.ind {
-					rows = append(rows, scene.TipRow{Label: ind.name, Value: fmtValue(numOrNil(it.val(k)))})
+					rows = append(rows, scene.TipRow{Label: ind.name, Value: r.tipVal(s, nil, it.val(k))})
 				}
 				title := it.name
 				if title == "" {
@@ -193,7 +193,7 @@ func (r *renderer) drawRadar(series []*series) {
 						continue
 					}
 					a := rc.angle(k)
-					r.labels = append(r.labels, &scene.Text{X: q[0] + 8*math.Cos(a), Y: q[1] + 8*math.Sin(a), S: fmtNum(v), Size: lsize, Color: tcol, Weight: weight,
+					r.labels = append(r.labels, &scene.Text{X: q[0] + 8*math.Cos(a), Y: q[1] + 8*math.Sin(a), S: r.labelVal(s, nil, v), Size: lsize, Color: tcol, Weight: weight,
 						Anchor: anchorFor(a), Baseline: "middle"})
 				}
 			}

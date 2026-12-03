@@ -14,6 +14,38 @@ type Scene struct {
 	Tips   []Tip  // 悬停提示，Item 的 Tip 是这里的下标
 	Acts   []Act  // 可点的动作，Item 的 Act 是这里的下标
 	Camera *Camera
+
+	// 按坐标轴触发的提示（图表 tooltip.trigger = axis）：鼠标落在某个分段里时，界面按 AxisPointer 画指示线或阴影，
+	// 并显示该分段的提示。分段按坐标从小到大排列、互不重叠；同一提示也挂在透明命中矩形上（只做命中测试的界面照样能用）。
+	AxisPointer *AxisPointer
+	AxisTips    []AxisTip
+}
+
+// AxisPointer 是指示器的样式。
+type AxisPointer struct {
+	Type  string    // line（指示线）| shadow（阴影带，填满分段）| none（不画指示，只显示提示）
+	Color string    // 线色或阴影色
+	SW    float64   // 线宽（type = line）
+	Dash  []float64 // 虚线（type = line）
+}
+
+// AxisTip 是一个分段：鼠标落在 [X0, X1] × [Y0, Y1] 里时显示 Tips[Tip]，指示线画在 Line 处
+// （Horiz 为假时是 x = Line 的竖线，从 Y0 画到 Y1；为真时是 y = Line 的横线，从 X0 画到 X1——条形图按 y 分段）。
+type AxisTip struct {
+	X0, X1, Y0, Y1 float64
+	Line           float64
+	Horiz          bool
+	Tip            int
+}
+
+// AxisTipAt 返回鼠标点所在的分段下标（没有返回 -1）。
+func (s *Scene) AxisTipAt(x, y float64) int {
+	for i, t := range s.AxisTips {
+		if x >= t.X0 && x <= t.X1 && y >= t.Y0 && y <= t.Y1 {
+			return i
+		}
+	}
+	return -1
 }
 
 // Camera 是 3D 图的视角（界面拖动后带新角度重新请求）。

@@ -102,6 +102,17 @@ func checkIndexes(t *testing.T, sc *scene.Scene) {
 		}
 		return true
 	})
+	for i, at := range sc.AxisTips {
+		if at.Tip < 0 || at.Tip >= len(sc.Tips) {
+			t.Errorf("axis_tips[%d] 的 tip 下标越界：%d / %d", i, at.Tip, len(sc.Tips))
+		}
+		if at.X1 < at.X0 || at.Y1 < at.Y0 {
+			t.Errorf("axis_tips[%d] 范围不对：%+v", i, at)
+		}
+	}
+	if len(sc.AxisTips) > 0 && sc.AxisPointer == nil {
+		t.Error("有 axis_tips 却没有 axis_pointer")
+	}
 }
 
 func TestNiceTicks(t *testing.T) {
@@ -432,5 +443,161 @@ func TestSVGExport(t *testing.T) {
 	}
 	if _, err := SVG(json.RawMessage(`{"kind":"mermaid"}`), 400, 300, nil, ""); err == nil {
 		t.Fatal("Mermaid 对象应报错")
+	}
+}
+
+// 与网页版 lemi-console 监控页的 formatBytes / formatRate / formatMs / formatCompact / 百分比一致。
+func TestNumFmt(t *testing.T) {
+	cases := []struct {
+		f    any
+		v    float64
+		want string
+	}{
+		{"bytes", 0, "0 B"}, {"bytes", 512, "512 B"}, {"bytes", 1536, "1.5 KB"}, {"bytes", 10 * 1024, "10 KB"},
+		{"bytes", 1.5 * 1024 * 1024 * 1024, "1.5 GB"}, {"bytes", 300 * 1024 * 1024, "300 MB"},
+		{"bytes_rate", 100.4, "100 B/s"}, {"bytes_rate", 2048, "2.0 KB/s"},
+		{"percent", 12.34, "12.3%"}, {"percent", 3.14159, "3.1%"}, {"percent", 50, "50%"}, {"percent", 0.5, "0.5%"},
+		{"duration_ms", 0, "0 ms"}, {"duration_ms", 0.35, "0.35 ms"}, {"duration_ms", 5.25, "5.3 ms"}, {"duration_ms", 120, "120 ms"},
+		{"duration_ms", 1500, "1.50 s"}, {"duration_ms", 15000, "15.0 s"}, {"duration_ms", 90000, "1.5 min"}, {"duration_ms", 7200000, "2.0 h"},
+		{"compact", 999, "999"}, {"compact", 5.5, "5.5"}, {"compact", 1284, "1.3K"}, {"compact", 12900, "13K"}, {"compact", 4200000, "4.2M"},
+		{"ops", 1284, "1.3K/s"}, {"number", 1234.567, "1,234.57"}, {"", 1234.5678, "1,234.5678"},
+		{map[string]any{"type": "bytes", "decimals": 2.0, "suffix": "/s"}, 1536, "1.50 KB/s"},
+		{map[string]any{"type": "number", "decimals": 0.0}, 107.7, "108"},
+		{"bytes", math.NaN(), "-"},
+	}
+	for _, c := range cases {
+		if got := parseNumFmt(c.f).one(c.v); got != c.want {
+			t.Errorf("%v %v → %q，期望 %q", c.f, c.v, got, c.want)
+		}
+	}
+	// 坐标轴：整根轴一个单位，小数位按间隔
+	f := parseNumFmt("bytes")
+	sc, unit := f.axisUnit(1.6 * 1024 * 1024 * 1024)
+	if unit != " GB" || f.axisLabel(0.5*sc, sc, unit, 1) != "0.5 GB" || f.axisLabel(0, sc, unit, 1) != "0 GB" || f.axisLabel(sc, sc, unit, 1) != "1.0 GB" {
+		t.Fatalf("字节轴：%v %q", sc, unit)
+	}
+	if _, u := parseNumFmt("duration_ms").axisUnit(2500); u != " s" {
+		t.Fatalf("时长轴单位：%q", u)
+	}
+}
+
+func renderFile(t *testing.T, file string, w, h float64) *scene.Scene {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/" + file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := Prepare(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.Render(w, h, theme.Get("light", nil), State{}, nil)
+}
+
+func texts(sc *scene.Scene) []*scene.Text {
+	var out []*scene.Text
+	scene.Walk(sc.Items, func(it scene.Item) bool {
+		if tx, ok := it.(*scene.Text); ok {
+			out = append(out, tx)
+		}
+		return true
+	})
+	return out
+}
+
+func TestAxisTips(t *testing.T) {
+	// 时间轴（监控曲线）：按数据点分段，覆盖整个绘图区宽度，提示里的值按 lemi_format
+	sc := renderFile(t, "monitor-bytes.json", 640, 240)
+	if len(sc.AxisTips) != 60 || sc.AxisPointer == nil || sc.AxisPointer.Type != "line" || len(sc.AxisPointer.Dash) == 0 {
+		t.Fatalf("时间轴分段：%d %+v", len(sc.AxisTips), sc.AxisPointer)
+	}
+	for i := 1; i < len(sc.AxisTips); i++ {
+		a, b := sc.AxisTips[i-1], sc.AxisTips[i]
+		if math.Abs(a.X1-b.X0) > 0.01 || b.Line <= a.Line || a.Horiz {
+			t.Fatalf("分段应首尾相接、按 x 递增：%+v %+v", a, b)
+		}
+	}
+	tip := sc.Tips[sc.AxisTips[10].Tip]
+	if tip.Title != "2025-12-01 10:10" || len(tip.Rows) != 2 || !strings.HasSuffix(tip.Rows[0].Value, " GB") || !strings.HasSuffix(tip.Rows[1].Value, " MB") {
+		t.Fatalf("提示：%+v", tip)
+	}
+	if i := sc.AxisTipAt(sc.AxisTips[10].Line, (sc.AxisTips[10].Y0+sc.AxisTips[10].Y1)/2); i != 10 {
+		t.Fatalf("分段命中：%d", i)
+	}
+	// 同一提示也挂在透明命中矩形上
+	if h := sc.HitTest(sc.AxisTips[10].Line, (sc.AxisTips[10].Y0+sc.AxisTips[10].Y1)/2, nil); h.Tip != sc.AxisTips[10].Tip {
+		t.Fatalf("命中矩形与分段的提示应一致：%+v", h)
+	}
+	// 空值：提示里显示 -
+	lat := renderFile(t, "latency-ms.json", 640, 200)
+	found := false
+	for _, at := range lat.AxisTips {
+		for _, row := range lat.Tips[at.Tip].Rows {
+			if row.Value == "-" {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("空值应显示 -")
+	}
+	// 类目轴 + shadow + valueFormatter 模板
+	f := renderFile(t, "formats.json", 640, 320)
+	if len(f.AxisTips) != 7 || f.AxisPointer.Type != "shadow" || f.AxisPointer.Color == "" {
+		t.Fatalf("类目轴分段：%d %+v", len(f.AxisTips), f.AxisPointer)
+	}
+	rows := f.Tips[f.AxisTips[0].Tip].Rows
+	if len(rows) != 2 || rows[0].Value != "1.3M" || rows[1].Value != "86 ms" {
+		t.Fatalf("提示值：%+v", rows)
+	}
+	// 条形图（类目在 y 轴）：按 y 分段，横向指示线
+	hb := renderFile(t, "bar-stack-horizontal.json", 640, 360)
+	if len(hb.AxisTips) == 0 || !hb.AxisTips[0].Horiz || hb.AxisTips[0].X0 >= hb.AxisTips[0].X1 {
+		t.Fatalf("条形图分段：%+v", hb.AxisTips)
+	}
+	// item 触发：没有分段
+	if pie := renderFile(t, "pie-basic.json", 640, 360); len(pie.AxisTips) != 0 || pie.AxisPointer != nil {
+		t.Fatal("饼图不应有按坐标轴的提示")
+	}
+}
+
+// 标记线末端标签不被画布裁掉，也不压在标记点的气球下（窄画布也一样）。
+func TestMarkLineLabelRoom(t *testing.T) {
+	for _, w := range []float64{360, 480, 640} {
+		sc := renderFile(t, "line-marks.json", w, 260)
+		m := scene.DefaultMetrics()
+		for _, tx := range texts(sc) {
+			x, _, tw, _ := m.TextBox(tx)
+			if x < -0.5 || x+tw > w+0.5 {
+				t.Errorf("宽 %v 时文字 %q 超出画布：%.1f..%.1f", w, tx.S, x, x+tw)
+			}
+		}
+	}
+}
+
+// 数值格式作用在坐标轴、数据标签与标记线上。
+func TestFormatsApplied(t *testing.T) {
+	f := renderFile(t, "formats.json", 640, 320)
+	want := map[string]bool{"2.5M": false, "0M": false, "1.3M": false, "991K": false, "107.71 ms": false, "210 ms": false}
+	for _, tx := range texts(f) {
+		if _, ok := want[tx.S]; ok {
+			want[tx.S] = true
+		}
+	}
+	for k, v := range want {
+		if !v {
+			t.Errorf("缺少文字 %q", k)
+		}
+	}
+	p := renderFile(t, "percent-area.json", 640, 260)
+	got := map[string]bool{}
+	for _, tx := range texts(p) {
+		got[tx.S] = true
+	}
+	if !got["100%"] || !got["0%"] || !got["告警 80%"] {
+		t.Fatalf("百分比轴与标记线：%v", got)
+	}
+	if tip := p.Tips[p.AxisTips[9].Tip]; len(tip.Rows) != 1 || !strings.HasSuffix(tip.Rows[0].Value, "%") || !strings.Contains(tip.Rows[0].Value, ".") {
+		t.Fatalf("tooltip.lemi_format（保留 1 位小数）：%+v", tip)
 	}
 }
