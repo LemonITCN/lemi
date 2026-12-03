@@ -337,7 +337,7 @@ func (r *renderer) drawSankey(s *series) {
 			grad = &scene.Gradient{Lin: [4]float64{gx1, gy1, gx2, gy2}, Stops: []scene.Stop{{Off: 0, Color: scene.Alpha(l.src.color, op)}, {Off: 1, Color: scene.Alpha(l.dst.color, op)}}}
 		}
 		el := &scene.Path{D: p.D, Fill: scene.Alpha(col, op), FillG: grad}
-		el.Tip = r.sc.AddTip(scene.Tip{Title: s.name, Rows: []scene.TipRow{{Color: l.src.color, Label: l.src.name + " > " + l.dst.name, Value: fmtNum(l.l.value)}}})
+		el.Tip = r.sc.AddTip(scene.Tip{Title: s.name, Rows: []scene.TipRow{{Color: l.src.color, Label: l.src.name + " > " + l.dst.name, Value: r.tipVal(s, nil, l.l.value)}}})
 		r.mid = append(r.mid, el)
 	}
 	st := getObj(o, "itemStyle")
@@ -351,7 +351,7 @@ func (r *renderer) drawSankey(s *series) {
 			ww, hh = n.h, nw
 		}
 		el := &scene.Rect{X: x, Y: y, W: ww, H: hh, Fill: n.color, Stroke: bc, SW: bw}
-		el.Tip = r.sc.AddTip(scene.Tip{Title: s.name, Rows: []scene.TipRow{{Color: n.color, Label: n.name, Value: fmtNum(n.value)}}})
+		el.Tip = r.sc.AddTip(scene.Tip{Title: s.name, Rows: []scene.TipRow{{Color: n.color, Label: n.name, Value: r.tipVal(s, nil, n.value)}}})
 		r.mid = append(r.mid, el)
 		ilb := mergeObj(lb, n.it.label)
 		if !getBool(ilb, true, "show") {
@@ -360,7 +360,7 @@ func (r *renderer) drawSankey(s *series) {
 		size, col, weight := textStyle(ilb, 12, r.th.Chart.Text, false)
 		text := n.name
 		if f, ok := ilb["formatter"].(string); ok {
-			text = applyTpl(f, tplCtx{a: s.name, b: n.name, c: fmtNum(n.value)})
+			text = applyTpl(f, tplCtx{a: s.name, b: n.name, c: r.labelVal(s, nil, n.value)})
 		}
 		t := &scene.Text{S: text, Size: size, Color: col, Weight: weight, Baseline: "middle"}
 		pos := getStr(ilb, "right", "position")

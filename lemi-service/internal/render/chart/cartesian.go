@@ -2,6 +2,7 @@ package chart
 
 import (
 	"math"
+	"sort"
 	"strings"
 
 	"github.com/LemonITCN/lemi/lemi-service/internal/render/scene"
@@ -32,6 +33,9 @@ type axis struct {
 	tticks    []timeTick
 	timeLv    int
 	prec      int
+	unitScale float64 // lemi_format 的统一单位：刻度值 / unitScale 后显示
+	unit      string
+	unitPrec  int // 统一单位下刻度间隔的小数位（标签按它保留小数）
 	cats      []string
 	c0, c1    int // 类目可见范围 [c0, c1)
 	boundary  bool
@@ -148,6 +152,9 @@ type cart struct {
 	plot   [4]float64 // x, y, w, h
 	stacks map[int][]span
 	vert   map[int]bool // 系列是否竖直（基轴为 x）
+
+	mlLabels []markLabel  // 标记线的标签（标记点画完后再放）
+	pinBoxes [][4]float64 // 标记点气球的外框 x0, y0, x1, y1
 }
 
 type span struct{ lo, hi float64 }
@@ -560,7 +567,26 @@ func (c *cart) computeTicks(a *axis) {
 		if iv := getNum(a.o, 0, "interval"); iv > 0 {
 			minIv, maxIv = iv, iv
 		}
-		ts := valueTicks(a.dmin, a.dmax, split, a.fixMin, a.fixMax, minIv, maxIv)
+		// lemi_format：整根轴用同一个单位（按最大绝对值选），刻度在该单位下取整齐数（0.5 GB、1 GB 而不是 477 MB、954 MB）
+		a.unitScale, a.unit = 1, ""
+		if a.def != nil && a.def.nf.set() {
+			a.unitScale, a.unit = a.def.nf.axisUnit(math.Max(math.Abs(a.dmin), math.Abs(a.dmax)))
+		}
+		sc := a.unitScale
+		ticksFor := func(split int) tickSet {
+			ts := valueTicks(a.dmin/sc, a.dmax/sc, split, a.fixMin, a.fixMax, minIv/sc, maxIv/sc)
+			if sc != 1 {
+				ts.min, ts.max = ts.min*sc, ts.max*sc
+				vals := make([]float64, len(ts.vals))
+				for i, v := range ts.vals {
+					vals[i] = v * sc
+				}
+				ts.vals = vals
+			}
+			return ts
+		}
+		ts := ticksFor(split)
+		ivPrec := func(ts tickSet) int { return precisionOf(roundTo(ts.interval, 10)) }
 		// 轴太短、标签挤在一起时减少分段（用户写了 splitNumber / interval 时照办）
 		if !has(a.o, "splitNumber") && minIv == 0 && maxIv == 0 {
 			lsize := getNum(getObj(a.o, "axisLabel"), 12, "fontSize")
@@ -568,8 +594,9 @@ func (c *cart) computeTicks(a *axis) {
 				need := c.r.lineH(lsize) + 6
 				if a.horiz {
 					w := 0.0
+					probe := &axis{kind: a.kind, o: a.o, prec: ts.prec, def: a.def, unitScale: a.unitScale, unit: a.unit, unitPrec: ivPrec(ts)}
 					for _, v := range ts.vals {
-						w = math.Max(w, c.r.textW(c.fmtAxisLabel(&axis{kind: a.kind, o: a.o, prec: ts.prec}, v, 0), lsize))
+						w = math.Max(w, c.r.textW(c.fmtAxisLabel(probe, v, 0), lsize))
 					}
 					need = w + 12
 				}
@@ -577,10 +604,11 @@ func (c *cart) computeTicks(a *axis) {
 					break
 				}
 				split--
-				ts = valueTicks(a.dmin, a.dmax, split, a.fixMin, a.fixMax, minIv, maxIv)
+				ts = ticksFor(split)
 			}
 		}
 		a.min, a.max, a.ticks, a.prec = ts.min, ts.max, ts.vals, ts.prec
+		a.unitPrec = ivPrec(ts)
 	}
 	for i, t := range a.ticks {
 		a.labels = append(a.labels, c.fmtAxisLabel(a, t, i))
@@ -619,8 +647,14 @@ func (c *cart) fmtAxisLabel(a *axis, v float64, i int) string {
 		return fmtTimeLevel(v, a.timeLv, b)
 	case "log":
 		base = fmtNum(v)
+		if a.def != nil && a.def.nf.set() {
+			base = a.def.nf.one(v)
+		}
 	default:
 		base = fmtNum(roundTo(v, a.prec))
+		if a.def != nil && a.def.nf.set() {
+			base = a.def.nf.axisLabel(v, a.unitScale, a.unit, a.unitPrec)
+		}
 	}
 	if tpl, ok := f.(string); ok {
 		if strings.Contains(tpl, "{value}") {
@@ -702,6 +736,8 @@ func (c *cart) layout() {
 	if outer[3]-outer[1] < 40 {
 		outer[1], outer[3] = H*0.15, H*0.85
 	}
+	// 标记线末端的标签在绘图区外侧：留出位置，免得被画布边缘裁掉
+	mlRight, mlTop := c.markLineRoom()
 	// 两遍：先按外框估标签，再按实际绘图区重算（类目标签的间隔与旋转、时间刻度数都与长度有关）
 	plot := outer
 	for pass := 0; pass < 3; pass++ {
@@ -719,6 +755,12 @@ func (c *cart) layout() {
 			np[1] = math.Max(np[1], need[1]+r.usedTop+4)
 			np[2] = math.Min(np[2], W-need[2]-r.usedRight-4)
 			np[3] = math.Min(np[3], H-need[3]-r.usedBottom-4)
+		}
+		if mlRight > 0 {
+			np[2] = math.Min(np[2], W-r.usedRight-mlRight-2)
+		}
+		if mlTop > 0 {
+			np[1] = math.Max(np[1], r.usedTop+mlTop+2)
 		}
 		if np[2]-np[0] < 30 {
 			mid := (outer[0] + outer[2]) / 2
@@ -1278,81 +1320,305 @@ func (c *cart) drawAxisName(a *axis, name string) {
 	r.axes = append(r.axes, t)
 }
 
-// axisBase 返回按类目触发提示时用的基轴（第一个系列的类目轴）；没有类目轴或类目过多时返回 nil（改为逐项提示）。
-func (c *cart) axisBase() *axis {
+// axisTipBase 返回按坐标轴触发提示（tooltip.trigger = axis）时的基轴：第一个能参与的系列的基轴——类目轴（类目不超过 3000 个），
+// 或折线、柱的时间轴与数值轴（监控曲线）。没有时返回 nil（改为逐项提示）。
+func (c *cart) axisTipBase() *axis {
+	if c.r.c.trigger != "axis" {
+		return nil
+	}
 	for _, s := range c.series {
-		if b, _, _ := c.axesOf(s); b.kind == "category" {
+		b, _, _ := c.axesOf(s)
+		switch b.kind {
+		case "category":
 			if b.ncat() == 0 || b.ncat() > 3000 {
 				return nil
 			}
 			return b
+		case "time", "value", "log":
+			if s.typ == "line" || s.typ == "bar" {
+				return b
+			}
 		}
 	}
 	return nil
 }
 
-// drawAxisTips 提示框按类目触发时，每个类目放一条透明的命中区，提示里汇总各系列的值。
+// onAxisTips 判断系列的值是否汇总在按坐标轴的提示里（是则不再给它挂逐项提示）。
+func (c *cart) onAxisTips(s *series, base *axis) bool {
+	if base == nil {
+		return false
+	}
+	b, _, _ := c.axesOf(s)
+	if b != base {
+		return false
+	}
+	return base.kind == "category" || s.typ == "line" || s.typ == "bar"
+}
+
+// axisSeg 是按坐标轴提示的一个分段：at 为指示线位置，[a0, a1] 为分段范围（基轴方向的像素）。
+type axisSeg struct {
+	at, a0, a1 float64
+	tip        scene.Tip
+}
+
+// drawAxisTips 提示框按坐标轴触发时，沿基轴分段（类目轴每个类目一段；时间轴、数值轴按数据点，以相邻点的中点为界），
+// 每段一个提示汇总各系列在该处的值：输出 scene.AxisTips 与指示器样式（tooltip.axisPointer），
+// 同时每段放一条透明命中区（只做命中测试的界面照样能显示提示）。
 func (c *cart) drawAxisTips() {
 	r := c.r
-	if r.c.trigger != "axis" || len(c.series) == 0 || c.axisBase() == nil {
+	base := c.axisTipBase()
+	if base == nil {
 		return
 	}
-	base := c.axisBase()
 	baseY := !base.horiz
 	p := c.plot
-	band := base.band()
-	for ci := base.c0; ci < base.c1; ci++ {
-		tip := scene.Tip{Title: ""}
-		if ci < len(base.cats) {
-			tip.Title = base.cats[ci]
-		}
-		for _, s := range c.series {
-			b, v, by := c.axesOf(s)
-			if b != base || by != baseY {
-				continue
+	var segs []axisSeg
+	if base.kind == "category" {
+		band := base.band()
+		for ci := base.c0; ci < base.c1; ci++ {
+			tip := scene.Tip{Title: ""}
+			if ci < len(base.cats) {
+				tip.Title = base.cats[ci]
 			}
-			for ii, it := range s.items {
-				bv := it.val(0)
-				if by && s.typ != "boxplot" && s.typ != "candlestick" {
-					bv = it.val(1)
-				}
-				if math.IsNaN(bv) || int(math.Round(bv)) != ci {
+			for _, s := range c.series {
+				b, v, by := c.axesOf(s)
+				if b != base || by != baseY {
 					continue
 				}
-				tip.Rows = append(tip.Rows, scene.TipRow{Color: r.itemFill(s, it, ii), Label: s.name, Value: c.itemValueText(s, it, by, v)})
-				break
+				for ii, it := range s.items {
+					bv := it.val(0)
+					if by && s.typ != "boxplot" && s.typ != "candlestick" {
+						bv = it.val(1)
+					}
+					if math.IsNaN(bv) || int(math.Round(bv)) != ci {
+						continue
+					}
+					tip.Rows = append(tip.Rows, scene.TipRow{Color: r.itemFill(s, it, ii), Label: s.name, Value: c.itemValueText(s, it, by, v)})
+					break
+				}
 			}
+			if len(tip.Rows) == 0 {
+				continue
+			}
+			at := base.px(float64(ci))
+			segs = append(segs, axisSeg{at: at, a0: at - band/2, a1: at + band/2, tip: tip})
+		}
+	} else {
+		segs = c.valueAxisSegs(base, baseY)
+	}
+	if len(segs) == 0 {
+		return
+	}
+	// 分段按像素从小到大，限制在绘图区内
+	lo, hi := p[0], p[0]+p[2]
+	if baseY {
+		lo, hi = p[1], p[1]+p[3]
+	}
+	for i := range segs {
+		a0, a1 := math.Min(segs[i].a0, segs[i].a1), math.Max(segs[i].a0, segs[i].a1)
+		segs[i].a0, segs[i].a1 = math.Max(a0, lo), math.Min(a1, hi)
+	}
+	sort.SliceStable(segs, func(i, j int) bool { return segs[i].a0 < segs[j].a0 })
+	// 指示器样式：tooltip.axisPointer.type = line（缺省，虚线）/ shadow / none；cross 按 line
+	ap := getObj(r.c.opt, "tooltip", "axisPointer")
+	pt := &scene.AxisPointer{Type: "line"}
+	switch getStr(ap, "line", "type") {
+	case "shadow":
+		pt.Type = "shadow"
+		pt.Color = colorOf(get(ap, "shadowStyle", "color"))
+		if pt.Color == "" {
+			pt.Color = r.th.Chart.Shadow
+		}
+	case "none":
+		pt.Type = "none"
+	default:
+		pt.Color = colorOf(get(ap, "lineStyle", "color"))
+		if pt.Color == "" {
+			pt.Color = r.th.Chart.Pointer
+		}
+		pt.SW = getNum(ap, 1, "lineStyle", "width")
+		lt := get(ap, "lineStyle", "type")
+		if lt == nil {
+			lt = "dashed"
+		}
+		pt.Dash = dashOf(lt, pt.SW)
+	}
+	r.sc.AxisPointer = pt
+	for _, sg := range segs {
+		if sg.a1-sg.a0 <= 0 {
+			continue
+		}
+		tip := r.sc.AddTip(sg.tip)
+		rect := &scene.Rect{}
+		at := scene.AxisTip{Line: sg.at, Tip: *tip}
+		if baseY {
+			rect.X, rect.Y, rect.W, rect.H = p[0], sg.a0, p[2], sg.a1-sg.a0
+			at.X0, at.X1, at.Y0, at.Y1, at.Horiz = p[0], p[0]+p[2], sg.a0, sg.a1, true
+		} else {
+			rect.X, rect.Y, rect.W, rect.H = sg.a0, p[1], sg.a1-sg.a0, p[3]
+			at.X0, at.X1, at.Y0, at.Y1 = sg.a0, sg.a1, p[1], p[1]+p[3]
+		}
+		rect.Tip = tip
+		r.hits = append(r.hits, rect)
+		r.sc.AxisTips = append(r.sc.AxisTips, at)
+	}
+}
+
+// valueAxisSegs 时间轴、数值轴上按数据点分段：取参与提示的系列（折线、柱）在基轴上出现过的所有值，
+// 数据点太密时按像素抽样（每段至少约 3 像素）；每段提示列出各系列离该处最近的数据（不在本段内的不列）。
+func (c *cart) valueAxisSegs(base *axis, baseY bool) []axisSeg {
+	r := c.r
+	type entry struct {
+		bv float64
+		it *item
+		i  int
+	}
+	type member struct {
+		s   *series
+		val *axis
+		es  []entry
+	}
+	var ms []member
+	var xs []float64
+	for _, s := range c.series {
+		if !c.onAxisTips(s, base) {
+			continue
+		}
+		_, val, _ := c.axesOf(s)
+		m := member{s: s, val: val}
+		for i, it := range s.items {
+			bv := it.val(0)
+			if baseY {
+				bv = it.val(1)
+			}
+			if math.IsNaN(bv) || !base.inView(bv) {
+				continue
+			}
+			m.es = append(m.es, entry{bv, it, i})
+			xs = append(xs, bv)
+		}
+		sort.SliceStable(m.es, func(i, j int) bool { return m.es[i].bv < m.es[j].bv })
+		ms = append(ms, m)
+	}
+	if len(xs) == 0 {
+		return nil
+	}
+	sort.Float64s(xs)
+	uniq := xs[:1]
+	for _, x := range xs[1:] {
+		if x != uniq[len(uniq)-1] {
+			uniq = append(uniq, x)
+		}
+	}
+	length := math.Abs(base.a1 - base.a0)
+	maxSegs := int(math.Max(20, length/3))
+	reps := uniq
+	if len(uniq) > maxSegs {
+		reps = make([]float64, 0, maxSegs)
+		step := float64(len(uniq)) / float64(maxSegs)
+		for k := 0; k < maxSegs; k++ {
+			reps = append(reps, uniq[int(float64(k)*step)])
+		}
+	}
+	pxs := make([]float64, len(reps))
+	for i, v := range reps {
+		pxs[i] = base.px(v)
+	}
+	segs := make([]axisSeg, 0, len(reps))
+	for i, v := range reps {
+		at := pxs[i]
+		a0, a1 := math.Inf(-1), math.Inf(1)
+		if i > 0 {
+			a0 = (pxs[i-1] + at) / 2
+		}
+		if i+1 < len(reps) {
+			a1 = (pxs[i+1] + at) / 2
+		}
+		if a0 > a1 { // 轴反向时像素从大到小
+			a0, a1 = a1, a0
+		}
+		tip := scene.Tip{Title: c.coordText(base, v)}
+		for _, m := range ms {
+			// 离 v 最近的数据点
+			k := sort.Search(len(m.es), func(j int) bool { return m.es[j].bv >= v })
+			best := -1
+			for _, j := range []int{k - 1, k} {
+				if j < 0 || j >= len(m.es) {
+					continue
+				}
+				if best < 0 || math.Abs(m.es[j].bv-v) < math.Abs(m.es[best].bv-v) {
+					best = j
+				}
+			}
+			if best < 0 {
+				continue
+			}
+			e := m.es[best]
+			if px := base.px(e.bv); px < a0-1 || px > a1+1 {
+				continue
+			}
+			vv := e.it.val(1)
+			if baseY {
+				vv = e.it.val(0)
+			}
+			tip.Rows = append(tip.Rows, scene.TipRow{Color: r.itemFill(m.s, e.it, e.i), Label: m.s.name, Value: c.coordVal(m.s, m.val, vv, true)})
 		}
 		if len(tip.Rows) == 0 {
 			continue
 		}
-		at := base.px(float64(ci))
-		rect := &scene.Rect{}
-		if baseY {
-			rect.X, rect.Y, rect.W, rect.H = p[0], at-band/2, p[2], band
-		} else {
-			rect.X, rect.Y, rect.W, rect.H = at-band/2, p[1], band, p[3]
-		}
-		rect.Tip = r.sc.AddTip(tip)
-		r.hits = append(r.hits, rect)
+		segs = append(segs, axisSeg{at: at, a0: a0, a1: a1, tip: tip})
 	}
+	return segs
 }
 
 // itemValueText 提示里的数值文字。
 func (c *cart) itemValueText(s *series, it *item, baseY bool, val *axis) string {
+	r := c.r
 	switch s.typ {
 	case "boxplot":
-		return fmtNum(it.val(1)) + " ~ " + fmtNum(it.val(5))
+		return r.tipVal(s, val, it.val(1)) + " ~ " + r.tipVal(s, val, it.val(5))
 	case "candlestick":
-		return fmtNum(it.val(1)) + " → " + fmtNum(it.val(2))
+		return r.tipVal(s, val, it.val(1)) + " → " + r.tipVal(s, val, it.val(2))
 	case "scatter":
-		return c.coordText(c.xa(s), it.val(0)) + ", " + c.coordText(c.ya(s), it.val(1))
+		return c.coordVal(s, c.xa(s), it.val(0), false) + ", " + c.coordVal(s, c.ya(s), it.val(1), true)
 	}
 	v := it.val(1)
 	if baseY {
 		v = it.val(0)
 	}
-	return c.coordText(val, v)
+	return c.coordVal(s, val, v, true)
+}
+
+// valAxisOf 返回系列的值轴。
+func (c *cart) valAxisOf(s *series) *axis {
+	_, v, _ := c.axesOf(s)
+	return v
+}
+
+// coordValLabel 数据标签里一个坐标值的文字（类目、时间照旧，数值按 lemi_format）。
+func (c *cart) coordValLabel(s *series, a *axis, v float64) string {
+	if a != nil && (a.kind == "category" || a.kind == "time") {
+		return c.coordText(a, v)
+	}
+	return c.r.labelVal(s, a, v)
+}
+
+// coordVal 提示里一个坐标值的文字：类目名、时间照旧；数值按 lemi_format（useSeries 为真时系列与 tooltip 的格式优先）
+// 再套 valueFormatter 模板。
+func (c *cart) coordVal(s *series, a *axis, v float64, useSeries bool) string {
+	if math.IsNaN(v) {
+		return "-"
+	}
+	if a != nil && (a.kind == "category" || a.kind == "time") {
+		return c.coordText(a, v)
+	}
+	if useSeries {
+		return c.r.tipVal(s, a, v)
+	}
+	if a.def != nil && a.def.nf.set() {
+		return a.def.nf.one(v)
+	}
+	return fmtNum(v)
 }
 
 // coordText 轴上一个值的提示文字（类目名、时间或数值）。

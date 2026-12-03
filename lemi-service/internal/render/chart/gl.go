@@ -391,7 +391,7 @@ func (r *renderer) drawGL(series []*series, cam *scene.Camera) {
 				}
 				var tip *int
 				if tips {
-					tip = r.sc.AddTip(scene.Tip{Title: s.name, Rows: []scene.TipRow{{Color: col, Label: glCoord(ax, it.val(0)) + ", " + glCoord(ay, it.val(1)), Value: fmtValue(numOrNil(it.val(2)))}}})
+					tip = r.sc.AddTip(scene.Tip{Title: s.name, Rows: []scene.TipRow{{Color: col, Label: glCoord(ax, it.val(0)) + ", " + glCoord(ay, it.val(1)), Value: r.tipVal(s, nil, it.val(2))}}})
 				}
 				lo, hi := math.Min(z0, z), math.Max(z0, z)
 				box := boxFaces(x-sx/2, x+sx/2, y-sy/2, y+sy/2, lo, hi)
@@ -434,7 +434,7 @@ func (r *renderer) drawGL(series []*series, cam *scene.Camera) {
 				px, py, d := v.project(vec3{x, y, z})
 				var tip *int
 				if tips && len(s.items) <= maxItemTips {
-					tip = r.sc.AddTip(scene.Tip{Title: s.name, Rows: []scene.TipRow{{Color: col, Label: glCoord(ax, it.val(0)) + ", " + glCoord(ay, it.val(1)), Value: fmtValue(numOrNil(it.val(2)))}}})
+					tip = r.sc.AddTip(scene.Tip{Title: s.name, Rows: []scene.TipRow{{Color: col, Label: glCoord(ax, it.val(0)) + ", " + glCoord(ay, it.val(1)), Value: r.tipVal(s, nil, it.val(2))}}})
 				}
 				op := clamp(getNum(s.opt, 0.8, "itemStyle", "opacity"), 0, 1)
 				dots = append(dots, glFace{pts: [][2]float64{{px, py}, {size / 2, 0}}, depth: d, fill: scene.Alpha(col, op), tip: tip})
@@ -656,7 +656,7 @@ func (r *renderer) surfaceFaces(s *series, v *glView, ax, ay, az *glAxis, base s
 				f.stroke, f.sw = wcol, ww
 			}
 			if tips && cnt < 2500 {
-				f.tip = r.sc.AddTip(scene.Tip{Title: s.name, Rows: []scene.TipRow{{Color: col, Label: glCoord(ax, xv[i]) + ", " + glCoord(ay, yv[j]), Value: fmtNum(a.val)}}})
+				f.tip = r.sc.AddTip(scene.Tip{Title: s.name, Rows: []scene.TipRow{{Color: col, Label: glCoord(ax, xv[i]) + ", " + glCoord(ay, yv[j]), Value: r.tipVal(s, nil, a.val)}}})
 			}
 			cnt++
 			out = append(out, f)
