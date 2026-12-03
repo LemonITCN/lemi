@@ -76,6 +76,23 @@ final class CoreIntegrationTests: XCTestCase {
         // 本机 SQLite 文件（docs/desktop.md §5.3）：就地打开任意位置的文件，同一路径复用同一个连接
         try await checkLocalSQLite(tmp)
 
+        // 公共引擎：界面交给引擎的参数形状（§8.8、§8.9）
+        try await checkEngine()
+
+        // 在线升级（§11.4）：自动检查关着时 update.check {} 不联网，只回当前版本；开发运行不报 install_kind，不能在线安装
+        _ = try await core.call("core.settings.set", ["check_update": false])
+        let up = try await core.call("update.check", [:])
+        XCTAssertEqual(up["current"].str, core.hello["version"].str, up.encoded())
+        XCTAssertFalse(up["newer"].boolValue, up.encoded())
+        XCTAssertFalse(up["can_install"].boolValue, up.encoded())
+        XCTAssertEqual(core.hello["install_kind"].str, "", "开发运行不应报安装方式")
+        do {
+            _ = try await core.call("update.apply", ["path": "/tmp/not-downloaded.dmg"])
+            XCTFail("没下载过的安装包不能安装")
+        } catch let e as CoreError {
+            XCTAssertFalse(e.code.isEmpty)
+        }
+
         // 添加远程服务器：带路径的地址拒绝；服务器起来之前可能连不上，重试到成功
         let base = "http://127.0.0.1:\(port)"
         do {
@@ -227,6 +244,43 @@ final class CoreIntegrationTests: XCTestCase {
         XCTAssertEqual(store.server(id)?.lastUsername, "admin", "登录框应能预填最近的用户名")
     }
 
+    /// 界面调用引擎的几处：语句分类（生产库确认、workspace_run_sql）、参数提示、表格改动组装成变更集（GridModel 的 edits 写法）。
+    @MainActor private func checkEngine() async throws {
+        let cls = try await Core.shared.call("lang.classify", ["language": "sql:mysql", "text": "DROP TABLE t; SELECT 1; DELETE FROM u"])
+        let st = cls["statements"].arrayValue
+        XCTAssertEqual(st.count, 3)
+        XCTAssertEqual(st.first?["dangerous"].bool, true)
+        XCTAssertEqual(st[1]["read_only"].bool, true)
+        XCTAssertEqual(st[2]["dangerous"].bool, true, "无 WHERE 的 DELETE 要二次确认")
+
+        let sig = try await Core.shared.call("lang.signature", ["language": "sql:mysql", "text": "SELECT SUBSTRING(name, ", "pos": 23])
+        XCTAssertTrue(sig["label"].str.uppercased().contains("SUBSTRING"), sig.encoded())
+        XCTAssertEqual(sig["active"].int, 1)
+
+        let m = GridModel()
+        m.setData(columns: [ResultColumn(["name": "id", "kind": "int", "table": "t", "origin": "id"]), ResultColumn(["name": "name", "kind": "string", "table": "t", "origin": "name"])],
+                  rows: [["1", "a"], ["2", "b"]])
+        m.set(0, 1, "x")
+        m.toggleDelete([1])
+        m.addRow()
+        m.set(2, 1, "new")
+        let cs = try await Core.shared.call("grid.changeset", ["db": "main", "table": "t", "key": ["id"], "columns": .array(m.columns.map { $0.raw }), "edits": m.editsPayload()])
+        let ch = cs["changes"].arrayValue
+        XCTAssertEqual(ch.map { $0["op"].str }, ["update", "insert", "delete"], cs.encoded())
+        XCTAssertEqual(ch[0]["key"]["id"].str, "1")
+        XCTAssertEqual(ch[0]["set"]["name"].str, "x")
+        XCTAssertEqual(ch[0]["old"]["name"].str, "a")
+        XCTAssertEqual(ch[1]["values"]["name"].str, "new")
+        XCTAssertTrue(ch[1]["values"]["id"].isNull, "没改过的列不写，用默认值")
+        XCTAssertEqual(ch[2]["key"]["id"].str, "2")
+        XCTAssertEqual(cs["dry_run"].bool, false)
+
+        // 复制为 UPDATE：键列描述（key_columns）带 kind 时数值键不加引号
+        let up = try await Core.shared.call("grid.copy", ["format": "update", "columns": [m.columns[1].raw], "rows": [["x"]], "table": "t", "language": "sql:sqlite",
+                                                          "key": ["id"], "key_rows": [["1"]], "key_columns": [m.columns[0].raw]])
+        XCTAssertTrue(up["text"].str.contains("\"id\" = 1"), up.encoded())
+    }
+
     /// 自签名证书（openssl 现签，只对 127.0.0.1 有效）的 lemi-core serve：添加时报 tls_untrusted 并附证书信息（与添加服务器
     /// 表单显示的字段一致）；servers.trust 固定指纹后添加成功；名称留空时核心用主机名。
     @MainActor private func checkTLSServer(tmp: URL) async throws {
@@ -322,6 +376,35 @@ final class CoreIntegrationTests: XCTestCase {
         XCTAssertTrue(dbs["databases"].arrayValue.contains { $0["name"].str == "main" }, dbs.encoded())
         let objs = try await API.get("local", "/connections/\(first.id)/databases/main/objects")
         XCTAssertTrue(objs["tables"].arrayValue.contains { $0["name"].str == "items" }, objs.encoded())
+        // 补全：核心取这个连接的结构快照后交给引擎（§8.8），表名与列名都能补出来
+        let text = "SELECT na FROM it"
+        let tbl = try await Core.shared.call("lang.complete", ["server": "local", "connection_id": JSON(first.id), "db": "main", "language": "sql:sqlite",
+                                                                "text": JSON(text), "pos": JSON(text.count), "explicit": true])
+        XCTAssertTrue(tbl["items"].arrayValue.contains { $0["label"].str == "items" }, tbl.encoded())
+        let col = try await Core.shared.call("lang.complete", ["server": "local", "connection_id": JSON(first.id), "db": "main", "language": "sql:sqlite",
+                                                                "text": "SELECT na FROM items", "pos": 9, "explicit": true])
+        XCTAssertTrue(col["items"].arrayValue.contains { $0["label"].str == "name" }, col.encoded())
+
+        // 取消：执行一条很慢的语句，取消请求后应很快返回（cancel 帧的 id 必须是正整数，否则核心当作非法请求忽略）
+        let sess = try await API.post("local", "/connections/\(first.id)/sessions", ["db": "main"])
+        let sid = sess["id"].str
+        XCTAssertFalse(sid.isEmpty, sess.encoded())
+        let t0 = Date()
+        let slow = Task { () -> Error? in
+            do {
+                _ = try await API.post("local", "/sessions/\(sid)/execute",
+                                       ["sql": "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 5000000000) SELECT count(*) FROM c", "max_rows": 10])
+                return nil
+            } catch { return error }
+        }
+        try await Task.sleep(nanoseconds: 600_000_000)
+        slow.cancel()
+        let err = await slow.value
+        XCTAssertNotNil(err, "取消后执行应以错误结束")
+        if let e = err as? CoreError { XCTAssertEqual(e.code, "canceled", e.message) }
+        XCTAssertLessThan(Date().timeIntervalSince(t0), 8, "取消应很快生效")
+        _ = try? await API.post("local", "/sessions/\(sid)/cancel")
+        _ = try? await API.del("local", "/sessions/\(sid)")
         _ = try await API.del("local", "/connections/\(first.id)")
     }
 

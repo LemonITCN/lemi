@@ -44,6 +44,9 @@ public final class Scene {
         let isText: Bool
     }
 
+    /// ER 图场景里放全部连线的 group 的 id（docs/desktop.md §8.6）
+    public static let edgesID = "__edges"
+
     public let width: CGFloat
     public let height: CGFloat
     public let background: CGColor?
@@ -110,7 +113,8 @@ public final class Scene {
         case "group":
             let c = j["clip"].arrayValue.map { CGFloat($0.double ?? 0) }
             let clip = c.count == 4 ? CGRect(x: c[0], y: c[1], width: c[2], height: c[3]) : nil
-            n = Node(kind: .group(j["items"].arrayValue.compactMap { parse($0) }, clip: clip, opacity: CGFloat(j["opacity"].double ?? 1),
+            let op = CGFloat(j["opacity"].double ?? 1)
+            n = Node(kind: .group(j["items"].arrayValue.compactMap { parse($0) }, clip: clip, opacity: op > 0 && op < 1 ? op : 1,
                                   tx: num(j, "tx"), ty: num(j, "ty")))
         default:
             return nil
@@ -181,23 +185,43 @@ public final class Scene {
         s.mono ? .monospacedSystemFont(ofSize: s.size, weight: s.bold ? .bold : .regular) : .systemFont(ofSize: s.size, weight: s.bold ? .bold : .regular)
     }
 
+    /// 行高与字号之比：与 core.hello 交给核心的 metrics（line_height / size）一致，核心排版与界面绘制用同一个行高。
+    static let lineRatio: CGFloat = {
+        let f = NSFont.systemFont(ofSize: 13)
+        return NSLayoutManager().defaultLineHeight(for: f) / 13
+    }()
+
+    /// 文字块的版式（docs/desktop.md §8.4 补充约定）：行高 = 字号 × lineRatio；base 对整块生效
+    /// （top 第一行顶端、middle 整块居中、bottom 最后一行底端、alphabetic 第一行基线在 y）；每行字身（ascent + descent）在行高里居中。
+    /// 返回 (整块上边, 行高, 第一行基线相对整块上边的偏移)。
+    static func textLayout(_ s: TextSpec, _ f: NSFont) -> (top: CGFloat, lh: CGFloat, baseline: CGFloat) {
+        let lh = s.size * lineRatio
+        let body = f.ascender - f.descender
+        let baseline = (lh - body) / 2 + f.ascender
+        let n = CGFloat(s.lines.count)
+        let top: CGFloat
+        switch s.base {
+        case "top": top = 0
+        case "middle": top = -n * lh / 2
+        case "bottom": top = -n * lh
+        default: top = -baseline
+        }
+        return (top, lh, baseline)
+    }
+
     static func textBounds(_ s: TextSpec) -> CGRect {
         let f = font(s)
-        let lh = s.size * 1.25
         var w: CGFloat = 0
         for l in s.lines { w = max(w, (l as NSString).size(withAttributes: [.font: f]).width) }
         if let m = s.maxW { w = min(w, m) }
-        let h = lh * CGFloat(s.lines.count)
+        let lay = textLayout(s, f)
+        let h = lay.lh * CGFloat(s.lines.count)
         let x: CGFloat = s.anchor == "middle" ? s.x - w / 2 : (s.anchor == "end" ? s.x - w : s.x)
-        var top: CGFloat
-        switch s.base {
-        case "top": top = s.y
-        case "middle": top = s.y - h / 2
-        case "bottom": top = s.y - h
-        default: top = s.y - f.ascender
-        }
-        if s.rot != 0 { top -= 0 }
-        return CGRect(x: x, y: top, width: w, height: h)
+        let r = CGRect(x: x, y: s.y + lay.top, width: w, height: h)
+        guard s.rot != 0 else { return r }
+        // 旋转的文字：外框按绕 (x, y) 旋转后的包围盒
+        var t = CGAffineTransform(translationX: s.x, y: s.y).rotated(by: s.rot * .pi / 180).translatedBy(x: -s.x, y: -s.y)
+        return CGPath(rect: r, transform: &t).boundingBoxOfPath
     }
 
     /// 在 y 向下的上下文里画整个场景（ctx 已按需要缩放、平移）。offsets：按 id 额外平移（ER 图拖动中的表）。
@@ -223,8 +247,9 @@ public final class Scene {
         if let id = n.id, let o = offsets[id] { ctx.translateBy(x: o.x, y: o.y) }
         switch n.kind {
         case .group(let kids, let clip, let opacity, let tx, let ty):
-            ctx.translateBy(x: tx, y: ty)
+            // clip 是父坐标系里的矩形：先裁剪，再平移
             if let c = clip { ctx.clip(to: c) }
+            ctx.translateBy(x: tx, y: ty)
             if opacity < 1 { ctx.setAlpha(opacity); ctx.beginTransparencyLayer(auxiliaryInfo: nil) }
             for k in kids { draw(k, ctx, offsets: offsets) }
             if opacity < 1 { ctx.endTransparencyLayer() }
@@ -264,21 +289,15 @@ public final class Scene {
 
     static func drawText(_ s: TextSpec, _ ctx: CGContext) {
         let f = font(s)
-        let lh = s.size * 1.25
+        let lh = s.size * lineRatio
         let attrsKey = NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String)
         ctx.saveGState()
         ctx.translateBy(x: s.x, y: s.y)
         if s.rot != 0 { ctx.rotate(by: s.rot * .pi / 180) }
         ctx.setFillColor(s.color)
         ctx.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-        let n = CGFloat(s.lines.count)
-        var firstBaseline: CGFloat
-        switch s.base {
-        case "top": firstBaseline = f.ascender
-        case "middle": firstBaseline = -(lh * n) / 2 + (lh - (f.ascender - f.descender)) / 2 + f.ascender
-        case "bottom": firstBaseline = -lh * (n - 1) + f.descender
-        default: firstBaseline = 0
-        }
+        let lay = textLayout(s, f)
+        let firstBaseline = lay.top + lay.baseline
         for (i, text) in s.lines.enumerated() {
             var line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: f, attrsKey: true]))
             var w = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))

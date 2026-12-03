@@ -173,7 +173,7 @@ final class AgentPanel: NSViewController, NSTableViewDataSource, NSTableViewDele
         }
         // 没有配置模型供应商：新对话没法开始，但已有的对话照样能看（输入框处显示提示）
         if !st.configured && st.conv.isNull && !st.loading {
-            show(blocked: tr("agent.notConfigured"), action: server?.isAdmin == true ? (tr("agent.goConfigure"), { PreferencesWindowController.show(page: "account", server: st.server) }) : nil)
+            show(blocked: tr("agent.notConfigured"), action: server?.isAdmin == true ? (tr("agent.goConfigure"), { PreferencesWindowController.show(page: "ai-providers", server: st.server) }) : nil)
             return
         }
         if showingList {
