@@ -220,6 +220,12 @@ enum SelfTest {
         await settle(1200)
         _ = snapshot(content, "14b-tasks-settings")
 
+        // 四种新库的专属界面：示例库是 SQLite，用构造的数据离屏出图
+        await PostgresUI.selfTest(content, server: local.id, ws: ws)
+        await MongoUI.selfTest(content, server: local.id, ws: ws)
+        await RedisUI.selfTest(content, server: local.id, ws: ws)
+        await ESUI.selfTest(content, server: local.id, ws: ws)
+
         // 账号与权限：MySQL 授权表单（示例库是 SQLite，没有账号能力，只画对话框，不预览不执行）
         let my = Conn(["id": "selftest-mysql", "name": "MySQL", "driver": "mysql", "access": "manage"])
         if let grant = DbUsers.mysqlInfo()["ops"].arrayValue.first(where: { $0["id"].str == "grant" }) {
