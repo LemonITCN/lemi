@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/LemonITCN/lemi/lemi-service/internal/selfupdate"
 	"github.com/gofrs/flock"
 )
 
@@ -22,10 +23,10 @@ func TestUpdatePackageName(t *testing.T) {
 		{installAppBundle, "amd64", "Lemi-0.3.0-macos-universal.dmg"},
 		{installInstaller, "amd64", "Lemi-0.3.0-windows-x64-setup.exe"},
 		{installInstaller, "arm64", "Lemi-0.3.0-windows-arm64-setup.exe"},
-		{installPortable, "amd64", "Lemi-0.3.0-windows-x64.zip"},
-		{installPortable, "arm64", "Lemi-0.3.0-windows-arm64.zip"},
-		{installTarball, "amd64", "Lemi-0.3.0-linux-x64.tar.gz"},
-		{installTarball, "arm64", "Lemi-0.3.0-linux-arm64.tar.gz"},
+		{installPortable, "amd64", "Lemi-0.3.0-windows-x64-portable.zip"},
+		{installPortable, "arm64", "Lemi-0.3.0-windows-arm64-portable.zip"},
+		{installTarball, "amd64", "Lemi-0.3.0-linux-x64-portable.tar.gz"},
+		{installTarball, "arm64", "Lemi-0.3.0-linux-arm64-portable.tar.gz"},
 		{installDeb, "amd64", "lemi_0.3.0_amd64.deb"},
 		{installDeb, "arm64", "lemi_0.3.0_arm64.deb"},
 		{installRPM, "amd64", "lemi-0.3.0.x86_64.rpm"},
@@ -40,6 +41,26 @@ func TestUpdatePackageName(t *testing.T) {
 	}
 	if updatePackageName(installTarball, "", "amd64") != "" {
 		t.Error("没有版本号时不应有包名")
+	}
+	// 同一个 Release 里客户端安装包不能与服务器版的包只差大小写（不区分大小写的文件系统上会互相覆盖）
+	for kind := range installKinds {
+		for _, arch := range []string{"amd64", "arm64"} {
+			c := updatePackageName(kind, "0.3.0", arch)
+			for _, goos := range []string{"linux", "darwin", "windows"} {
+				for _, goarch := range []string{"amd64", "arm64"} {
+					if s := selfupdate.PackageName("0.3.0", goos, goarch); strings.EqualFold(c, s) {
+						t.Errorf("客户端安装包 %s 与服务器版的 %s 只差大小写", c, s)
+					}
+				}
+			}
+		}
+	}
+	// 预发布版本：deb / rpm 文件名里用「.」（发布时把 build-linux.sh 写的「~」改掉，GitHub 会改写「~」）
+	for kind, want := range map[string]string{installDeb: "lemi_0.3.0.beta.1_amd64.deb", installRPM: "lemi-0.3.0.beta.1.x86_64.rpm",
+		installTarball: "Lemi-0.3.0-beta.1-linux-x64-portable.tar.gz"} {
+		if got := updatePackageName(kind, "0.3.0-beta.1", "amd64"); got != want {
+			t.Errorf("预发布 %s：%q，应为 %q", kind, got, want)
+		}
 	}
 	for kind, oses := range map[string][]string{installAppBundle: {"darwin"}, installInstaller: {"windows"}, installPortable: {"windows"},
 		installDeb: {"linux"}, installRPM: {"linux"}, installTarball: {"linux"}} {

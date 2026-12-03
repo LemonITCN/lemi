@@ -19,7 +19,8 @@
 #
 # 产物（<输出目录>/）：
 #   Lemi-<版本>-windows-<架构>/          组装好的程序目录：Lemi.exe、Lemi.exe.config、ICSharpCode.AvalonEdit.dll、lemi-core.exe、LICENSE
-#   Lemi-<版本>-windows-<架构>.zip       免安装版（解压即用，数据目录同安装版：%LOCALAPPDATA%\LemiDesktop）
+#   Lemi-<版本>-windows-<架构>-portable.zip  免安装版（解压即用，数据目录同安装版：%LOCALAPPDATA%\LemiDesktop；
+#                                       文件名带 -portable，免得与服务器版的 lemi-<版本>-windows-arm64.zip 只差大小写）
 #   Lemi-<版本>-windows-<架构>-setup.exe 安装包（--installer；按用户安装，不需要管理员）
 #   SHA256SUMS-windows
 # 界面是 AnyCPU 的 .NET Framework 4.8 程序，同一个 Lemi.exe 在 x64 与 ARM64 上都原生运行；两个包只是核心 lemi-core.exe 的架构不同。
@@ -106,15 +107,17 @@ echo "编译界面 …"
   -o "$(winpath "$WORK/ui")"
 
 # ---------- 3. 组装与 zip ----------
-make_zip() { # make_zip <目录名> （在 $OUT 下，zip 里带一层同名目录）
-  rm -f "$OUT/$1.zip"
+# make_zip <目录名> <zip 文件名>（都在 $OUT 下，zip 里带一层与目录同名的目录）。
+# zip 文件名带 -portable：同一个 Release 里服务器版的 lemi-<版本>-windows-arm64.zip 只差大小写，不区分大小写的文件系统上会互相覆盖
+make_zip() {
+  rm -f "$OUT/$2"
   if command -v zip >/dev/null 2>&1; then
-    (cd "$OUT" && zip -q -r -X "$1.zip" "$1")
+    (cd "$OUT" && zip -q -r -X "$2" "$1")
   elif command -v powershell.exe >/dev/null 2>&1; then
     powershell.exe -NoProfile -NonInteractive -Command \
-      "Compress-Archive -Path '$(winpath "$OUT/$1")' -DestinationPath '$(winpath "$OUT/$1.zip")' -CompressionLevel Optimal -Force"
+      "Compress-Archive -Path '$(winpath "$OUT/$1")' -DestinationPath '$(winpath "$OUT/$2")' -CompressionLevel Optimal -Force"
   else
-    echo "没有 zip 也没有 PowerShell，无法打包 $1.zip" >&2; exit 1
+    echo "没有 zip 也没有 PowerShell，无法打包 $2" >&2; exit 1
   fi
 }
 
@@ -132,8 +135,8 @@ for a in "${ARCHES[@]}"; do
   [ -d "$WORK/ui/Resources" ] && cp -R "$WORK/ui/Resources" "$stage/"
   cp "$WORK/core/bin/windows-$goarch/lemi.exe" "$stage/lemi-core.exe"
   cp "$ROOT/LICENSE" "$stage/LICENSE"
-  make_zip "$name"
-  echo "  组装 ${name}（zip 已生成）"
+  make_zip "$name" "$name-portable.zip"
+  echo "  组装 ${name}（${name}-portable.zip 已生成）"
 done
 
 # ---------- 4. 安装包（Inno Setup） ----------
