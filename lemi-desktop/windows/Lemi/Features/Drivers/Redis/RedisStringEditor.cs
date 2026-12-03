@@ -1,5 +1,4 @@
 using System.IO;
-using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -145,10 +144,13 @@ internal sealed class RedisStringEditor : Border
             Json.Parse(text.Trim());
             return "";
         }
-        catch (FormatException e)
+        catch (JsonFormatException e)
         {
-            var m = Regex.Match(e.Message, @"(\d+)");
-            return m.Success ? L.T("win.redis.badJsonAt", "pos", m.Groups[1].Value) : L.T("client.value.json_invalid");
+            return L.T("win.redis.badJsonAt", "pos", e.Position);
+        }
+        catch (FormatException)
+        {
+            return L.T("client.value.json_invalid");
         }
     }
 

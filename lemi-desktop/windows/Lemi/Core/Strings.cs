@@ -40,6 +40,8 @@ internal static class L
 
     private static Dictionary<string, string>? bundled;
     private static string bundledLang = "";
+    /// <summary>正在读自带文案：读文件出错时生成错误消息又会来取文案（JSON 解析错误的消息按界面语言给出），这时不再进去读</summary>
+    [ThreadStatic] private static bool loadingBundled;
 
     /// <summary>
     /// 程序自带的 desktop.&lt;lang&gt;.json（打包时从 lemi-service/internal/desktop/strings 拷到 Resources\strings）：
@@ -49,18 +51,24 @@ internal static class L
     {
         if (bundled != null && bundledLang == Lang) return bundled;
         var m = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var lang in IsZh ? new[] { "zh-CN" } : new[] { "zh-CN", "en" })
+        if (loadingBundled) return m;
+        loadingBundled = true;
+        try
         {
-            try
+            foreach (var lang in IsZh ? new[] { "zh-CN" } : new[] { "zh-CN", "en" })
             {
-                var path = IOPath.Combine(AppInfo.BaseDir, "Resources", "strings", "desktop." + lang + ".json");
-                if (!System.IO.File.Exists(path)) continue;
-                if (Json.Parse(System.IO.File.ReadAllText(path, Encoding.UTF8)) is JObj o)
-                    foreach (var kv in o)
-                        if (kv.Value is string sv) m[kv.Key] = sv;
+                try
+                {
+                    var path = IOPath.Combine(AppInfo.BaseDir, "Resources", "strings", "desktop." + lang + ".json");
+                    if (!System.IO.File.Exists(path)) continue;
+                    if (Json.Parse(System.IO.File.ReadAllText(path, Encoding.UTF8)) is JObj o)
+                        foreach (var kv in o)
+                            if (kv.Value is string sv) m[kv.Key] = sv;
+                }
+                catch (Exception e) { Log.Error("读程序自带的文案失败：" + e.Message); }
             }
-            catch (Exception e) { Log.Error("读程序自带的文案失败：" + e.Message); }
         }
+        finally { loadingBundled = false; }
         bundled = m;
         bundledLang = Lang;
         return m;
