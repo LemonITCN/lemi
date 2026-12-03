@@ -20,7 +20,7 @@ import { fetchCompletion } from '@/lib/meta'
 import { editorBasics } from '@/lib/cm'
 import { dialectOf, isRelational, languageOf, modelOf } from '@/lib/dialect'
 import { cellsToDoc, compactJSON, rowsToDocs } from '@/lib/cells'
-import { languageFor } from '@/drivers'
+import { dbDisplayName, languageFor } from '@/drivers'
 import { api, ApiError } from '@/api/client'
 import { useConns } from '@/stores/conns'
 import { useTabs } from '@/stores/tabs'
@@ -119,6 +119,9 @@ async function run(all = false, sqlOverride?: string) {
     const dangerous = stmts.some((s) => /^\s*(drop|truncate)\b/i.test(s.text) || /^\s*(update|delete)\b(?![\s\S]*\bwhere\b)/i.test(s.text))
     if (dangerous && !(await confirmDialog({ title: t('console.prodDanger'), message: t('console.prodDangerHint', { name: conn.value.name }), danger: true, okText: t('console.runAnyway') }))) return
   }
+  // 语言自己声明的必须确认的命令
+  const ask = lang.value.confirm?.(lang.value.split(sql), conn.value?.env === 'prod')
+  if (ask && !(await confirmDialog({ ...ask, danger: true, okText: t('console.runAnyway') }))) return
   running.value = true
   explain.value = null
   try {
@@ -369,7 +372,7 @@ function startSplit(e: PointerEvent) {
       <span class="sep" />
       <select v-if="dbList.length > 1" class="dbsel" :value="database" @change="useDB(($event.target as HTMLSelectElement).value)">
         <option value="">{{ $t('console.noDb') }}</option>
-        <option v-for="d in dbList" :key="d" :value="d">{{ d }}</option>
+        <option v-for="d in dbList" :key="d" :value="d">{{ dbDisplayName(conn?.driver, d) }}</option>
       </select>
       <template v-if="!readOnly && showTx">
         <span class="sep" />

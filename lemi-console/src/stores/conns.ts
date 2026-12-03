@@ -3,7 +3,7 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { api } from '@/api/client'
-import { levelKey, navQuery, ROOT_LEVEL, type LevelRef, type NavLevel, type NavNode } from '@/lib/nav'
+import { levelKey, mergeNodes, navQuery, ROOT_LEVEL, type LevelRef, type NavLevel, type NavNode } from '@/lib/nav'
 import { useSession } from './session'
 
 export interface FormField {
@@ -90,44 +90,68 @@ export const useConns = defineStore('conns', () => {
 
   // ---------- 对象树（/nav） ----------
 
-  const navInflight = new Map<string, Promise<NavLevel>>()
+  /** 正在取的层：同一层、同一过滤条件的请求合并 */
+  const navInflight = new Map<string, { p: Promise<NavLevel>; f: string }>()
 
-  async function fetchNav(connId: string, l: LevelRef, cursor = ''): Promise<{ nodes: NavNode[]; next_cursor: string }> {
-    const r = await api.get(`/connections/${connId}/nav${navQuery(l, { cursor })}`)
+  async function fetchNav(connId: string, l: LevelRef, cursor = '', filter = ''): Promise<{ nodes: NavNode[]; next_cursor: string }> {
+    const r = await api.get(`/connections/${connId}/nav${navQuery(l, { cursor, filter })}`)
     return { nodes: r.nodes || [], next_cursor: r.next_cursor || '' }
   }
 
-  /** 取对象树的一层（已有时直接返回，force 时重新取第一页）。 */
-  async function loadNav(connId: string, l: LevelRef = ROOT_LEVEL, force = false): Promise<NavLevel> {
+  /**
+   * 取对象树的一层（已有时直接返回，force 时重新取第一页）。filter 是传给服务端的名称过滤（非关系库的已展开层用它，
+   * 见 ExplorerPanel）；不传时 force 重新取沿用这一层原来的过滤条件。
+   */
+  async function loadNav(connId: string, l: LevelRef = ROOT_LEVEL, force = false, filter?: string): Promise<NavLevel> {
     const k = levelKey(connId, l)
-    if (nav.value[k] && !force) return nav.value[k]
+    const cur = nav.value[k]
+    const f = (filter ?? cur?.filter ?? '').trim()
+    if (cur && !force && (cur.filter || '') === f) return cur
     const busy = navInflight.get(k)
-    if (busy && !force) return busy
-    const p = fetchNav(connId, l).then((r) => {
-      const lv = { nodes: r.nodes, next: r.next_cursor }
-      nav.value[k] = lv
+    if (busy && !force && busy.f === f) return busy.p
+    const p: Promise<NavLevel> = fetchNav(connId, l, '', f).then((r) => {
+      const lv: NavLevel = { nodes: r.nodes, next: r.next_cursor }
+      if (f) lv.filter = f
+      // 期间又按别的过滤条件（或强制刷新）取了这一层：以后发的为准
+      if (navInflight.get(k)?.p === p) nav.value[k] = lv
       return lv
     })
-    navInflight.set(k, p)
+    navInflight.set(k, { p, f })
     try {
       return await p
     } finally {
-      if (navInflight.get(k) === p) navInflight.delete(k)
+      if (navInflight.get(k)?.p === p) navInflight.delete(k)
     }
   }
 
-  function refreshNav(connId: string, l: LevelRef) { return loadNav(connId, l, true) }
+  /** 重新取一层的第一页（filter 不传时沿用这一层原来的过滤条件）。 */
+  function refreshNav(connId: string, l: LevelRef, filter?: string) { return loadNav(connId, l, true, filter) }
 
-  /** 这一层的下一页（「加载更多」）。 */
+  /** 这一层的下一页（「加载更多」，沿用这一层的过滤条件）。 */
   async function loadMoreNav(connId: string, l: LevelRef) {
     const k = levelKey(connId, l)
     const cur = nav.value[k]
     if (!cur?.next) return cur
-    const r = await fetchNav(connId, l, cur.next)
-    const seen = new Set(cur.nodes.map((n) => n.key))
-    const lv = { nodes: [...cur.nodes, ...r.nodes.filter((n) => !seen.has(n.key))], next: r.next_cursor }
+    const r = await fetchNav(connId, l, cur.next, cur.filter || '')
+    // 期间这一层被重新取过（换了过滤条件、刷新）：丢弃这一页
+    if (nav.value[k] !== cur) return nav.value[k]
+    const lv: NavLevel = { nodes: mergeNodes(cur.nodes, r.nodes, !!r.next_cursor), next: r.next_cursor }
+    if (cur.filter) lv.filter = cur.filter
     nav.value[k] = lv
     return lv
+  }
+
+  /** 这个连接已经加载过的层（换过滤条件时按新条件重新取）。 */
+  function loadedLevels(connId: string): LevelRef[] {
+    const p = connId + '\u0000'
+    const out: LevelRef[] = []
+    for (const k of Object.keys(nav.value)) {
+      if (!k.startsWith(p)) continue
+      const rest = k.slice(p.length)
+      const i = rest.indexOf('\u0000')
+      try { out.push({ catalog: rest.slice(0, i), path: JSON.parse(rest.slice(i + 1)) }) } catch { /* 不是本模块写的键 */ }
+    }
+    return out
   }
 
   function navLevel(connId: string, l: LevelRef): NavLevel | undefined { return nav.value[levelKey(connId, l)] }
@@ -154,7 +178,7 @@ export const useConns = defineStore('conns', () => {
   })
 
   return { list, folders, drivers, loading, dbs, objects, nav, health, byId, load, loadDrivers, driver, loadDatabases, loadObjects,
-    loadNav, refreshNav, loadMoreNav, navLevel, navLevels, invalidate }
+    loadNav, refreshNav, loadMoreNav, navLevel, navLevels, loadedLevels, invalidate }
 })
 
 /** 打开某个数据库对象对应的标签页（各模块与智能体共用）。catalog 只有 PostgreSQL 这类有 catalog 层的驱动用。 */

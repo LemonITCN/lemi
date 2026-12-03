@@ -8,7 +8,7 @@ import { api } from '@/api/client'
 import { useSession } from '@/stores/session'
 import { useToast } from '@/stores/toast'
 import { errorText, i18n } from '@/i18n'
-import { watchProgress } from './api'
+import { backupConns, watchProgress } from './api'
 
 let router: Router | null = null
 
@@ -40,7 +40,7 @@ async function backupNow(connId: string) {
 
 registerTreeAction(['connection'], (ctx) => {
   const { conn } = ctx
-  if (conn.driver !== 'mysql' && conn.driver !== 'sqlite') return []
+  if (!backupConns([conn]).length) return []
   const t = i18n.global.t
   const items = [{ label: t('backup.tree.plans'), icon: 'archive', run: () => go('/backups/plans', { connection: conn.id }) }]
   if (useSession().atLeast('member') && (conn.access === 'write' || conn.access === 'manage') && !conn.read_only) {

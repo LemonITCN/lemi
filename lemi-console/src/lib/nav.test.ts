@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { actionFields, actionParams, anyMatch, childLevel, copyNameOf, defaultExpanded, groupKey, levelKey, menuGroups, navQuery, nodeIcon, pendingLevels,
+import { actionFields, actionParams, anyMatch, childLevel, copyNameOf, defaultExpanded, filteredBy, groupKey, levelKey, menuGroups, mergeNodes, navQuery, nodeIcon, pendingLevels,
   ROOT_LEVEL, visibleRows, type LevelRef, type NavLevel, type NavNode } from './nav'
 
 const node = (p: Partial<NavNode> & { name: string; kind: string; path: string[] }): NavNode => ({
@@ -70,6 +70,32 @@ describe('可见行', () => {
     expect(anyMatch([{ nodes: [app], next: '' }, { nodes: [tables], next: '' }], 'order')).toBe(true)
     expect(anyMatch([{ nodes: [app], next: '' }], 'app')).toBe(false)
     expect(anyMatch([], '')).toBe(true)
+  })
+
+  // 非关系库：已展开的层按过滤条件从服务端重新取（Redis 键模式 user:* 本地按名称包含是匹配不上的）
+  const k1 = node({ name: 'user:1', kind: 'key', path: ['0', '', 'user:1'], ref: { db: '0', table: 'user:1' } })
+  const k2 = node({ name: 'user:2', kind: 'key', path: ['0', '', 'user:2'], ref: { db: '0', table: 'user:2' } })
+  const db0 = node({ name: '0', kind: 'database', path: ['0'], expandable: true, ref: { db: '0' } })
+
+  it('服务端按当前条件过滤过的层不再本地过滤', () => {
+    const g = store([[ROOT_LEVEL, { nodes: [db0], next: '' }], [childLevel(db0), { nodes: [k1, k2], next: '', filter: 'user:*' }]])
+    expect(visibleRows(ROOT_LEVEL, { get: g, expanded: () => true, filter: 'user:*' }).map((r) => r.node!.name)).toEqual(['0', 'user:1', 'user:2'])
+    // 过滤框已经换了内容、新的一层还没取回来：先按名称本地过滤
+    expect(visibleRows(ROOT_LEVEL, { get: g, expanded: () => true, filter: 'user:2' }).map((r) => r.node!.name)).toEqual(['0', 'user:2'])
+    expect(anyMatch([{ nodes: [k1], next: '', filter: 'user:*' }], ' user:* ')).toBe(true)
+    expect(anyMatch([{ nodes: [], next: '', filter: 'user:*' }], 'user:*')).toBe(false)
+    expect(filteredBy({ nodes: [], next: '', filter: 'a' }, 'a')).toBe(true)
+    expect(filteredBy({ nodes: [], next: '' }, '')).toBe(false)
+  })
+
+  it('加载更多：同一个文件夹的对象数按页累加', () => {
+    const f1 = node({ name: 'user', kind: 'folder', path: ['0', 'user:'], expandable: true, detail: '37+' })
+    const f2 = node({ name: 'user', kind: 'folder', path: ['0', 'user:'], expandable: true, count: 20 })
+    const s1 = node({ name: 'session', kind: 'folder', path: ['0', 'session:'], expandable: true, detail: '3+' })
+    expect(mergeNodes([f1, k1], [f2, k2], false).map((n) => [n.name, n.count, n.detail])).toEqual([['user', 57, ''], ['user:1', undefined, undefined], ['user:2', undefined, undefined]])
+    expect(mergeNodes([f1], [{ ...f2, count: undefined, detail: '5+' }, s1], true).map((n) => [n.name, n.count, n.detail])).toEqual([['user', undefined, '42+'], ['session', undefined, '3+']])
+    // 不是文件夹的重复节点只留第一个
+    expect(mergeNodes([k1], [{ ...k1, badge: 'hash' }], false)).toEqual([k1])
   })
 })
 

@@ -1,7 +1,9 @@
 <script setup lang="ts">
 // 对象树：连接（按文件夹分组）→ GET /connections/{cid}/nav 逐层取的节点（docs/drivers.md §3）。
 // 关系库（MySQL、SQLite）的库、分组、对象的外观、默认展开、单击 / 双击、右键菜单与改用 /nav 之前一致：
-// 库与对象的菜单仍由 openData / copyName 与各模块登记的 treeActions 组成；非关系库节点的菜单与双击按 /nav 给的动作词表生成。
+// 库与对象的菜单仍由 openData / copyName 与各模块登记的 treeActions 组成；非关系库节点的菜单与双击按 /nav 给的动作词表生成，
+// 驱动可以接管个别动作与节点显示名（src/drivers/registry.ts 的 registerNavAction、registerNavLabel）。
+// 名称过滤：关系库在本地过滤；非关系库的非根层把过滤条件（防抖 300 毫秒）传给 /nav，按别的条件取的层自动重新取。
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import Icon from '@/components/icons/Icon.vue'
@@ -27,6 +29,7 @@ import { openMonitor } from '@/modules/monitor'
 import { openDbUsers } from '@/modules/dbusers'
 import { openStructure } from '@/modules/structure'
 import { treeActions } from './actions'
+import { navActionFor, navLabelFor } from '@/drivers'
 
 const conns = useConns()
 const tabs = useTabs()
@@ -38,6 +41,13 @@ const t = i18n.global.t
 const te = i18n.global.te
 
 const filter = ref('')
+/** 传给服务端的名称过滤（防抖后的过滤框内容）：非关系库的已展开层按它重新取（Redis 的键模式等），关系库仍在本地过滤 */
+const navFilter = ref('')
+let filterTimer: ReturnType<typeof setTimeout> | undefined
+watch(filter, (v) => {
+  clearTimeout(filterTimer)
+  filterTimer = setTimeout(() => { navFilter.value = v.trim() }, 300)
+})
 const expanded = reactive<Record<string, boolean>>({})
 const loadingKeys = reactive<Record<string, boolean>>({})
 const errors = reactive<Record<string, string>>({})
@@ -69,10 +79,18 @@ function isExpanded(c: Conn, n: NavNode) {
   return v === undefined ? defaultExpanded(n) : v
 }
 
+/** 这个连接的层要带给服务端的过滤条件：非关系库的非根层用当前过滤条件，其余不带。 */
+function serverFilter(c: Conn, l: LevelRef): string { return !isRelational(c) && l.path.length > 0 ? navFilter.value : '' }
+
 function rowsInput(c: Conn): RowsInput {
   // 关系库连接设置了默认库时只显示这个库（有 catalog 层的驱动里 database 参数是 catalog，不按它过滤）
   const only = isRelational(c) && !hasCatalogs(c) ? c.params?.database : ''
-  return { get: (l) => conns.navLevel(c.id, l), expanded: (n) => isExpanded(c, n), filter: filter.value, onlyDatabase: only || undefined }
+  // 非关系库：按别的过滤条件取的层算作还没加载（展开着的会按当前条件自动重新取，见 pending）
+  const get = (l: LevelRef) => {
+    const lv = conns.navLevel(c.id, l)
+    return lv && (lv.filter || '') !== serverFilter(c, l) ? undefined : lv
+  }
+  return { get, expanded: (n) => isExpanded(c, n), filter: filter.value, onlyDatabase: only || undefined }
 }
 
 function rowsFor(c: Conn): TreeRow[] { return visibleRows(ROOT_LEVEL, rowsInput(c)) }
@@ -103,7 +121,7 @@ function toggleNode(c: Conn, n: NavNode) {
   const k = nk(c, n)
   const open = !isExpanded(c, n)
   expanded[k] = open
-  if (open && !Array.isArray(n.children) && !conns.navLevel(c.id, childLevel(n))) withLoad(k, c, () => conns.loadNav(c.id, childLevel(n)))
+  if (open && !Array.isArray(n.children) && !conns.navLevel(c.id, childLevel(n))) withLoad(k, c, () => conns.loadNav(c.id, childLevel(n), false, serverFilter(c, childLevel(n))))
 }
 
 // 刷新连接、编辑连接后缓存被清掉：已展开的连接与节点自动补取（出错或正在取的跳过）
@@ -124,7 +142,7 @@ watch(pending, (list) => {
   for (const { c, n } of list) {
     const k = n ? nk(c, n) : 'c:' + c.id
     if (loadingKeys[k] || errors[k]) continue
-    withLoad(k, c, () => conns.loadNav(c.id, n ? childLevel(n) : ROOT_LEVEL))
+    withLoad(k, c, () => (n ? conns.loadNav(c.id, childLevel(n), false, serverFilter(c, childLevel(n))) : conns.loadNav(c.id, ROOT_LEVEL)))
   }
 })
 
@@ -139,7 +157,7 @@ async function loadMore(c: Conn, l: LevelRef) {
 /** 重新取节点的下一层（关系库的库：设计器、ER 图等模块用的对象列表也一起刷新）。 */
 function refreshNode(c: Conn, n: NavNode) {
   withLoad(nk(c, n), c, async () => {
-    await conns.refreshNav(c.id, childLevel(n))
+    await conns.refreshNav(c.id, childLevel(n), serverFilter(c, childLevel(n)))
     const db = n.ref?.db || n.name
     if (isRelational(c) && n.kind === 'database' && !n.ref?.catalog && conns.objects[c.id + '\u0000' + db]) await conns.loadObjects(c.id, db, true, { nav: false })
   })
@@ -186,6 +204,12 @@ function copyName(n: NavNode) {
 
 /** 执行动作词表里的一个动作（非关系库节点的菜单与双击）。 */
 function runAction(c: Conn, n: NavNode, a: string, level?: LevelRef) {
+  // 驱动接管的动作（例如 Redis 的新建键、按模式删除、清空库用专用对话框）
+  const custom = navActionFor(c.driver, a)
+  if (custom) {
+    Promise.resolve(custom({ conn: c, node: n, level, done: () => afterAction(c, n, a, level) })).catch((e) => toast.error(errorText(e)))
+    return
+  }
   const db = dbOf(n)
   switch (a) {
     case 'data': openers.table(tabs, c, db, objOf(n), catParams(n)); return
@@ -213,9 +237,11 @@ function runAction(c: Conn, n: NavNode, a: string, level?: LevelRef) {
 /** 管理动作执行完：刷新节点所在的层与节点自己的下一层；删除、改名后关掉这个对象的标签。 */
 function onActionDone() {
   const a = act.value
-  if (!a) return
-  const { conn: c, node: n, action, level } = a
-  conns.refreshNav(c.id, level).catch(() => {})
+  if (a) afterAction(a.conn, a.node, a.action, a.level)
+}
+
+function afterAction(c: Conn, n: NavNode, action: string, level?: LevelRef) {
+  if (level) conns.refreshNav(c.id, level).catch(() => {})
   if (n.expandable && conns.navLevel(c.id, childLevel(n))) conns.refreshNav(c.id, childLevel(n)).catch(() => {})
   if (action === 'drop' || action === 'rename' || action === 'drop_database') {
     const db = dbOf(n)
@@ -294,7 +320,9 @@ function menuFor(c: Conn, r: TreeRow): MenuItem[] {
 
 // ---------- 节点显示 ----------
 
-function label(n: NavNode): string {
+function label(c: Conn, n: NavNode): string {
+  const custom = navLabelFor(c.driver, n)
+  if (custom) return custom
   const k = groupKey(n)
   return k && te(k) ? t(k) : n.name
 }
@@ -416,7 +444,7 @@ const fmtSize = (n?: number) => {
                       @click="onNodeClick(c, r)" @dblclick="onNodeDbl(c, r)">
                       <Icon v-if="r.node!.expandable" :name="isExpanded(c, r.node!) ? 'chevron-down' : 'chevron-right'" :size="12" class="tw" />
                       <Icon :name="nodeIcon(r.node!)" :size="r.node!.kind === 'database' || r.node!.kind === 'catalog' ? 15 : 14" />
-                      <span class="lm-ellipsis" :class="{ name: r.node!.kind !== 'folder' }">{{ label(r.node!) }}</span>
+                      <span class="lm-ellipsis" :class="{ name: r.node!.kind !== 'folder' }">{{ label(c, r.node!) }}</span>
                       <span v-if="r.node!.comment && !r.node!.expandable" class="meta cmt lm-ellipsis">{{ r.node!.comment }}</span>
                       <span v-if="container(r.node!) || metaText(r.node!)" class="meta" :class="{ after: r.node!.comment && !r.node!.expandable }">{{ metaText(r.node!) }}</span>
                       <span v-if="r.node!.badge" class="nbadge" :class="{ after: (r.node!.comment && !r.node!.expandable) || container(r.node!) || metaText(r.node!) }">{{ r.node!.badge }}</span>

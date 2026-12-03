@@ -11,7 +11,7 @@ import { useSession } from '@/stores/session'
 import { formatDate, formatRelative } from '@/lib/time'
 import { describe } from '@/modules/agent-tasks/schedule'
 import { i18n } from '@/i18n'
-import { formatBytes, live, statusClass, type Plan, type Run } from './api'
+import { backupConns, formatBytes, live, methodName, statusClass, type Plan, type Run } from './api'
 
 const props = defineProps<{ plans: Plan[]; lastRuns: Record<string, Run>; connFilter: string; loaded: boolean }>()
 const emit = defineEmits<{ edit: [p: Plan]; create: [connId: string]; run: [p: Plan]; remove: [p: Plan]; openRun: [id: string]; showRuns: [p: Plan] }>()
@@ -21,7 +21,7 @@ const t = i18n.global.t
 
 const groups = computed(() => {
   const ids = new Set<string>(props.plans.map((p) => p.connection_id))
-  if (session.atLeast('admin')) for (const c of conns.list) if (c.driver === 'mysql' || c.driver === 'sqlite') ids.add(c.id)
+  if (session.atLeast('admin')) for (const c of backupConns(conns.list)) ids.add(c.id)
   let list = [...ids].map((id) => ({ conn: conns.byId[id], id, plans: props.plans.filter((p) => p.connection_id === id) }))
   if (props.connFilter) list = list.filter((g) => g.id === props.connFilter)
   return list.filter((g) => g.conn || g.plans.length).sort((a, b) => (a.conn?.name || '').localeCompare(b.conn?.name || ''))
@@ -65,7 +65,7 @@ function planMenu(p: Plan) {
         <div class="pmain" @click="emit('showRuns', p)">
           <div class="pt">
             <span class="pname lm-ellipsis">{{ p.name }}</span>
-            <span class="lm-badge">{{ $t('backup.method.' + p.method) }}</span>
+            <span class="lm-badge">{{ methodName(conns.byId[p.connection_id]?.driver, p.method) }}</span>
             <Icon v-if="p.encrypt" name="lock" :size="12" class="lk" />
             <span v-if="!p.enabled" class="lm-badge">{{ $t('backup.disabled') }}</span>
           </div>

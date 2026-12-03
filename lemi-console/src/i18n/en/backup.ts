@@ -20,7 +20,7 @@ export default {
   unavailable: 'Unavailable',
   form: {
     name: 'Name', namePh: 'e.g. Production daily full backup', connection: 'Connection', pickConn: 'Choose a connection', method: 'Method',
-    scope: 'Scope', allDbs: 'All user databases', someDbs: 'Choose databases', loadingDbs: 'Loading databases…', noDbs: 'No databases to choose', sqliteScope: 'The whole SQLite file',
+    scope: 'Scope', allDbs: 'All user databases', someDbs: 'Choose databases', loadingDbs: 'Loading databases…', noDbs: 'No databases to choose', sqliteScope: 'The whole SQLite file', wholeScope: 'The whole connection',
     compression: 'Compression', level: 'Level', zstd: 'zstd (recommended)', gzip: 'gzip', none: 'None',
     encrypt: 'Encrypt backups', passphrase: 'Backup password', passphraseRepeat: 'Repeat', passphraseKept: 'Set. Leave empty to keep it',
     passphraseHelp: 'At least 12 characters. It is stored encrypted with the master key so Lemi can restore automatically; without the Lemi data directory you can still decrypt backups offline with lemi backup-file and this password. Keep a copy somewhere safe.',
@@ -46,7 +46,7 @@ export default {
     title: 'Backup details', file: 'File', method: 'Method', tool: 'Tool', server: 'Server version', databases: 'Databases', size: 'Size', rawSize: 'Raw size',
     compression: 'Compression', encrypted: 'Encrypted', sha256: 'SHA-256', started: 'Started', finished: 'Finished', duration: 'Duration', trigger: 'Trigger',
     files: 'Files on storage targets', tables: 'Tables', rows: 'Rows', hash: 'Content hash', warnings: 'Warnings', error: 'Error', manifest: 'Manifest',
-    downloadRaw: 'Download original', downloadSql: 'Download as .sql', downloadDb: 'Download .db file', downloadFrom: 'From', verifyNow: 'Verify', restore: 'Restore',
+    downloadRaw: 'Download original', downloadSql: 'Download as .sql', downloadDb: 'Download .db file', downloadPlain: 'Download as {ext}', downloadFrom: 'From', verifyNow: 'Verify', restore: 'Restore',
     deleteRun: 'Delete backup', deleteConfirm: 'Delete this backup? Its files on every storage target are deleted too. This cannot be undone.', deleted: 'Deleted',
     verifyStarted: 'Verification started', progress: 'Progress', speed: '{v}/s', rowsN: '{n} rows', tableAt: 'Processing {t}',
     verifyResult: 'Verification', tablesChecked: '{n} tables compared, {r} rows', hashChecked: 'Content hashes compared', countOnly: 'Row counts only (mysqldump backups have no content hashes)',

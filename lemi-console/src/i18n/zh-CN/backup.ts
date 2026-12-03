@@ -20,7 +20,7 @@ export default {
   unavailable: '不可用',
   form: {
     name: '名称', namePh: '例如：生产库每日全量', connection: '连接', pickConn: '选择连接', method: '备份方式',
-    scope: '范围', allDbs: '全部用户库', someDbs: '选择库', loadingDbs: '正在读取库清单…', noDbs: '没有可选的库', sqliteScope: '整个 SQLite 文件',
+    scope: '范围', allDbs: '全部用户库', someDbs: '选择库', loadingDbs: '正在读取库清单…', noDbs: '没有可选的库', sqliteScope: '整个 SQLite 文件', wholeScope: '整个连接',
     compression: '压缩', level: '级别', zstd: 'zstd（推荐）', gzip: 'gzip', none: '不压缩',
     encrypt: '加密备份', passphrase: '备份密码', passphraseRepeat: '再输一遍', passphraseKept: '已设置，留空则保持不变',
     passphraseHelp: '至少 12 位。密码用主密钥加密保存在 Lemi 里以便自动还原；丢了 Lemi 数据目录时，可以用 lemi backup-file 加这个密码离线解开备份。请另外妥善保存。',
@@ -46,7 +46,7 @@ export default {
     title: '备份详情', file: '文件', method: '方式', tool: '工具', server: '服务器版本', databases: '库', size: '大小', rawSize: '原始大小',
     compression: '压缩', encrypted: '加密', sha256: 'SHA-256', started: '开始', finished: '结束', duration: '耗时', trigger: '触发',
     files: '存储目标上的文件', tables: '表', rows: '行数', hash: '内容哈希', warnings: '警告', error: '错误', manifest: '备份清单',
-    downloadRaw: '下载原文件', downloadSql: '下载为 .sql', downloadDb: '下载 .db 文件', downloadFrom: '从', verifyNow: '校验', restore: '还原',
+    downloadRaw: '下载原文件', downloadSql: '下载为 .sql', downloadDb: '下载 .db 文件', downloadPlain: '下载为 {ext}', downloadFrom: '从', verifyNow: '校验', restore: '还原',
     deleteRun: '删除备份', deleteConfirm: '确定删除这份备份吗？各存储目标上的文件会一起删除，不能恢复。', deleted: '已删除',
     verifyStarted: '已开始校验', progress: '进度', speed: '{v}/秒', rowsN: '{n} 行', tableAt: '正在处理 {t}',
     verifyResult: '校验结果', tablesChecked: '比对 {n} 张表，共 {r} 行', hashChecked: '已比对内容哈希', countOnly: '只比对行数（mysqldump 备份没有内容哈希）',

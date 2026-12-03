@@ -9,15 +9,14 @@ import ProgressBar from './ProgressBar.vue'
 import { api, ApiError } from '@/api/client'
 import { useSession } from '@/stores/session'
 import { useConns } from '@/stores/conns'
-import { errorText, i18n } from '@/i18n'
-import { live, onProgress, type Run, type Target } from './api'
+import { errorText } from '@/i18n'
+import { dbLabel, live, onProgress, restoreMethodName, type Run, type Target } from './api'
 
 const open = defineModel<boolean>('open', { default: false })
 const props = defineProps<{ run: Run; targets: Target[]; defaultConn?: string }>()
 const emit = defineEmits<{ done: [] }>()
 const session = useSession()
 const conns = useConns()
-const t = i18n.global.t
 
 interface Item { source: string; target: string; exists: boolean; tables: number; need_confirm: boolean; confirm_text?: string }
 const step = ref(1)
@@ -35,13 +34,16 @@ const ws = computed(() => session.current?.id || '')
 
 const choices = computed(() => conns.list.filter((c) => c.driver === props.run.driver && !c.read_only && (c.access === 'write' || c.access === 'manage')))
 const okFiles = computed(() => (props.run.files || []).filter((f) => f.status === 'ok'))
-const isMySQL = computed(() => props.run.driver === 'mysql')
+/** 库级还原（库名可以映射，目标非空时输入库名确认）；SQLite 是整个文件 */
+const mappable = computed(() => props.run.driver !== 'sqlite')
+const legacyDriver = computed(() => props.run.driver === 'mysql' || props.run.driver === 'sqlite')
+// MySQL / SQLite 按方式列出可选的还原方式；其他驱动交给服务端选这种备份第一个可用的还原方式（method 为空）
 const methodOptions = computed(() => {
   if (props.run.method === 'mysqldump') return ['mysql', 'lemi']
   if (props.run.method === 'sqlite_file') return ['sqlite_file']
-  return ['lemi']
+  return legacyDriver.value ? ['lemi'] : ['']
 })
-const methodLabel = (m: string) => ({ mysql: t('backup.restore.methodMysql'), lemi: t('backup.restore.methodLemi'), sqlite_file: t('backup.restore.methodFile') } as Record<string, string>)[m] || m
+const methodLabel = (m: string) => restoreMethodName(props.run.driver, m || (legacyDriver.value ? '' : props.run.method))
 
 watch(open, (o) => {
   if (!o) return
@@ -57,7 +59,7 @@ watch(open, (o) => {
 }, { immediate: true })
 
 function body() {
-  return { connection_id: connId.value, database_map: isMySQL.value ? mapping.value : {}, method: method.value, target_id: source.value, confirm: confirm.value }
+  return { connection_id: connId.value, database_map: mappable.value ? mapping.value : {}, method: method.value, target_id: source.value, confirm: confirm.value }
 }
 async function precheck() {
   checking.value = true
@@ -124,11 +126,11 @@ async function cancelRestore() {
           <option v-for="m in methodOptions" :key="m" :value="m">{{ methodLabel(m) }}</option>
         </select>
       </div>
-      <div v-if="isMySQL" class="lm-field full">
+      <div v-if="mappable" class="lm-field full">
         <span class="lm-label">{{ $t('backup.restore.mapping') }}<InfoTip :width="300" :text="$t('backup.restore.mappingHelp')" /></span>
         <div class="map">
           <div v-for="d in run.databases" :key="d" class="mr">
-            <span class="lm-mono lm-ellipsis src">{{ d }}</span>
+            <span class="lm-mono lm-ellipsis src">{{ dbLabel(run.driver, d) }}</span>
             <Icon name="arrow-right" :size="14" class="ar" />
             <input v-model="mapping[d]" class="lm-select lm-mono" spellcheck="false" />
           </div>
@@ -141,11 +143,11 @@ async function cancelRestore() {
       <div v-for="it in items" :key="it.target" class="item" :class="{ warn: it.need_confirm }">
         <div class="ih">
           <Icon :name="it.need_confirm ? 'warning' : 'success'" :size="15" />
-          <span class="lm-mono">{{ isMySQL ? it.target : conns.byId[connId]?.name }}</span>
+          <span class="lm-mono">{{ mappable ? dbLabel(run.driver, it.target) : conns.byId[connId]?.name }}</span>
           <span class="lm-faint">{{ !it.exists ? $t('backup.restore.notExists') : it.tables ? $t('backup.restore.tables', { n: it.tables }) : $t('backup.restore.empty') }}</span>
         </div>
         <template v-if="it.need_confirm">
-          <p class="cm">{{ isMySQL ? $t('backup.restore.needConfirm', { name: it.confirm_text }) : $t('backup.restore.sqliteConfirm', { name: it.confirm_text }) }}</p>
+          <p class="cm">{{ mappable ? $t('backup.restore.needConfirm', { name: it.confirm_text }) : $t('backup.restore.sqliteConfirm', { name: it.confirm_text }) }}</p>
           <input v-model="confirm[it.target]" class="lm-select lm-mono" :placeholder="$t('backup.restore.confirmPh', { name: it.confirm_text })" spellcheck="false" autocomplete="off" />
         </template>
       </div>
