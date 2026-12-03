@@ -565,7 +565,7 @@ impl PlanEditor {
         let pass_box = util::vbox(6);
         let pg = util::FormGrid::new();
         let kept = api::b(&p, "passphrase_set") && api::b(&p, "encrypt");
-        let pass1 = util::password_entry(if kept { "" } else { "" });
+        let pass1 = util::password_entry("");
         if kept {
             pass1.set_property("placeholder-text", tr("backup.form.passphraseKept"));
         }

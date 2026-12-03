@@ -14,7 +14,7 @@ use crate::features::settings::{self, with_reauth};
 use crate::widgets::{dialogs, util};
 
 thread_local! {
-    static CURRENT: RefCell<Weak<SmtpPage>> = RefCell::new(Weak::new());
+    static CURRENT: RefCell<Weak<SmtpPage>> = const { RefCell::new(Weak::new()) };
 }
 
 /// 自测：页面读到了服务器上的设置。

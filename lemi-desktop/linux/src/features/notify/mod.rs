@@ -23,7 +23,7 @@ use crate::widgets::{dialogs, util};
 
 thread_local! {
     /// 当前显示的通知渠道页（自测用）。
-    static CURRENT: RefCell<Weak<ChannelsPage>> = RefCell::new(Weak::new());
+    static CURRENT: RefCell<Weak<ChannelsPage>> = const { RefCell::new(Weak::new()) };
 }
 
 /// 设置 → 当前空间 → 通知渠道。

@@ -339,7 +339,7 @@ impl DataTable {
                 area.set_content_height(6);
                 area.set_valign(gtk::Align::Center);
                 area.set_hexpand(true);
-                area.set_draw_func(|a, cr, w, h| draw_meter(a, cr, w, h));
+                area.set_draw_func(draw_meter);
                 area.upcast()
             } else {
                 let l = gtk::Label::new(None);

@@ -79,7 +79,7 @@ impl SqliteStatusPane {
         meter.set_margin_top(6);
         meter.set_hexpand(true);
         meter.set_widget_name("0");
-        meter.set_draw_func(|a, cr, w, h| draw_meter(a, cr, w, h));
+        meter.set_draw_func(draw_meter);
         super::table::redraw_on_theme(&meter);
         c3.append(&meter);
         add_card(&grid, &c1);

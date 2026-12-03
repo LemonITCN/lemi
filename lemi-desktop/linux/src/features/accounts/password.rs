@@ -33,7 +33,7 @@ fn random_u32s(n: usize) -> Vec<u32> {
 /// 均匀随机取 n 个字符（拒绝采样，避免取模偏差）。
 fn pick(chars: &[char], n: usize) -> String {
     let len = chars.len() as u64;
-    let limit = ((1u64 << 32) / len * len) as u64;
+    let limit = (1u64 << 32) / len * len;
     let mut out = String::with_capacity(n);
     while out.chars().count() < n {
         for x in random_u32s(n * 2 + 8) {
