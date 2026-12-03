@@ -132,6 +132,9 @@ type mysqlClientRestorer struct{}
 func (mysqlClientRestorer) ID() string             { return RestoreMySQLClient }
 func (mysqlClientRestorer) Name() (string, string) { return "mysql 客户端", "mysql client" }
 
+// CanRename 按映射改写 CREATE DATABASE 与 USE 行，能改库名。
+func (mysqlClientRestorer) CanRename() bool { return true }
+
 func (mysqlClientRestorer) Available(ctx context.Context, env *Env) (bool, string) {
 	if t := env.s.Tools; t != nil {
 		if ok, _ := t.Available(); ok {
@@ -179,6 +182,9 @@ func (lemiRestorer) ID() string                                             { re
 func (lemiRestorer) Name() (string, string)                                 { return "Lemi 自研导入器", "Lemi importer" }
 func (lemiRestorer) Available(ctx context.Context, env *Env) (bool, string) { return true, "" }
 
+// CanRename 库名映射作用于 CREATE / DROP / ALTER DATABASE 与 USE（SQLite 的 Kit 没有 Mapping，不会改名）。
+func (lemiRestorer) CanRename() bool { return true }
+
 // Restore 用自研导入器执行 SQL（库名映射作用于 CREATE / DROP / ALTER DATABASE 与 USE）。
 func (lemiRestorer) Restore(ctx context.Context, env *RestoreEnv, src io.Reader) (map[string]any, error) {
 	return env.s.importLemi(ctx, env.Conn, src, env.Mapping, env.prog)
@@ -191,6 +197,7 @@ func (sqliteFileRestorer) Name() (string, string) {
 	return "替换数据库文件", "Replace the database file"
 }
 func (sqliteFileRestorer) Available(ctx context.Context, env *Env) (bool, string) { return true, "" }
+func (sqliteFileRestorer) CanRename() bool                                        { return false }
 
 // Restore 用快照替换 SQLite 文件（原文件改名保留）。
 func (sqliteFileRestorer) Restore(ctx context.Context, env *RestoreEnv, src io.Reader) (map[string]any, error) {

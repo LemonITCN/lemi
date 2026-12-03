@@ -168,6 +168,24 @@ type RestorerNamer interface {
 	Name() (zh, en string)
 }
 
+// RestorerRenamer 由还原方式实现（可选）：还原时能否按映射改名（MySQL 库名、PostgreSQL 模式名、MongoDB 库名、
+// Redis 逻辑库号……），GET /backups/methods 的 restore_methods[].rename 里返回，界面按它决定是否显示库名映射。
+// 没实现时 Kit 有 Mapping 就算能；Kit 没有 Mapping 时一律不能（引擎不会把映射交给还原方式）。
+type RestorerRenamer interface {
+	CanRename() bool
+}
+
+// CanRename 这种还原方式能否按映射改名（见 RestorerRenamer）。
+func CanRename(k *Kit, r Restorer) bool {
+	if k == nil || k.Mapping == nil {
+		return false
+	}
+	if x, ok := r.(RestorerRenamer); ok {
+		return x.CanRename()
+	}
+	return true
+}
+
 // RestorerName 还原方式的显示名（中文、英文）。
 func RestorerName(r Restorer) (string, string) {
 	if n, ok := r.(RestorerNamer); ok {
@@ -330,7 +348,7 @@ func (s *Service) availability(ctx context.Context, k *Kit, c *conns.Connection)
 	for i, m := range k.Methods {
 		a := m.Available(ctx, e)
 		out[i] = methodView{ID: m.Info().ID, Available: a.Available, Default: a.Default && a.Available, Reason: a.Reason, Warnings: a.Warnings,
-			Ext: extOf(m), RestoreMethods: restoreViews(ctx, m, e)}
+			Ext: extOf(m), RestoreMethods: restoreViews(ctx, k, m, e)}
 		hasDefault = hasDefault || out[i].Default
 	}
 	if !hasDefault {
@@ -364,16 +382,18 @@ type restoreView struct {
 	NameEN    string `json:"name_en"`
 	Available bool   `json:"available"`
 	Reason    string `json:"reason,omitempty"`
+	// Rename 还原时能否按映射改名（库名、模式名、逻辑库号……）；不能时界面不显示映射，按原名还原。
+	Rename bool `json:"rename"`
 }
 
-// restoreViews 方式的全部还原方式与在本平台是否可用。
-func restoreViews(ctx context.Context, m Method, e *Env) []restoreView {
+// restoreViews 方式的全部还原方式、在本平台是否可用、能否改名。
+func restoreViews(ctx context.Context, k *Kit, m Method, e *Env) []restoreView {
 	rs := m.Restorers()
 	out := make([]restoreView, 0, len(rs))
 	for _, r := range rs {
 		zh, en := RestorerName(r)
 		ok, why := r.Available(ctx, e)
-		v := restoreView{ID: r.ID(), Name: zh, NameEN: en, Available: ok}
+		v := restoreView{ID: r.ID(), Name: zh, NameEN: en, Available: ok, Rename: CanRename(k, r)}
 		if !ok {
 			v.Reason = why
 		}

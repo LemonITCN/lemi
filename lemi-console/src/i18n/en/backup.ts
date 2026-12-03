@@ -68,7 +68,7 @@ export default {
     mapping: 'Database names', mappingHelp: 'Left: databases in the backup. Right: database to restore into (created if missing).', from: 'In backup', to: 'Restore into',
     precheck: 'Check', prechecking: 'Checking…', exists: 'Exists', notExists: 'Will be created', tables: '{n} objects', empty: 'Empty',
     needConfirm: 'The target is not empty; objects with the same names will be overwritten. Type "{name}" to confirm.', confirmPh: 'Type {name}',
-    sqliteReplace: 'A SQLite file snapshot replaces the whole database file; the original is renamed and kept in the same folder.', sqliteConfirm: 'The target connection has data. Type the connection name "{name}" to confirm.',
+    sqliteReplace: 'A SQLite file snapshot replaces the whole database file; the original is renamed and kept in the same folder.', noRename: 'This restore method keeps the names in the backup and cannot rename them.', sqliteConfirm: 'The target connection has data. Type the connection name "{name}" to confirm.',
     start: 'Restore', running: 'Restoring…', done: 'Restore completed', failed: 'Restore failed', previous: 'Original file kept as {f}',
     statements: '{n} statements', errors: '{n} errors', back: 'Back', step: { 1: 'Target', 2: 'Check', 3: 'Run' },
   },

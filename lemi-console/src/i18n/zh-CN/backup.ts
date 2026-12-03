@@ -68,7 +68,7 @@ export default {
     mappingPg: '模式名映射', mappingHelpPg: '左边是备份里的模式，右边填还原到的模式名（不存在会自动创建）。只有 Lemi 自研导入器能改名。', from: '备份里的库', to: '还原到',
     precheck: '预检', prechecking: '正在预检…', exists: '已存在', notExists: '不存在，会新建', tables: '{n} 个对象', empty: '空库',
     needConfirm: '目标不是空的，还原会覆盖其中的同名对象。请输入「{name}」确认覆盖。', confirmPh: '输入 {name}',
-    sqliteReplace: 'SQLite 文件快照会替换整个数据库文件，原文件改名保留在同一目录。', sqliteConfirm: '目标连接里已有数据。请输入连接名「{name}」确认替换。',
+    sqliteReplace: 'SQLite 文件快照会替换整个数据库文件，原文件改名保留在同一目录。', noRename: '这种还原方式按备份里的原名还原，不能改名。', sqliteConfirm: '目标连接里已有数据。请输入连接名「{name}」确认替换。',
     start: '开始还原', running: '正在还原…', done: '还原完成', failed: '还原失败', previous: '原文件已保留为 {f}',
     statements: '执行 {n} 条语句', errors: '{n} 个错误', back: '上一步', step: { 1: '目标', 2: '预检', 3: '执行' },
   },

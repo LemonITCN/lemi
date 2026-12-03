@@ -184,6 +184,15 @@ var sqlGroups = []sqlGroup{
 	{"events", "事件", NavEvent, "event", func(o *ObjectList) []ObjectInfo { return o.Events }},
 }
 
+// SQLNavGroups 关系库通用对象树（NavigateSQL）的分组类别，按显示顺序（驱动的 Info.NavGroups 用）。
+func SQLNavGroups() []string {
+	out := make([]string, len(sqlGroups))
+	for i, g := range sqlGroups {
+		out[i] = g.id
+	}
+	return out
+}
+
 // sqlActions 关系库各类节点的动作，与网页版旧对象树的菜单一致。
 func sqlActions(kind string, info Info) []string {
 	has := info.Has

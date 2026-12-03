@@ -312,6 +312,9 @@ func (lemiRestorer) ID() string { return MethodLemi }
 
 // Name 界面上的名称（GET /backups/methods 的 restore_methods）。
 func (lemiRestorer) Name() (string, string) { return "Lemi 自研导入器", "Lemi importer" }
+
+// CanRename 按逻辑库号映射还原。
+func (lemiRestorer) CanRename() bool { return true }
 func (lemiRestorer) Available(ctx context.Context, env *backup.Env) (bool, string) {
 	return true, ""
 }
@@ -362,6 +365,9 @@ func (commandsRestorer) ID() string { return MethodCommands }
 
 // Name 界面上的名称（GET /backups/methods 的 restore_methods）。
 func (commandsRestorer) Name() (string, string) { return "执行命令文本", "Run the command text" }
+
+// CanRename 按逻辑库号映射还原（改写 SELECT）。
+func (commandsRestorer) CanRename() bool { return true }
 func (commandsRestorer) Available(ctx context.Context, env *backup.Env) (bool, string) {
 	return true, ""
 }

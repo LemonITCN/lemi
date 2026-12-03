@@ -9,7 +9,7 @@ import ProgressBar from './ProgressBar.vue'
 import { api, ApiError } from '@/api/client'
 import { useSession } from '@/stores/session'
 import { useConns } from '@/stores/conns'
-import { errorText, i18n } from '@/i18n'
+import { errorText, i18n, isZh } from '@/i18n'
 import { dbLabel, live, onProgress, type Run, type Target } from './api'
 
 const open = defineModel<boolean>('open', { default: false })
@@ -39,9 +39,13 @@ const isMySQL = computed(() => props.run.driver === 'mysql')
 const isPg = computed(() => props.run.driver === 'postgres')
 const isMongo = computed(() => props.run.driver === 'mongodb')
 const isRedis = computed(() => props.run.driver === 'redis')
-/** 能改库名（MySQL）/ 模式名（PostgreSQL）/ 逻辑库号（Redis）还原；pg_dump 的备份用 psql 还原时不能改名 */
-const canMap = computed(() => isMySQL.value || isMongo.value || isRedis.value || (isPg.value && method.value === 'lemi'))
-const methodOptions = computed(() => {
+
+/** 这种备份的还原方式：取自 GET /backups/methods（目标连接）里与备份方式同名的一项；取不到时为 null，按内置规则 */
+interface RestoreMethod { id: string; name: string; name_en: string; available: boolean; reason?: string; rename: boolean }
+const serverRestores = ref<RestoreMethod[] | null>(null)
+const restoreInfo = (id: string) => serverRestores.value?.find((m) => m.id === id)
+/** 内置规则：能改库名（MySQL、MongoDB）/ 模式名（PostgreSQL）/ 逻辑库号（Redis）还原；pg_dump 的备份用 psql 还原时不能改名 */
+const fallbackOptions = computed(() => {
   if (props.run.method === 'mysqldump') return ['mysql', 'lemi']
   if (props.run.method === 'pg_dump') return ['psql', 'lemi']
   if (props.run.method === 'mongodump') return ['mongorestore', 'lemi']
@@ -49,21 +53,51 @@ const methodOptions = computed(() => {
   if (props.run.method === 'commands') return ['commands']
   return ['lemi']
 })
-const methodLabel = (m: string) => ({ mysql: t('backup.restore.methodMysql'), psql: t('backup.restore.methodPsql'), mongorestore: t('backup.restore.methodMongorestore'), lemi: t('backup.restore.methodLemi'),
-  sqlite_file: t('backup.restore.methodFile'), commands: t('backup.restore.methodCommands') } as Record<string, string>)[m] || m
+const methodOptions = computed(() => serverRestores.value ? serverRestores.value.map((m) => m.id) : fallbackOptions.value)
+/** 能否改名：服务端按各驱动的声明给出 rename */
+const canMap = computed(() => {
+  const s = restoreInfo(method.value)
+  if (s) return s.rename
+  return isMySQL.value || isMongo.value || isRedis.value || (isPg.value && method.value === 'lemi')
+})
+const builtinLabels = computed<Record<string, string>>(() => ({ mysql: t('backup.restore.methodMysql'), psql: t('backup.restore.methodPsql'), mongorestore: t('backup.restore.methodMongorestore'),
+  lemi: t('backup.restore.methodLemi'), sqlite_file: t('backup.restore.methodFile'), commands: t('backup.restore.methodCommands') }))
+const methodLabel = (m: string) => {
+  const s = restoreInfo(m)
+  return (s && (isZh() ? s.name : s.name_en || s.name)) || builtinLabels.value[m] || m
+}
+/** 默认的还原方式：第一个在本平台可用的 */
+const defaultMethod = () => serverRestores.value?.find((m) => m.available)?.id || methodOptions.value[0]
+
+async function loadRestoreMethods() {
+  const conn = connId.value
+  serverRestores.value = null
+  if (conn) {
+    try {
+      const r = await api.get(`/workspaces/${ws.value}/backups/methods?connection=${encodeURIComponent(conn)}`)
+      const m = (r.methods || []).find((x: { id: string }) => x.id === props.run.method)
+      if (conn === connId.value && Array.isArray(m?.restore_methods) && m.restore_methods.length) serverRestores.value = m.restore_methods
+    } catch { /* 取不到时按内置规则 */ }
+  }
+  if (!methodOptions.value.includes(method.value) || restoreInfo(method.value)?.available === false) method.value = defaultMethod()
+}
 
 watch(open, (o) => {
   if (!o) return
   step.value = 1
   connId.value = props.defaultConn && choices.value.some((c) => c.id === props.defaultConn) ? props.defaultConn : choices.value[0]?.id || ''
   source.value = ''
-  method.value = methodOptions.value[0]
+  serverRestores.value = null
+  method.value = fallbackOptions.value[0]
   mapping.value = Object.fromEntries(props.run.databases.map((d) => [d, d]))
   items.value = []
   confirm.value = {}
   err.value = ''
   rec.value = null
+  loadRestoreMethods()
 }, { immediate: true })
+// 换了目标连接：重新取还原方式
+watch(connId, (n, o) => { if (open.value && o !== undefined && n !== o) loadRestoreMethods() })
 
 function body() {
   return { connection_id: connId.value, database_map: canMap.value ? mapping.value : {}, method: method.value, target_id: source.value, confirm: confirm.value }
@@ -130,7 +164,7 @@ async function cancelRestore() {
       <div class="lm-field">
         <span class="lm-label">{{ $t('backup.restore.method') }}</span>
         <select v-model="method" class="lm-select" :disabled="methodOptions.length < 2">
-          <option v-for="m in methodOptions" :key="m" :value="m">{{ methodLabel(m) }}</option>
+          <option v-for="m in methodOptions" :key="m" :value="m" :disabled="restoreInfo(m)?.available === false" :title="restoreInfo(m)?.reason || undefined">{{ methodLabel(m) }}</option>
         </select>
       </div>
       <div v-if="canMap" class="lm-field full">
@@ -143,7 +177,7 @@ async function cancelRestore() {
           </div>
         </div>
       </div>
-      <p v-else class="full hint">{{ $t('backup.restore.sqliteReplace') }}</p>
+      <p v-else class="full hint">{{ method === 'sqlite_file' ? $t('backup.restore.sqliteReplace') : $t('backup.restore.noRename') }}</p>
     </div>
 
     <div v-else-if="step === 2" class="pc">

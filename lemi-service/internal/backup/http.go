@@ -695,11 +695,11 @@ func (s *Service) hRestorePrecheck(srv *web.Server, w http.ResponseWriter, r *ht
 	if err != nil {
 		return err
 	}
-	items, _, err := s.Precheck(r.Context(), run, c, in.DatabaseMap)
+	items, m, err := s.Precheck(r.Context(), run, c, in.DatabaseMap)
 	if err != nil {
 		return err
 	}
-	method, merr := s.restoreMethod(run, in.Method)
+	method, merr := s.restoreMethod(run, in.Method, m)
 	out := map[string]any{"items": items, "method": method}
 	if merr != nil {
 		out["method_error"] = merr.Error()

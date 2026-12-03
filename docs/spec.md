@@ -195,6 +195,7 @@ type Info struct {
     Console       ConsoleInfo  // {language, split, explain, transactions, example}
     EditKeyHint   string
     Methods       []string     // 备份方式，与 /backups/methods 一致
+    NavGroups     []string     // 对象树可能出现的分组文件夹类别（NavNode.Group），界面按 explorer.group.<分组> 取名称
     DefaultPort   int
     Form          []FormField  // 连接表单（前端按此渲染，加驱动不用改前端表单）
     Capabilities  []string     // 见下
@@ -695,7 +696,7 @@ internal/
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
 | GET | `/kinds` | viewer | 存储目标类型与表单字段 `{kinds:[{id,name,name_en,fields:[{key,label,label_en,type,required,secret,default,placeholder,help,options}],admin_only,network,oauth}], is_instance_admin}`；顺序 local、sftp、webdav、ftp、smb、s3、cos、oss、azure、baidu |
-| GET | `/methods?connection=` | viewer + 读 | 该连接可用的备份方式 `{methods:[{id,available,default,reason,warnings,ext,restore_methods:[{id,name,name_en,available,reason?}]}], select_databases, verify_connection}`（按驱动注册的备份方式 Kit，docs/drivers.md §12.10）。`ext` 是这种方式产出文件的扩展名（不含压缩与加密后缀，例如 .sql、.db、.archive、.lemimongo、.lemiredis、.redis、.lemies；来自方式的 `MethodInfo.Ext`，没声明时为 .sql）；`restore_methods` 是这种备份能用的还原方式，按优先顺序（还原时不指定就用第一个可用的），`available` / `reason` 表示本平台能否用（例如没有 mysql 客户端），`name` / `name_en` 来自还原方式的 `Name()`（没有时 lemi 为「Lemi 自研导入器」，其他用 ID）。MySQL：mysqldump（本平台没有可用 mysqldump 时 available=false 并说明原因，例如 Win10 ARM）、lemi；MariaDB 默认 lemi 并给出警告。SQLite：sqlite_file（默认）、lemi |
+| GET | `/methods?connection=` | viewer + 读 | 该连接可用的备份方式 `{methods:[{id,available,default,reason,warnings,ext,restore_methods:[{id,name,name_en,available,reason?,rename}]}], select_databases, verify_connection}`（按驱动注册的备份方式 Kit，docs/drivers.md §12.10）。`ext` 是这种方式产出文件的扩展名（不含压缩与加密后缀，例如 .sql、.db、.archive、.lemimongo、.lemiredis、.redis、.lemies；来自方式的 `MethodInfo.Ext`，没声明时为 .sql）；`restore_methods` 是这种备份能用的还原方式，按优先顺序（还原时不指定就用第一个可用的），`available` / `reason` 表示本平台能否用（例如没有 mysql 客户端），`name` / `name_en` 来自还原方式的 `Name()`（没有时 lemi 为「Lemi 自研导入器」，其他用 ID），`rename` 表示还原时能否按 `database_map` 改名（库名、PostgreSQL 模式名、MongoDB 库名、Redis 逻辑库号），由各驱动的还原方式声明，界面据此决定是否显示库名映射：MySQL 两种都能（mysql 客户端按映射改写 `CREATE DATABASE` 与 `USE`），PostgreSQL 只有 lemi 能（pg_dump 的备份用 psql 不能），MongoDB 两种都能，Redis 两种都能（按库号），SQLite 与 Elasticsearch 不能（ES 按备份里的原名还原）。MySQL：mysqldump（本平台没有可用 mysqldump 时 available=false 并说明原因，例如 Win10 ARM）、lemi；MariaDB 默认 lemi 并给出警告。SQLite：sqlite_file（默认）、lemi |
 | GET / PUT | `/settings` | viewer / admin | 空间备份设置 `{verify_connection_id, verify_connections}`：还原校验用的 MySQL 连接，以及其他驱动的校验连接（驱动 ID → 连接 ID）；都必须是本空间同类型、非只读的连接，且该驱动的备份需要校验连接。PUT 是部分更新：没给的字段保持原值；`verify_connections` 按驱动逐项合并，只改出现的驱动，某项为 null 或空串时清除该驱动的校验连接；`verify_connection_id` 为 null 或空串时清除 MySQL 的；`verify_connections.mysql` 等同 `verify_connection_id`（两处都给且不一致时 400）；`verify_connections` 为 null 视同没给。只校验有改动的项，任一项不合法时整个请求不生效（400）。返回保存后的完整设置 |
 | GET | `/targets` | viewer | `{targets:[{id,name,kind,created_at,updated_at,usage:{files,bytes},config?,secrets_set?}]}`；`config` 只给空间 admin |
 | POST | `/targets` | admin（local 类型要求实例管理员） | `{name,kind,config:{...}}`，只校验配置、不连网 |
@@ -717,7 +718,7 @@ internal/
 | POST | `/runs/{id}/download` | viewer + 读 | `{format:"raw"\|"sql", target_id?}` → `{url:"/api/v1/downloads/<令牌>", filename}`；raw 原样（压缩、加密的原文件）；sql 服务端解密解压流式输出（SQL 备份得到 .sql，SQLite 文件快照得到 .db）；令牌一次性、5 分钟、只限本人；记审计 |
 | POST | `/runs/{id}/verify` | member | 立即做还原校验，返回 `{task_id}` |
 | POST | `/runs/{id}/restore/precheck` | member + 对目标连接写 | `{connection_id?, database_map?, method?}` → `{items:[{source,target,exists,tables,need_confirm,confirm_text}], method, method_error?}` |
-| POST | `/runs/{id}/restore` | member + 对目标连接写 | `{connection_id?, database_map?:{备份里的库:目标库}, method?:还原方式 ID（/methods 的 restore_methods，例如 mysql、psql、mongorestore、lemi、sqlite_file、commands）, target_id?, confirm?:{目标库:输入的文字}}`；目标非空且没有正确确认时 409 `restore_confirm_required`（extra 为预检结果，SQLite 要输入连接名）；返回还原记录（异步） |
+| POST | `/runs/{id}/restore` | member + 对目标连接写 | `{connection_id?, database_map?:{备份里的库:目标库}, method?:还原方式 ID（/methods 的 restore_methods，例如 mysql、psql、mongorestore、lemi、sqlite_file、commands）, target_id?, confirm?:{目标库:输入的文字}}`；目标非空且没有正确确认时 409 `restore_confirm_required`（extra 为预检结果，SQLite 要输入连接名）；映射里有改名而选定的还原方式不能改名（`rename=false`）时 400，预检接口在 `method_error` 里给出同样的说明；返回还原记录（异步） |
 | GET | `/restores?cursor=&limit=`、`/restores/{id}` | viewer | 还原记录 `{id,run_id,target_id,connection_id,connection_name,database_map,method,status,error,result,created_by,started_at,finished_at,progress?}` |
 | POST | `/tasks/{id}/cancel` | member + 写 | 取消还原或校验任务（id 为还原记录 id 或校验 task_id） |
 

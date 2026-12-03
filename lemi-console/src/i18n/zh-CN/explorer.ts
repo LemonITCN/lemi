@@ -5,9 +5,9 @@ export default {
   testOk: '连接成功：{product} {version}，耗时 {ms} 毫秒', deleteTitle: '删除连接「{name}」？', deleteHint: '只删除 Lemi 里保存的连接配置，不会影响数据库本身。该连接的备份计划与历史也会一并删除。',
   env: { prod: '生产', test: '测试', dev: '开发' },
   loadMore: '加载更多',
-  // 非关系库与 PostgreSQL 的分组文件夹（/nav 节点的 group）
+  // 非关系库与 PostgreSQL 的分组文件夹（/nav 节点的 group；各驱动 Info.nav_groups 声明的分组都要有，Go 测试 TestNavGroupStrings 检查）
   group: {
-    collections: '集合', gridfs: 'GridFS 桶', indexes: '索引', datastreams: '数据流', aliases: '别名', templates: '索引模板', keys: '键',
+    collections: '集合', system: '系统集合', gridfs: 'GridFS 桶', indexes: '索引', datastreams: '数据流', aliases: '别名', templates: '索引模板', keys: '键',
     schemas: '模式', databases: '数据库', sequences: '序列', types: '类型', extensions: '扩展', matviews: '物化视图', partitions: '分区', roles: '角色', users: '用户',
   },
   // 动作词表（docs/drivers.md §3）

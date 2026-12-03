@@ -20,6 +20,7 @@ import (
 
 	"github.com/LemonITCN/lemi/lemi-service/internal/accounts"
 	"github.com/LemonITCN/lemi/lemi-service/internal/conns"
+	"github.com/LemonITCN/lemi/lemi-service/internal/driver/drivertest/memdoc"
 	"github.com/LemonITCN/lemi/lemi-service/internal/dumptools"
 )
 
@@ -155,7 +156,10 @@ func TestMethodsExtAndRestoreMethods(t *testing.T) {
 	ctx := context.Background()
 	login := newAPI(t, f)
 	owner := login(f.owner)
-	type rv struct{ id, name, nameEN string }
+	type rv struct {
+		id, name, nameEN string
+		rename           bool
+	}
 	type mv struct {
 		id, ext  string
 		restores []rv
@@ -170,12 +174,17 @@ func TestMethodsExtAndRestoreMethods(t *testing.T) {
 				if rr["available"] != true {
 					t.Errorf("%s 的还原方式 %v 应可用", x.id, rr)
 				}
-				x.restores = append(x.restores, rv{rr["id"].(string), rr["name"].(string), rr["name_en"].(string)})
+				rename, ok := rr["rename"].(bool)
+				if !ok {
+					t.Errorf("%s 的还原方式 %v 应带 rename", x.id, rr)
+				}
+				x.restores = append(x.restores, rv{rr["id"].(string), rr["name"].(string), rr["name_en"].(string), rename})
 			}
 			res = append(res, x)
 		}
 		return res
 	}
+	// SQLite：两种还原都不能改名（Kit 没有 Mapping）
 	sqlite := f.sqliteDB(t, "m.db", true)
 	code, out := owner.do("GET", "/workspaces/"+f.ws+"/backups/methods?connection="+sqlite.ID, nil)
 	if code != 200 {
@@ -183,8 +192,8 @@ func TestMethodsExtAndRestoreMethods(t *testing.T) {
 	}
 	got := fmt.Sprint(parse(out))
 	want := fmt.Sprint([]mv{
-		{"sqlite_file", ".db", []rv{{"sqlite_file", "替换数据库文件", "Replace the database file"}}},
-		{"lemi", ".sql", []rv{{"lemi", "Lemi 自研导入器", "Lemi importer"}}},
+		{"sqlite_file", ".db", []rv{{"sqlite_file", "替换数据库文件", "Replace the database file", false}}},
+		{"lemi", ".sql", []rv{{"lemi", "Lemi 自研导入器", "Lemi importer", false}}},
 	})
 	if got != want {
 		t.Fatalf("SQLite 的方式：\n实际 %s\n应为 %s", got, want)
@@ -192,20 +201,23 @@ func TestMethodsExtAndRestoreMethods(t *testing.T) {
 	// 没有实现 RestorerNamer 的还原方式：lemi 用通用名称
 	doc := f.conn(t, "doc", "memdoc", map[string]any{"store": fmt.Sprintf("mx-%d", time.Now().UnixNano())}, false)
 	_, out = owner.do("GET", "/workspaces/"+f.ws+"/backups/methods?connection="+doc, nil)
-	if got, want := fmt.Sprint(parse(out)), fmt.Sprint([]mv{{"lemi", ".ndjson", []rv{{"lemi", "Lemi 自研导入器", "Lemi importer"}}}}); got != want {
+	if got, want := fmt.Sprint(parse(out)), fmt.Sprint([]mv{{"lemi", ".ndjson", []rv{{"lemi", "Lemi 自研导入器", "Lemi importer", false}}}}); got != want {
 		t.Fatalf("文档库的方式：实际 %s 应为 %s", got, want)
 	}
-	// MySQL：没有客户端工具时 mysql 客户端还原不可用，并说明原因
+	// MySQL：没有客户端工具时 mysql 客户端还原不可用，并说明原因；两种还原都能改库名
 	my := f.conn(t, "my", "mysql", map[string]any{"host": "127.0.0.1", "port": 1, "user": "u", "password": "p"}, false)
 	c, _ := f.cs.Get(ctx, my)
 	views := f.s.availability(ctx, mustKit(t, "mysql"), c)
 	if len(views) != 2 || views[0].ID != MethodMysqldump || views[0].Ext != ".sql" || len(views[0].RestoreMethods) != 2 {
 		t.Fatalf("MySQL 的方式：%+v", views)
 	}
-	if r := views[0].RestoreMethods[0]; r.ID != RestoreMySQLClient || r.Name != "mysql 客户端" || r.Available || r.Reason == "" {
+	if r := views[0].RestoreMethods[0]; r.ID != RestoreMySQLClient || r.Name != "mysql 客户端" || r.Available || r.Reason == "" || !r.Rename {
 		t.Fatalf("mysql 客户端还原：%+v", r)
 	}
-	if r := views[1].RestoreMethods; len(r) != 1 || r[0].ID != RestoreLemi || !r[0].Available {
+	if r := views[0].RestoreMethods[1]; r.ID != RestoreLemi || !r.Rename {
+		t.Fatalf("mysqldump 备份的自研导入器还原：%+v", r)
+	}
+	if r := views[1].RestoreMethods; len(r) != 1 || r[0].ID != RestoreLemi || !r[0].Available || !r[0].Rename {
 		t.Fatalf("自研备份只能用自研导入器还原：%+v", r)
 	}
 	// 名称：实现了 RestorerNamer 的用它（英文缺省用中文），否则用 ID
@@ -214,6 +226,79 @@ func TestMethodsExtAndRestoreMethods(t *testing.T) {
 	}
 	if zh, en := RestorerName(namedRestorer{id: "x"}); zh != "x" || en != "x" {
 		t.Fatalf("没有名称时用 ID：%s %s", zh, en)
+	}
+}
+
+type noRenameRestorer struct{ docRestorer }
+
+func (noRenameRestorer) CanRename() bool { return false }
+
+type noRenameMethod struct{ docMethod }
+
+func (noRenameMethod) Restorers() []Restorer { return []Restorer{noRenameRestorer{}} }
+
+// 还原方式能否改名：Kit 有 Mapping 时默认能，还原方式可以声明不能；不能改名的还原方式收到改名的映射时，
+// 预检给出 method_error，发起还原 400；按原名还原不受影响。
+func TestRestoreRenameCapability(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	owner := newAPI(t, f)(f.owner)
+	orig := mustKit(t, "memdoc")
+	t.Cleanup(func() { RegisterKit(orig) })
+	withMapping := *orig
+	withMapping.Mapping = func(dbs []string, in map[string]string) (map[string]string, error) {
+		out := map[string]string{}
+		for _, d := range dbs {
+			out[d] = d
+			if v := strings.TrimSpace(in[d]); v != "" {
+				out[d] = v
+			}
+		}
+		return out, nil
+	}
+	RegisterKit(&withMapping)
+
+	name := fmt.Sprintf("rn-%d", time.Now().UnixNano())
+	memdoc.Get(name).Seed("main", "app", "users", map[string]any{"name": "alice"})
+	src, err := f.cs.Create(ctx, f.ws, f.owner.ID, &conns.Input{Name: "源", Driver: "memdoc", Params: map[string]any{"store": name}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst, err := f.cs.Create(ctx, f.ws, f.owner.ID, &conns.Input{Name: "目标", Driver: "memdoc", Params: map[string]any{"store": name + "-dst"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := f.s.availability(ctx, mustKit(t, "memdoc"), src); !v[0].RestoreMethods[0].Rename {
+		t.Fatalf("Kit 有 Mapping、还原方式没有声明时应能改名：%+v", v)
+	}
+	r := f.runBackup(t, f.plan(t, src, "lemi", false, f.localTarget(t, "nas")))
+	if r.Status != StatusSuccess {
+		t.Fatalf("备份失败：%s", r.Error)
+	}
+	ws := "/workspaces/" + f.ws + "/backups/runs/" + r.ID
+	renameBody := map[string]any{"connection_id": dst.ID, "database_map": map[string]string{"app": "app2"}}
+	if code, pc := owner.do("POST", ws+"/restore/precheck", renameBody); code != 200 || pc["method_error"] != nil {
+		t.Fatalf("能改名的还原方式预检不应报错：%d %v", code, pc)
+	}
+
+	noRename := withMapping
+	noRename.Methods = []Method{noRenameMethod{}}
+	RegisterKit(&noRename)
+	if v := f.s.availability(ctx, mustKit(t, "memdoc"), src); v[0].RestoreMethods[0].Rename {
+		t.Fatalf("声明了不能改名：%+v", v)
+	}
+	if _, pc := owner.do("POST", ws+"/restore/precheck", renameBody); !strings.Contains(fmt.Sprint(pc["method_error"]), "不能改名") {
+		t.Fatalf("预检应给出不能改名：%v", pc)
+	}
+	if code, out := owner.do("POST", ws+"/restore", renameBody); code != 400 || !strings.Contains(fmt.Sprint(out["error"]), "不能改名") {
+		t.Fatalf("不能改名的还原方式收到改名的映射应 400：%d %v", code, out)
+	}
+	if code, out := owner.do("POST", ws+"/restore", map[string]any{"connection_id": dst.ID, "database_map": map[string]string{"app": "app"}}); code != 200 {
+		t.Fatalf("按原名还原：%d %v", code, out)
+	}
+	f.wait(t)
+	if memdoc.Get(name+"-dst").Count("main", "app", "users") != 1 {
+		t.Fatal("按原名还原后文档数不对")
 	}
 }
 
