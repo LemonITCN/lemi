@@ -1,6 +1,7 @@
 package conns
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -271,6 +272,22 @@ type Change struct {
 	Values map[string]any `json:"values"`
 	// Args Redis 扩展操作的参数（关系库不用）。
 	Args map[string]any `json:"args,omitempty"`
+	// raw 这处修改的原始 JSON，转交给驱动保序解析（driver.DataChange.Raw）。
+	raw json.RawMessage
+}
+
+// UnmarshalJSON 与默认解码相同（数字解成 json.Number，同 web.ReadJSON），另外留下原始 JSON。
+func (c *Change) UnmarshalJSON(b []byte) error {
+	type plain Change
+	var p plain
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	if err := dec.Decode(&p); err != nil {
+		return err
+	}
+	*c = Change(p)
+	c.raw = append(json.RawMessage(nil), b...)
+	return nil
 }
 
 // ApplyRequest 是提交变更集的请求。

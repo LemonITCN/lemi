@@ -155,12 +155,9 @@ export function newKeyValue(type: string, o: { text: string; pairs: PairRow[]; l
     case 'hash': case 'stream': {
       const rows = o.pairs.filter((p) => p.a !== '' || p.b !== '')
       if (!rows.length) throw new Error('redis.newKey.needValue')
-      const obj: Record<string, string> = {}
-      for (const p of rows) {
-        if (p.a === '') throw new Error('redis.newKey.needField')
-        obj[p.a] = p.b
-      }
-      return JSON.stringify(obj)
+      for (const p of rows) if (p.a === '') throw new Error('redis.newKey.needField')
+      // 自己拼 JSON 对象的文本：字段按填写的顺序（JS 对象会把整数样的字段名排到前面），服务端按原文顺序写入
+      return '{' + rows.map((p) => JSON.stringify(p.a) + ':' + JSON.stringify(p.b)).join(',') + '}'
     }
     case 'zset': {
       const rows = o.pairs.filter((p) => p.a !== '' || p.b !== '')

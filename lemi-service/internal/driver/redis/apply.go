@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -104,6 +105,9 @@ func wireBytes(v any) ([]byte, error) {
 	case bool:
 		return []byte(strconv.FormatBool(x)), nil
 	case driver.JSONValue:
+		if raw, ok := x.V.(json.RawMessage); ok {
+			return []byte(raw), nil // orderedChange 换上的原文：字段顺序与提交时一致
+		}
 		b, err := json.Marshal(x.V)
 		if err != nil {
 			return nil, err
@@ -124,6 +128,39 @@ func argBytes(m map[string]any, name string) ([]byte, error) {
 		return nil, fmt.Errorf("缺少 %s", name)
 	}
 	return wireBytes(v)
+}
+
+// jsonArg 取一个要写成 JSON 文本的值（JSON 文档）：$json 值或 JSON 文本字符串，去掉多余空白，字段顺序不变。
+func jsonArg(m map[string]any, name string) ([]byte, error) {
+	v, err := argBytes(m, name)
+	if err != nil {
+		return nil, err
+	}
+	return compactJSON(v)
+}
+
+// valueColumns Stream 通用新增时作为消息字段的列：values 里除 id 以外的列，按提交时的顺序（没有原文时按列名排序）。
+func valueColumns(ch driver.DataChange) []string {
+	var names []string
+	if len(ch.Raw) > 0 {
+		var top map[string]json.RawMessage
+		if json.Unmarshal(ch.Raw, &top) == nil {
+			for _, k := range orderedKeys(top["values"]) {
+				if _, ok := ch.Values[k]; ok && k != "id" && !slices.Contains(names, k) {
+					names = append(names, k)
+				}
+			}
+		}
+	}
+	if len(names) == 0 {
+		for k := range ch.Values {
+			if k != "id" {
+				names = append(names, k)
+			}
+		}
+		sort.Strings(names)
+	}
+	return names
 }
 
 func argString(m map[string]any, name string) (string, bool) {
@@ -196,49 +233,41 @@ func oldBytes(m map[string]any, name string) ([]byte, bool) {
 	return b, true
 }
 
-// fieldsOf Stream 消息的字段：对象（$json 或普通对象），或者 values 里除 id 以外的列。
+// fieldsOf Stream 消息的字段，按提交时的顺序：JSON 对象（$json 包装或直接写）、[[字段, 值], …]（同一字段可以出现多次），
+// 或者这两种写法的 JSON 文本。值为原文时（orderedChange）保序；已经解码成 map 的（导入等没有原文的调用）按字段名排序。
 func fieldsOf(v any) ([][2]string, error) {
 	w, err := driver.DecodeWire(v)
 	if err != nil {
 		return nil, err
 	}
-	var obj map[string]any
+	var text []byte
 	switch x := w.(type) {
 	case driver.JSONValue:
 		switch y := x.V.(type) {
-		case map[string]any:
-			obj = y
+		case json.RawMessage:
+			text = y
 		case string:
-			if err := json.Unmarshal([]byte(y), &obj); err != nil {
-				return nil, errors.New("消息字段必须是 JSON 对象")
-			}
+			text = []byte(y)
+		default:
+			text, _ = json.Marshal(y) // encoding/json 写 map 时按键排序
 		}
 	case string:
-		if err := json.Unmarshal([]byte(x), &obj); err != nil {
-			return nil, errors.New("消息字段必须是 JSON 对象")
-		}
+		text = []byte(x)
 	}
-	if len(obj) == 0 {
+	pairs, err := streamPairs(text)
+	if err != nil {
+		return nil, err
+	}
+	if len(pairs) == 0 {
 		return nil, errors.New("消息至少要有一个字段")
 	}
-	keys := make([]string, 0, len(obj))
-	for k := range obj {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	out := make([][2]string, 0, len(keys))
-	for _, k := range keys {
-		var s string
-		switch val := obj[k].(type) {
-		case string:
-			s = val
-		case nil:
-			return nil, errNoNull
-		default:
-			b, _ := json.Marshal(val)
-			s = string(b)
+	out := make([][2]string, 0, len(pairs))
+	for _, p := range pairs {
+		s, err := fieldText(p.v)
+		if err != nil {
+			return nil, err
 		}
-		out = append(out, [2]string{k, s})
+		out = append(out, [2]string{p.k, s})
 	}
 	return out, nil
 }
@@ -269,6 +298,7 @@ func sameJSON(a, b []byte) bool {
 
 // compileChange 把一处修改编译成命令。t 是键现在的类型（none = 不存在）；marker 是本次提交列表占位删除共用的值。
 func (c *Conn) compileChange(ch driver.DataChange, key string, t string, marker string, meta *serverMeta) (*compiled, error) {
+	ch = orderedChange(ch)
 	op := strings.ToLower(strings.TrimSpace(ch.Op))
 	a := ch.Args
 	if a == nil {
@@ -457,12 +487,9 @@ func (c *Conn) compileChange(ch driver.DataChange, key string, t string, marker 
 		if p, ok := argString(a, "path"); ok && strings.TrimSpace(p) != "" {
 			path = strings.TrimSpace(p)
 		}
-		v, err := argBytes(a, "value")
+		v, err := jsonArg(a, "value")
 		if err != nil {
 			return nil, err
-		}
-		if !json.Valid(v) {
-			return nil, errors.New("值必须是合法的 JSON")
 		}
 		cp := &compiled{cmds: []applyCmd{newCmd("JSON.SET", key, path, v)}}
 		if path == "$" || path == "." {
@@ -829,14 +856,7 @@ func (c *Conn) compileGeneric(op string, ch driver.DataChange, key, t, marker st
 				}
 				fields = f
 			} else {
-				names := make([]string, 0, len(ch.Values))
-				for k := range ch.Values {
-					if k != "id" {
-						names = append(names, k)
-					}
-				}
-				sort.Strings(names)
-				for _, k := range names {
+				for _, k := range valueColumns(ch) {
 					v, err := wireBytes(ch.Values[k])
 					if err != nil {
 						return nil, err
@@ -860,12 +880,9 @@ func (c *Conn) compileGeneric(op string, ch driver.DataChange, key, t, marker st
 		if op != "update" {
 			return nil, errors.New("JSON 文档请直接修改；删除整个键请用对象树的删除")
 		}
-		v, err := argBytes(ch.Set, "json")
+		v, err := jsonArg(ch.Set, "json")
 		if err != nil {
 			return nil, err
-		}
-		if !json.Valid(v) {
-			return nil, errors.New("值必须是合法的 JSON")
 		}
 		old, hasOld := oldBytes(ch.Old, "json")
 		return &compiled{cmds: []applyCmd{newCmd("JSON.SET", key, "$", v)}, check: func(ctx context.Context, r reader) ([]applyCmd, error) {

@@ -374,7 +374,7 @@ type Completer  interface { Completion(ctx context.Context, catalog, db string) 
 ```
 
 - `DataRequest{Catalog, Database, Table, Where, OrderBy, Projection, Limit, Offset, Cursor, CellLimit}`，`Where` / `OrderBy` 的写法见 §5，条件写错返回给用户看的错误。`BrowseData` 只读（主干用只读池调用），按 `Limit` 返回一页，能续取时给 `Result.Cursor`（有 `Cursor` 时忽略 `Offset`）；`Result.Editable` 说明能否编辑（主干再按用户权限关掉）；Redis 打开一个键时另给 `KeyInfo`。
-- `DataChange{Op, Key, Set, Old, Values, Args}`：值是前端的单元格编码，用 `driver.DecodeWire(v)` 解析成 `nil` / `string` / `bool` / `[]byte` / `JSONValue` / `ExtValue` / `NoneValue`（删字段）/ `DefaultValue`；导入时非字符串的值以 `{"$json": 值}` 传入，Mongo 按 Extended JSON relaxed 解释（`$oid`、`$date`…）。
+- `DataChange{Op, Key, Set, Old, Values, Args, Raw}`：值是前端的单元格编码，用 `driver.DecodeWire(v)` 解析成 `nil` / `string` / `bool` / `[]byte` / `JSONValue` / `ExtValue` / `NoneValue`（删字段）/ `DefaultValue`；导入时非字符串的值以 `{"$json": 值}` 传入，Mongo 按 Extended JSON relaxed 解释（`$oid`、`$date`…）。这些 map 是解码后的值，嵌套对象的字段顺序已经丢了；`Raw` 是前端提交的这处修改的原始 JSON（经 `/data/apply` 提交时才有，导入等内部调用为空），要按提交时的字段顺序写入的驱动从这里保序解析（Redis 的 JSON 文档与 Stream 消息字段）。
 - `ApplyData`：`update` 必须做乐观并发（键 + `Old` 里的字段等值匹配，`matchedCount != 1` 报「该行已被别人修改或删除」；ES 用 `if_seq_no` / `if_primary_term`）。能用事务时整体在一个事务里执行并设 `Atomic=true`，失败整体回滚、`Applied=0`；不能时逐条执行，`Applied` 为已执行的条数、`FailedAt` 为失败的那一条。`DryRun` 只生成 `Statements`（每处修改一条命令文本，敏感值打码），不写任何东西。`InsertedKeys` 为新增文档的键（单元格编码）。权限、只读连接、审计（每条已执行的与失败的命令）由主干处理。
 - `CellReader` 取被截断的值（主干传 16 MB 上限）；没有这个字段返回 `None`，行不存在返回 `ErrNotFound`。
 - `Completer` 给编辑器补全：集合 / 索引 → 字段（Mongo 抽样，ES 取映射，Redis 可给常用键前缀）。
