@@ -15,6 +15,7 @@ internal sealed class DriverStructureTab : TabPage
     public override string Kind => "structure";
     public override string Icon => "columns";
     public string Table = "";
+    public override string ObjectName => Table;
     /// <summary>打开时要显示的分区：fields / indexes / validator / mapping / settings / stats</summary>
     public string Section = "";
     private readonly Border host = new();

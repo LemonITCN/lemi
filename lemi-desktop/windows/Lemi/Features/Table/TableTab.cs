@@ -17,6 +17,7 @@ internal sealed class TableTab : TabPage
     public override string Kind => "table";
     public override string Icon => "table";
     public string Table = "";
+    public override string ObjectName => Table;
     public string Where = "", OrderBy = "";
     /// <summary>文档库的投影 JSON（只取哪些字段）</summary>
     public string Projection = "";

@@ -21,6 +21,8 @@ internal sealed class DriverDataTab : TabPage
     /// <summary>视图里当前的对象名：驱动视图改名后（例如 Redis 键改名）写回 ctx.Table，保存和读状态都以它为准</summary>
     private string Current => ctx?.Table is { Length: > 0 } t ? t : Table;
 
+    public override string ObjectName => Current;
+
     public static string KeyOf(ConnInfo c, string catalog, string db, string table) => $"dataview:{c.Server.Id}:{c.Id}:{catalog}:{db}:{table}";
 
     protected override FrameworkElement Build()

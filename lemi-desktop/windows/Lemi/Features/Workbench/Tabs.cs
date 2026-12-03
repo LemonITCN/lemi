@@ -88,8 +88,11 @@ internal abstract class TabPage
         "db", Db.Length > 0 ? Db : null, "table", null, "where", null, "order_by", null, "sql", null,
         "selection", Json.O("rows", new JArr(), "columns", new JArr(), "cells", new JArr()), "visible_rows_sample", Json.O("columns", new JArr(), "rows", new JArr()), "total_loaded", 0);
 
+    /// <summary>标签对应的对象名（表、集合、键、索引；表格、设计、结构、数据视图标签有），给智能体的上下文用</summary>
+    public virtual string ObjectName => "";
+
     /// <summary>智能体的上下文（打开的标签）</summary>
-    public JObj ContextJson() => Json.O("id", Id, "kind", Kind, "connection_id", ConnectionId, "db", Db, "table", (this as TableTab)?.Table ?? "", "title", Title);
+    public JObj ContextJson() => Json.O("id", Id, "kind", Kind, "connection_id", ConnectionId, "db", Db, "table", ObjectName, "title", Title);
 }
 
 /// <summary>标签清单：打开（同 key 只开一个）、关闭、排序、激活、按服务器与空间保存与恢复</summary>

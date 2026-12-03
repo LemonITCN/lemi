@@ -15,6 +15,7 @@ internal sealed partial class DesignerTab : TabPage
     public override string Kind => "designer";
     public override string Icon => "columns";
     public string Table = "";
+    public override string ObjectName => Table;
     public string Section = "columns";
 
     private sealed class ColDraft
