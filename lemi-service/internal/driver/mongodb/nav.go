@@ -25,6 +25,15 @@ var navGroups = []struct{ id, name string }{
 	{"collections", "集合"}, {"views", "视图"}, {"gridfs", "GridFS"}, {"system", "系统集合"},
 }
 
+// navGroupIDs 库下的分组类别（Info.NavGroups）。
+func navGroupIDs() []string {
+	out := make([]string, len(navGroups))
+	for i, g := range navGroups {
+		out[i] = g.id
+	}
+	return out
+}
+
 // collEntry 是 listCollections 的一项。
 type collEntry struct {
 	name    string

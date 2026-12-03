@@ -473,7 +473,7 @@ func TestNumFmt(t *testing.T) {
 	// 坐标轴：整根轴一个单位，小数位按间隔
 	f := parseNumFmt("bytes")
 	sc, unit := f.axisUnit(1.6 * 1024 * 1024 * 1024)
-	if unit != " GB" || f.axisLabel(0.5*sc, sc, unit, 1) != "0.5 GB" || f.axisLabel(0, sc, unit, 1) != "0 GB" || f.axisLabel(sc, sc, unit, 1) != "1.0 GB" {
+	if unit != " GB" || f.axisLabel(0.5*sc, sc, unit, 1) != "0.5 GB" || f.axisLabel(0, sc, unit, 1) != "0" || f.axisLabel(sc, sc, unit, 1) != "1.0 GB" {
 		t.Fatalf("字节轴：%v %q", sc, unit)
 	}
 	if _, u := parseNumFmt("duration_ms").axisUnit(2500); u != " s" {
@@ -578,7 +578,7 @@ func TestMarkLineLabelRoom(t *testing.T) {
 // 数值格式作用在坐标轴、数据标签与标记线上。
 func TestFormatsApplied(t *testing.T) {
 	f := renderFile(t, "formats.json", 640, 320)
-	want := map[string]bool{"2.5M": false, "0M": false, "1.3M": false, "991K": false, "107.71 ms": false, "210 ms": false}
+	want := map[string]bool{"2.5M": false, "0": false, "1.3M": false, "991K": false, "107.71 ms": false, "210 ms": false}
 	for _, tx := range texts(f) {
 		if _, ok := want[tx.S]; ok {
 			want[tx.S] = true
@@ -599,5 +599,36 @@ func TestFormatsApplied(t *testing.T) {
 	}
 	if tip := p.Tips[p.AxisTips[9].Tip]; len(tip.Rows) != 1 || !strings.HasSuffix(tip.Rows[0].Value, "%") || !strings.Contains(tip.Rows[0].Value, ".") {
 		t.Fatalf("tooltip.lemi_format（保留 1 位小数）：%+v", tip)
+	}
+}
+
+// 时间轴只有一个有效取样点时按整段取样时间展开；只有一个时刻时按它的精度展开，不再展开成一整天；
+// 带单位的数值轴 0 刻度只写 0。
+func TestSingleTimePoint(t *testing.T) {
+	day := func(s string) float64 {
+		v, _ := parseTime(s)
+		return v
+	}
+	cases := map[string]float64{"2025-12-01 10:23:00": 30 * msMinute, "2025-12-01 10:00:00": 30 * msMinute, "2025-12-01 10:23:05": msMinute,
+		"2025-12-01 10:23:05.120": msSecond, "2025-12-01": msDay / 2}
+	for s, want := range cases {
+		if got := singleTimeHalfSpan(day(s)); got != want {
+			t.Errorf("%s：半宽 %v，期望 %v", s, got, want)
+		}
+	}
+	labels := func(file string) map[string]bool {
+		out := map[string]bool{}
+		for _, tx := range texts(renderFile(t, file, 640, 220)) {
+			out[tx.S] = true
+		}
+		return out
+	}
+	one := labels("time-one-point.json")
+	if !one["10:00"] || !one["10:50"] || one["12-01"] || !one["0"] || one["0 ms"] {
+		t.Fatalf("单个时刻应展开到前后半小时：%v", one)
+	}
+	ss := labels("time-single-sample.json")
+	if !ss["10:00"] || !ss["10:04"] || !ss["0"] || ss["0K/s"] || !ss["1.5K/s"] {
+		t.Fatalf("只有一个有效取样点时按整段取样时间展开，0 刻度写 0：%v", ss)
 	}
 }

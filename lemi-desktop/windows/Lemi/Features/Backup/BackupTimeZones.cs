@@ -1,9 +1,8 @@
 namespace Lemi;
 
 /// <summary>
-/// 计划编辑的时区（网页版 agent-tasks/schedule.ts 的 timezones()）：IANA 时区清单与浏览器 Intl.supportedValuesOf('timeZone') 相同，
-/// 新建计划默认取本机时区。.NET Framework 只有 Windows 时区 ID，这里按 CLDR windowsZones.xml（001 区域）换成 IANA 名称。
-/// 数据由脚本生成（浏览器时区清单 + CLDR 对照），不要手改。
+/// 计划编辑的时区下拉（网页版 agent-tasks/schedule.ts 的 timezones()）：IANA 时区清单与浏览器 Intl.supportedValuesOf('timeZone') 相同，
+/// 数据由脚本生成，不要手改。新建计划的默认时区是核心给的本机时区（core.hello 的 timezone，docs/desktop.md §4.3），这里不再自己换算。
 /// </summary>
 internal static class BackupTimeZones
 {
@@ -57,65 +56,8 @@ internal static class BackupTimeZones
         "Pacific/Norfolk Pacific/Noumea Pacific/Pago_Pago Pacific/Palau Pacific/Pitcairn Pacific/Ponape Pacific/Port_Moresby Pacific/Rarotonga Pacific/Saipan " +
         "Pacific/Tahiti Pacific/Tarawa Pacific/Tongatapu Pacific/Truk Pacific/Wake Pacific/Wallis ";
 
-    // Windows 时区 ID（空格写成下划线）= IANA 名称
-    private const string WindowsText =
-        "Egypt_Standard_Time=Africa/Cairo Morocco_Standard_Time=Africa/Casablanca South_Africa_Standard_Time=Africa/Johannesburg " +
-        "South_Sudan_Standard_Time=Africa/Juba Sudan_Standard_Time=Africa/Khartoum W._Central_Africa_Standard_Time=Africa/Lagos " +
-        "E._Africa_Standard_Time=Africa/Nairobi Sao_Tome_Standard_Time=Africa/Sao_Tome Libya_Standard_Time=Africa/Tripoli " +
-        "Namibia_Standard_Time=Africa/Windhoek Aleutian_Standard_Time=America/Adak Alaskan_Standard_Time=America/Anchorage " +
-        "Tocantins_Standard_Time=America/Araguaina Paraguay_Standard_Time=America/Asuncion Bahia_Standard_Time=America/Bahia " +
-        "SA_Pacific_Standard_Time=America/Bogota Argentina_Standard_Time=America/Buenos_Aires Eastern_Standard_Time_(Mexico)=America/Cancun " +
-        "Venezuela_Standard_Time=America/Caracas SA_Eastern_Standard_Time=America/Cayenne Central_Standard_Time=America/Chicago " +
-        "Central_Brazilian_Standard_Time=America/Cuiaba Mountain_Standard_Time=America/Denver Greenland_Standard_Time=America/Godthab " +
-        "Turks_And_Caicos_Standard_Time=America/Grand_Turk Central_America_Standard_Time=America/Guatemala Atlantic_Standard_Time=America/Halifax " +
-        "Cuba_Standard_Time=America/Havana US_Eastern_Standard_Time=America/Indianapolis SA_Western_Standard_Time=America/La_Paz " +
-        "Pacific_Standard_Time=America/Los_Angeles Mountain_Standard_Time_(Mexico)=America/Mazatlan Central_Standard_Time_(Mexico)=America/Mexico_City " +
-        "Saint_Pierre_Standard_Time=America/Miquelon Montevideo_Standard_Time=America/Montevideo Eastern_Standard_Time=America/New_York " +
-        "US_Mountain_Standard_Time=America/Phoenix Haiti_Standard_Time=America/Port-au-Prince Magallanes_Standard_Time=America/Punta_Arenas " +
-        "Canada_Central_Standard_Time=America/Regina Pacific_SA_Standard_Time=America/Santiago E._South_America_Standard_Time=America/Sao_Paulo " +
-        "Newfoundland_Standard_Time=America/St_Johns Pacific_Standard_Time_(Mexico)=America/Tijuana Yukon_Standard_Time=America/Whitehorse " +
-        "Jordan_Standard_Time=Asia/Amman Arabic_Standard_Time=Asia/Baghdad Azerbaijan_Standard_Time=Asia/Baku SE_Asia_Standard_Time=Asia/Bangkok " +
-        "Altai_Standard_Time=Asia/Barnaul Middle_East_Standard_Time=Asia/Beirut Central_Asia_Standard_Time=Asia/Bishkek India_Standard_Time=Asia/Calcutta " +
-        "Transbaikal_Standard_Time=Asia/Chita Sri_Lanka_Standard_Time=Asia/Colombo Syria_Standard_Time=Asia/Damascus Bangladesh_Standard_Time=Asia/Dhaka " +
-        "Arabian_Standard_Time=Asia/Dubai West_Bank_Standard_Time=Asia/Hebron W._Mongolia_Standard_Time=Asia/Hovd North_Asia_East_Standard_Time=Asia/Irkutsk " +
-        "Israel_Standard_Time=Asia/Jerusalem Afghanistan_Standard_Time=Asia/Kabul Russia_Time_Zone_11=Asia/Kamchatka Pakistan_Standard_Time=Asia/Karachi " +
-        "Nepal_Standard_Time=Asia/Katmandu North_Asia_Standard_Time=Asia/Krasnoyarsk Magadan_Standard_Time=Asia/Magadan " +
-        "N._Central_Asia_Standard_Time=Asia/Novosibirsk Omsk_Standard_Time=Asia/Omsk North_Korea_Standard_Time=Asia/Pyongyang " +
-        "Qyzylorda_Standard_Time=Asia/Qyzylorda Myanmar_Standard_Time=Asia/Rangoon Arab_Standard_Time=Asia/Riyadh Sakhalin_Standard_Time=Asia/Sakhalin " +
-        "Korea_Standard_Time=Asia/Seoul China_Standard_Time=Asia/Shanghai Singapore_Standard_Time=Asia/Singapore Russia_Time_Zone_10=Asia/Srednekolymsk " +
-        "Taipei_Standard_Time=Asia/Taipei West_Asia_Standard_Time=Asia/Tashkent Georgian_Standard_Time=Asia/Tbilisi Iran_Standard_Time=Asia/Tehran " +
-        "Tokyo_Standard_Time=Asia/Tokyo Tomsk_Standard_Time=Asia/Tomsk Ulaanbaatar_Standard_Time=Asia/Ulaanbaatar Vladivostok_Standard_Time=Asia/Vladivostok " +
-        "Yakutsk_Standard_Time=Asia/Yakutsk Ekaterinburg_Standard_Time=Asia/Yekaterinburg Caucasus_Standard_Time=Asia/Yerevan " +
-        "Azores_Standard_Time=Atlantic/Azores Cape_Verde_Standard_Time=Atlantic/Cape_Verde Greenwich_Standard_Time=Atlantic/Reykjavik " +
-        "Cen._Australia_Standard_Time=Australia/Adelaide E._Australia_Standard_Time=Australia/Brisbane AUS_Central_Standard_Time=Australia/Darwin " +
-        "Aus_Central_W._Standard_Time=Australia/Eucla Tasmania_Standard_Time=Australia/Hobart Lord_Howe_Standard_Time=Australia/Lord_Howe " +
-        "W._Australia_Standard_Time=Australia/Perth AUS_Eastern_Standard_Time=Australia/Sydney UTC-11=Etc/GMT+11 Dateline_Standard_Time=Etc/GMT+12 " +
-        "UTC-02=Etc/GMT+2 UTC-08=Etc/GMT+8 UTC-09=Etc/GMT+9 UTC+12=Etc/GMT-12 UTC+13=Etc/GMT-13 UTC=Etc/UTC Astrakhan_Standard_Time=Europe/Astrakhan " +
-        "W._Europe_Standard_Time=Europe/Berlin GTB_Standard_Time=Europe/Bucharest Central_Europe_Standard_Time=Europe/Budapest " +
-        "E._Europe_Standard_Time=Europe/Chisinau Turkey_Standard_Time=Europe/Istanbul Kaliningrad_Standard_Time=Europe/Kaliningrad " +
-        "FLE_Standard_Time=Europe/Kiev GMT_Standard_Time=Europe/London Belarus_Standard_Time=Europe/Minsk Russian_Standard_Time=Europe/Moscow " +
-        "Romance_Standard_Time=Europe/Paris Russia_Time_Zone_3=Europe/Samara Saratov_Standard_Time=Europe/Saratov Volgograd_Standard_Time=Europe/Volgograd " +
-        "Central_European_Standard_Time=Europe/Warsaw Mauritius_Standard_Time=Indian/Mauritius Samoa_Standard_Time=Pacific/Apia " +
-        "New_Zealand_Standard_Time=Pacific/Auckland Bougainville_Standard_Time=Pacific/Bougainville Chatham_Islands_Standard_Time=Pacific/Chatham " +
-        "Easter_Island_Standard_Time=Pacific/Easter Fiji_Standard_Time=Pacific/Fiji Central_Pacific_Standard_Time=Pacific/Guadalcanal " +
-        "Hawaiian_Standard_Time=Pacific/Honolulu Line_Islands_Standard_Time=Pacific/Kiritimati Marquesas_Standard_Time=Pacific/Marquesas " +
-        "Norfolk_Standard_Time=Pacific/Norfolk West_Pacific_Standard_Time=Pacific/Port_Moresby Tonga_Standard_Time=Pacific/Tongatapu ";
-
     private static List<string>? zones;
-    private static Dictionary<string, string>? windows;
 
     /// <summary>可选的时区（UTC 放在最前面）</summary>
     public static List<string> All => zones ??= new[] { "UTC" }.Concat(ZoneText.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)).ToList();
-
-    /// <summary>本机时区的 IANA 名称；对照表里没有时为空串（表示用服务器时区）</summary>
-    public static string Local()
-    {
-        try
-        {
-            windows ??= WindowsText.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Split('='))
-                .Where(x => x.Length == 2).ToDictionary(x => x[0].Replace('_', ' '), x => x[1], StringComparer.OrdinalIgnoreCase);
-            return windows.TryGetValue(TimeZoneInfo.Local.Id, out var iana) ? iana : "";
-        }
-        catch { return ""; }
-    }
 }

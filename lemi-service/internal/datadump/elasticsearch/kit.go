@@ -98,6 +98,12 @@ func (method) Restorers() []backup.Restorer { return []backup.Restorer{restorer{
 type restorer struct{}
 
 func (restorer) ID() string { return "lemi" }
+
+// Name 界面上的名称（GET /backups/methods 的 restore_methods）。
+func (restorer) Name() (string, string) { return "Lemi 自研导入器", "Lemi importer" }
+
+// CanRename 还原按备份里的原名（Kit 没有 Mapping；导入器的 Rename 只给还原校验用）。
+func (restorer) CanRename() bool { return false }
 func (restorer) Available(ctx context.Context, env *backup.Env) (bool, string) {
 	return true, ""
 }

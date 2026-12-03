@@ -82,13 +82,11 @@ pub async fn confirm_tls(extra: &Value) -> bool {
 pub fn add_server_dialog() {
     glib::spawn_future_local(async move {
         let d = Dialog::new(parent().as_ref(), &tr("server.add"), 460);
-        let desc = util::muted(&tr("server.add_desc"));
-        d.content.append(&desc);
         let grid = util::FormGrid::new();
         let name = util::entry("", "");
         let url = util::entry("", &tr("server.url_placeholder"));
         url.set_activates_default(true);
-        grid.add(&tr("server.url"), "", &url);
+        grid.add(&tr("server.url"), &tr("server.add_desc"), &url);
         grid.add(&tr("server.name"), "", &name);
         d.content.append(&grid.grid);
         let err = util::message_box("error", "");
@@ -294,9 +292,12 @@ async fn login_flow(s: &Server) {
     let new2 = util::password_entry(&tr("auth.passwordConfirm"));
     new2.set_activates_default(true);
     cp_box.append(&old);
-    cp_box.append(&new1);
+    let new_row = util::hbox(6);
+    new1.set_hexpand(true);
+    new_row.append(&new1);
+    new_row.append(&util::info_tip(&tr("auth.passwordHint")));
+    cp_box.append(&new_row);
     cp_box.append(&new2);
-    cp_box.append(&util::muted(&tr("auth.passwordHint")));
     ui.stack.add_named(&cp_box, Some("change"));
 
     let mut stage = s.stage.clone();

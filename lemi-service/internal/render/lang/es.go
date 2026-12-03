@@ -2,7 +2,6 @@ package lang
 
 import (
 	"path"
-	"sort"
 	"strings"
 )
 
@@ -273,69 +272,6 @@ func esPathTokens(src string, s, e int) []rtok {
 			}
 			i = j
 		}
-	}
-	return out
-}
-
-// formatES：方法行规范成「方法 路径」；请求体是单个合法 JSON 时美化（2 空格缩进，对象展开），
-// 多个 JSON 值（_bulk 等 NDJSON）、带注释、三引号或不合法时原样保留（只去行尾空白）；注释行保留；请求之间空一行。
-func formatES(src string, o FormatOptions) string {
-	d := parseES(src)
-	type item struct {
-		s    int
-		text string
-		req  bool
-	}
-	var items []item
-	for _, c := range d.cmts {
-		items = append(items, item{c.s, src[c.s:c.e], false})
-	}
-	for _, r := range d.reqs {
-		var b strings.Builder
-		if !r.orphan {
-			b.WriteString(strings.ToUpper(src[r.ms:r.me]))
-			if p := strings.TrimSpace(src[r.ps:r.pe]); p != "" {
-				b.WriteString(" ")
-				b.WriteString(p)
-			}
-		}
-		if r.be > r.bs {
-			body := src[r.bs:r.be]
-			if b.Len() > 0 {
-				b.WriteString("\n")
-			}
-			if pretty, ok := prettyJSON(body, o.Indent); ok {
-				b.WriteString(pretty)
-			} else if strings.Contains(body, `"""`) {
-				b.WriteString(body) // 三引号字符串里的内容一个字也不动
-			} else {
-				lines := strings.Split(body, "\n")
-				for i, l := range lines {
-					if i > 0 {
-						b.WriteString("\n")
-					}
-					b.WriteString(strings.TrimRight(l, " \t\r"))
-				}
-			}
-		}
-		items = append(items, item{r.s, b.String(), true})
-	}
-	sort.SliceStable(items, func(i, j int) bool { return items[i].s < items[j].s })
-	var b strings.Builder
-	for i, it := range items {
-		if i > 0 {
-			// 请求之后空一行；注释紧贴后面的内容
-			if items[i-1].req {
-				b.WriteString("\n\n")
-			} else {
-				b.WriteString("\n")
-			}
-		}
-		b.WriteString(it.text)
-	}
-	out := b.String()
-	if out != "" && strings.HasSuffix(src, "\n") && !strings.HasSuffix(out, "\n") {
-		out += "\n"
 	}
 	return out
 }

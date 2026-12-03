@@ -143,6 +143,17 @@ impl MarkdownView {
         });
     }
 
+    /// 报告用：引用块按这份快照显示（`None` 时按 ID 现取）。快照变了已有的块全部重建。
+    pub fn set_snapshot(&self, snapshot: Option<Value>) {
+        if *self.snapshot.borrow() == snapshot {
+            return;
+        }
+        self.snapshot.replace(snapshot);
+        let blocks = self.blocks.replace(Vec::new());
+        util::clear_box(&self.root);
+        self.set_blocks(blocks);
+    }
+
     /// 只重建从第一个不同的块开始的部分。
     pub fn set_blocks(&self, blocks: Vec<Value>) {
         let old = self.blocks.borrow().clone();

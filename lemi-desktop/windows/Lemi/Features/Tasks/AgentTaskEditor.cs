@@ -202,9 +202,7 @@ internal sealed class AgentTaskEditor : Border
         if (spec.Kind is "daily" or "weekly" or "monthly") col.Children.Add(K.FormRow(L.T("tasks.time"), K.Left(time), L.T("win.tasks.timeHelp"), 120));
         if (spec.Kind != "manual")
         {
-            var zones = new List<(string, string)> { ("", L.T("tasks.serverTz")) };
-            zones.AddRange(AgentTaskZones.Common.Select(z => (z, z)));
-            var tz = K.Combo(zones, spec.Timezone, v =>
+            var tz = K.Combo(AgentTaskZones.Options(), spec.Timezone, v =>
             {
                 spec.Timezone = v;
                 Touch();

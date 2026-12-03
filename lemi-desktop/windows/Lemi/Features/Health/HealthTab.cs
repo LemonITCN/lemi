@@ -71,8 +71,9 @@ internal sealed class HealthTab : TabPage
         detail = new Region(BuildDetail);
         navList = new Region(BuildNavList);
 
-        // 切换主题：图例小方块的颜色跟着换
+        // 切换主题：图例小方块、状态徽标的浅底色跟着换
         Theme.Changed.Watch(timeline, timeline.Invalidate);
+        Theme.Changed.Watch(head, head.Invalidate);
         // 连接增删改后列表跟着变
         AppState.ConnsChanged.Watch(navList, () => Ui.Coalesce(connsKey, () => Ui.Run(LoadList)));
         // 服务器信息更新（重新登录、角色变化）：「立即检查」与设置能不能改跟着变
@@ -171,12 +172,13 @@ internal sealed class HealthTab : TabPage
         try
         {
             var q = Json.O("range", range);
-            // 本机内核按本机时区分格（Windows 上的内核没有时区库，不认 IANA 名称）；远程服务器带上本机时区，不认时退回服务器时区
-            var tz = AppState.Server(ServerId)?.IsLocal == false ? HealthTz.Iana() : null;
-            if (tz != null) q["tz"] = tz;
+            // 按本机时区分「今天」与自然日：tz 取 core.hello 的 timezone（IANA 名，本机内核与远程服务器都认）；
+            // 核心取不到本机时区（timezone_guessed）时不传，由服务器按自己的时区分格；服务器不认这个名字时去掉 tz 再取一次
+            var tz = Core.Hello.Bool("timezone_guessed") ? "" : Core.Hello.Str("timezone");
+            if (tz.Length > 0) q["tz"] = tz;
             JObj r;
             try { r = await Core.Get(ServerId, $"{Base}/{id}/timeline", q); }
-            catch (CoreError e) when (tz != null && e.Code == "bad_request")
+            catch (CoreError e) when (tz.Length > 0 && e.Code == "bad_request")
             {
                 q.Remove("tz");
                 r = await Core.Get(ServerId, $"{Base}/{id}/timeline", q);
@@ -185,12 +187,13 @@ internal sealed class HealthTab : TabPage
             tl = r;
             tlError = "";
             var buckets = r.ArrOrEmpty("buckets").Objs().ToList();
-            var hourly = r.Str("step") == "hour";
             bar.SetBuckets(buckets);
+            // 曲线的点用本机墙上时间的文字（核心按字面显示，§8.5），刻度与提示因此是本机时间
             chart.SetData(
-                buckets.Select(b => HealthUi.Local(b.Num("start")).ToString(hourly ? "HH:00" : "MM-dd", System.Globalization.CultureInfo.InvariantCulture)).ToList(),
+                buckets.Select(b => HealthUi.Date(b.Num("start"), true)).ToList(),
                 buckets.Select(b => HealthUi.N(b, "avg_latency_ms")).ToList(),
-                buckets.Select(b => HealthUi.N(b, "p95_latency_ms")).ToList());
+                buckets.Select(b => HealthUi.N(b, "p95_latency_ms")).ToList(),
+                r.Str("step") == "hour");
         }
         catch (Exception e)
         {
@@ -487,8 +490,10 @@ internal sealed class HealthTab : TabPage
         var title = K.Text(it.Str("name"), 18, TK.Text, FontWeights.SemiBold);
         title.MaxWidth = 560;
         K.Tip(title, it.Str("name"));
+        // 状态徽标：在线为绿字浅绿底、下线为红字浅红底（颜色表 success_soft / danger_soft），其余为中性
         var badge = K.Badge(L.TOr("health.status." + st, "health.status.unknown"), st == "up" ? TK.Success : st == "down" ? TK.Danger : TK.Text2,
             st == "down" ? TK.DangerSoft : TK.Hover, 11);
+        if (st == "up") badge.Background = Theme.BrushOf(Theme.SuccessSoft);
         Btn? check = null;
         if (AtLeast("member"))
         {
@@ -524,12 +529,23 @@ internal sealed class HealthTab : TabPage
         return col;
     }
 
-    private (string Title, string Body) Describe(JObj b)
+    /// <summary>
+    /// 色块的悬停提示：时间（按小时带时分）；可用率前的色点是该段的状态色（health.*），平均与 P95 延迟前的色点与延迟曲线同色（chart.monitor）
+    /// </summary>
+    private (string Title, List<HealthUi.TipRow> Rows) Describe(JObj b)
     {
         var hourly = tl?.Str("step") == "hour";
         var when = HealthUi.Date(b.Num("start"), hourly);
-        if (b.Num("checks") <= 0) return (when, L.T("health.bucket.none"));
-        return (when, $"{L.T("health.uptime")} {HealthUi.Pct(HealthUi.N(b, "uptime"))} · {Json.FormatNumber(b.Num("checks"))} / {Json.FormatNumber(b.Num("failures"))} · {HealthUi.Ms(HealthUi.N(b, "avg_latency_ms"))}");
+        var status = HealthUi.BucketStatus(b);
+        if (b.Num("checks") <= 0) return (when, new List<HealthUi.TipRow> { new(Theme.Health("none"), L.T("health.bucket.none"), "") });
+        return (when, new List<HealthUi.TipRow>
+        {
+            new(Theme.Health(status), L.T("health.uptime"), HealthUi.Pct(HealthUi.N(b, "uptime"))),
+            new(null, L.T("health.checks"), Json.FormatNumber(b.Num("checks"))),
+            new(null, L.T("health.failures"), Json.FormatNumber(b.Num("failures"))),
+            new(HealthUi.Monitor(0), L.T("health.avgLatency"), HealthUi.Ms(HealthUi.N(b, "avg_latency_ms"))),
+            new(HealthUi.Monitor(1), L.T("health.p95"), HealthUi.Ms(HealthUi.N(b, "p95_latency_ms"))),
+        });
     }
 
     private UIElement? BuildTimeline()

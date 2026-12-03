@@ -93,7 +93,7 @@ func (s *Service) ApplyData(ctx context.Context, u *accounts.User, c *Connection
 	}
 	changes := make([]driver.DataChange, len(req.Changes))
 	for i, ch := range req.Changes {
-		changes[i] = driver.DataChange{Op: ch.Op, Key: ch.Key, Set: ch.Set, Old: ch.Old, Values: ch.Values, Args: ch.Args}
+		changes[i] = driver.DataChange{Op: ch.Op, Key: ch.Key, Set: ch.Set, Old: ch.Old, Values: ch.Values, Args: ch.Args, Raw: ch.raw}
 	}
 	start := time.Now()
 	res, err := ed.ApplyData(ctx, driver.DataApply{Catalog: req.Catalog, Database: req.Database, Table: req.Table, Changes: changes, DryRun: req.DryRun})

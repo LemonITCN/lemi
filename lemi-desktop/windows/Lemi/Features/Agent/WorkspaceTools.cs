@@ -145,6 +145,14 @@ internal static class WorkspaceTools
         var tab = a.Str("tab_id").Length > 0 ? wb.ById(a.Str("tab_id")) : wb.Active;
         if (tab == null) throw new ToolError(L.T("wstools.noTab"));
         CheckVisible(tab.ConnectionId, a);
+        // 驱动的数据视图（例如 Redis 键视图）登记了改视图的函数时交给它（网页版 registerTabState 的 update）
+        if (tab is DriverDataTab dt && tab.ServerId == server)
+        {
+            _ = dt.View;
+            await WithTimeout(dt.Ready);
+            wb.Activate(dt);
+            if (await dt.UpdateForAgent(a) is { } st0) return st0;
+        }
         if (tab is not TableTab tt || tab.ServerId != server) throw new ToolError(L.T("wstools.notTable"));
         _ = tt.View;
         await WithTimeout(tt.Loaded);

@@ -271,6 +271,8 @@ impl MainWindow {
         super::tray::init();
         super::uistate::restore_tabs(self);
         self.status.refresh();
+        // 上次在线升级的结果提示，并按设置在后台检查更新（§11.4）
+        crate::features::about::after_start();
     }
 
     fn install_actions(self: &Rc<Self>, app: &gtk::Application) {
@@ -292,6 +294,7 @@ impl MainWindow {
         add("new-connection", Box::new(|m| m.sidebar.explorer.new_connection_for_selection()));
         add("settings", Box::new(|_| crate::features::settings::open(None)));
         add("about", Box::new(|m| about(&m.window)));
+        add("check-update", Box::new(|_| crate::features::about::check_now()));
         add("zoom-in", Box::new(|_| step_zoom(1)));
         add("zoom-out", Box::new(|_| step_zoom(-1)));
         add("zoom-reset", Box::new(|_| ctx().update_settings(json!({"zoom": 1.0}))));
@@ -444,6 +447,10 @@ impl MainWindow {
         self.ai_button.set_active(true);
     }
 
+    pub fn hide_ai(&self) {
+        self.ai_button.set_active(false);
+    }
+
     pub fn set_status(&self, v: Value) {
         self.status.set_tasks(v);
     }
@@ -485,6 +492,7 @@ fn main_menu() -> gio::Menu {
     menu.append_section(None, &s3);
     let s4 = gio::Menu::new();
     s4.append(Some(&tr("common.settings")), Some("app.settings"));
+    s4.append(Some(&tr("menu.check_update")), Some("app.check-update"));
     s4.append(Some(&tr("menu.about")), Some("app.about"));
     menu.append_section(None, &s4);
     let s5 = gio::Menu::new();

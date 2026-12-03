@@ -290,6 +290,12 @@ func manifestOf(man *mdump.Manifest, warns *[]string) []sqldump.DBManifest {
 type lemiRestorer struct{}
 
 func (lemiRestorer) ID() string { return MethodLemi }
+
+// Name 界面上的名称（GET /backups/methods 的 restore_methods）。
+func (lemiRestorer) Name() (string, string) { return "Lemi 自研导入器", "Lemi importer" }
+
+// CanRename 按映射改库名。
+func (lemiRestorer) CanRename() bool { return true }
 func (lemiRestorer) Available(ctx context.Context, env *backup.Env) (bool, string) {
 	return true, ""
 }
@@ -752,6 +758,12 @@ type mongorestoreRestorer struct{}
 
 func (mongorestoreRestorer) ID() string { return "mongorestore" }
 
+// Name 界面上的名称（GET /backups/methods 的 restore_methods）。
+func (mongorestoreRestorer) Name() (string, string) { return "mongorestore", "mongorestore" }
+
+// CanRename 用 --nsFrom / --nsTo 改库名。
+func (mongorestoreRestorer) CanRename() bool { return true }
+
 func (mongorestoreRestorer) Available(ctx context.Context, env *backup.Env) (bool, string) {
 	t := env.Tools()
 	if t == nil {
@@ -782,6 +794,12 @@ func (mongorestoreRestorer) Restore(ctx context.Context, env *backup.RestoreEnv,
 type archiveRestorer struct{}
 
 func (archiveRestorer) ID() string { return MethodLemi }
+
+// Name 界面上的名称（GET /backups/methods 的 restore_methods）。
+func (archiveRestorer) Name() (string, string) { return "Lemi 自研导入器", "Lemi importer" }
+
+// CanRename 按映射改库名。
+func (archiveRestorer) CanRename() bool { return true }
 func (archiveRestorer) Available(ctx context.Context, env *backup.Env) (bool, string) {
 	return true, ""
 }

@@ -100,7 +100,8 @@ internal sealed class BackupRestoresPane : BackupPane
         var tab = Tab!;
         var id = r.Str("id");
         var st = r.Str("status");
-        var map = MapText(r.Obj("database_map"));
+        // 还原记录没有驱动字段：按还原到的连接取（连接已删除时显示原名）
+        var map = MapText(Data.Conn(r.Str("connection_id"))?.Driver ?? "", r.Obj("database_map"));
         var main = K.Col(3, K.Row(5, K.Icon("arrow-right", 12, TK.Text3), K.Grow(TwoTone(r.Str("connection_name"), map.Length > 0 ? " · " + map : null))));
         if (st == "running") main.Children.Add(new BackupProgressView(Data.Server, id, true, r.Obj("progress")));
         if (r.Str("error").Length > 0) main.Children.Add(K.Text(r.Str("error"), 11.5, TK.Danger));
@@ -118,11 +119,12 @@ internal sealed class BackupRestoresPane : BackupPane
         }, tip: r.Str("error").Length > 0 ? r.Str("error") : null);
     }
 
-    /// <summary>库名映射：同名只写一次，改名写成「a → b」</summary>
-    private static string MapText(JObj? m)
+    /// <summary>库名映射：同名只写一次，改名写成「a → b」；显示名按驱动（Redis 的逻辑库显示为 db0）</summary>
+    private static string MapText(string driver, JObj? m)
     {
         if (m == null) return "";
-        return string.Join(", ", m.Select(kv => kv.Key == Json.AsString(kv.Value) ? kv.Key : kv.Key + " → " + Json.AsString(kv.Value)));
+        string N(string db) => BackupDrivers.DbLabel(driver, db);
+        return string.Join(", ", m.Select(kv => kv.Key == Json.AsString(kv.Value) ? N(kv.Key) : N(kv.Key) + " → " + N(Json.AsString(kv.Value))));
     }
 
     private async Task Cancel(string id)

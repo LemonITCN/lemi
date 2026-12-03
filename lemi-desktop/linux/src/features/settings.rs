@@ -1,6 +1,7 @@
-//! 设置窗口（§9.2、§9.6）：客户端设置（通用、编辑器、表格）、服务器、对外服务（开关、监听、证书、建管理员），
-//! 以及当前服务器上的个人资料、登录与安全（改口令、两步验证、恢复码、登录设备）、工作空间与成员。
-//! 页面与网页版设置一一对应；实例管理等其余页面在第二轮接入。
+//! 设置窗口（§9.2、§9.6）：左边按组列出各页（客户端、我的账号、当前空间、实例管理），右边是页面，第一次显示时才构造。
+//! 客户端：通用、编辑器、表格、对外服务（开关、监听、证书、建管理员）、服务器、关于（在线升级，§11.4）；
+//! 当前服务器上：个人资料、登录与安全、个人 AI、MCP 与访问令牌；当前空间：基本信息、成员、空间 AI、通知渠道、存储目标、审计；
+//! 实例管理（实例管理员）：用户、系统设置、模型供应商、系统邮件、mysqldump 工具、全局审计。页面与网页版设置一一对应。
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -22,17 +23,90 @@ thread_local! {
     static WINDOW: RefCell<Option<(gtk::Window, gtk::Stack)>> = const { RefCell::new(None) };
 }
 
-/// 打开设置窗口（`page` 指定首先显示的页：general / editor / grid / service / servers / account / security / workspace / members）。
+/// 设置的一页：id、分组（client / account / workspace / admin）、文案键、图标、构造函数。
+struct PageDef {
+    id: &'static str,
+    group: &'static str,
+    label: &'static str,
+    icon: &'static str,
+    build: fn() -> gtk::Widget,
+}
+
+fn page_defs() -> Vec<PageDef> {
+    vec![
+        PageDef { id: "general", group: "client", label: "client.settings.general", icon: "settings", build: || page_general().upcast() },
+        PageDef { id: "editor", group: "client", label: "client.settings.editor", icon: "code", build: || page_editor().upcast() },
+        PageDef { id: "grid", group: "client", label: "client.settings.grid", icon: "table", build: || page_grid().upcast() },
+        PageDef { id: "service", group: "client", label: "client.settings.service", icon: "globe", build: || page_service().upcast() },
+        PageDef { id: "servers", group: "client", label: "client.settings.servers", icon: "server", build: || page_servers().upcast() },
+        PageDef { id: "about", group: "client", label: "settings.about", icon: "info", build: page_about },
+        PageDef { id: "account", group: "account", label: "settings.account", icon: "user", build: || page_account().upcast() },
+        PageDef { id: "security", group: "account", label: "settings.security", icon: "shield", build: || page_security().upcast() },
+        PageDef { id: "ai-me", group: "account", label: "agent.settings.me", icon: "assistant", build: crate::features::admin::ai_personal_page },
+        PageDef { id: "mcp", group: "account", label: "agent.settings.mcp", icon: "plug", build: crate::features::admin::mcp_page },
+        PageDef { id: "workspace", group: "workspace", label: "settings.workspace", icon: "settings", build: || page_workspace().upcast() },
+        PageDef { id: "members", group: "workspace", label: "settings.members", icon: "users", build: || page_members().upcast() },
+        PageDef { id: "ai-workspace", group: "workspace", label: "agent.settings.workspace", icon: "assistant", build: crate::features::admin::ai_workspace_page },
+        PageDef { id: "notify-channels", group: "workspace", label: "notify.channels", icon: "bell", build: crate::features::notify::channels_page },
+        PageDef { id: "backup-targets", group: "workspace", label: "backup.form.targets", icon: "cloud-up", build: crate::features::backup::targets_page },
+        PageDef { id: "ws-audit", group: "workspace", label: "settings.audit", icon: "history", build: || crate::features::admin::audit_page(true) },
+        PageDef { id: "users", group: "admin", label: "settings.users", icon: "users", build: crate::features::admin::users_page },
+        PageDef { id: "system", group: "admin", label: "settings.system", icon: "server", build: crate::features::admin::system_page },
+        PageDef { id: "ai-providers", group: "admin", label: "agent.settings.providers", icon: "sparkle", build: crate::features::admin::ai_providers_page },
+        PageDef { id: "smtp", group: "admin", label: "notify.smtp", icon: "mail", build: crate::features::notify::smtp_page },
+        PageDef { id: "dumptools", group: "admin", label: "backup.tools.title", icon: "download", build: crate::features::backup::tools_page },
+        PageDef { id: "audit", group: "admin", label: "settings.auditAll", icon: "history", build: || crate::features::admin::audit_page(false) },
+    ]
+}
+
+/// 这一页对当前用户是否可见：空间页至少是空间的查看者（审计要空间管理员），实例管理页要实例管理员。
+fn page_visible(d: &PageDef) -> bool {
+    match d.group {
+        "client" => true,
+        "account" => ctx().current_workspace().map(|(s, _)| s.user.is_some()).unwrap_or(false),
+        "workspace" => {
+            let min = if d.id == "ws-audit" { 3 } else { 1 };
+            ctx().current_workspace().map(|(_, w)| w.rank() >= min).unwrap_or(false)
+        }
+        "admin" => ctx().current_workspace().and_then(|(s, _)| s.user).map(|u| u.is_admin).unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// 分组标题：空间组带空间名，远程服务器的账号与实例管理组带服务器名。
+fn group_title(group: &str) -> String {
+    let cur = ctx().current_workspace();
+    let remote = cur.as_ref().filter(|(s, _)| !s.is_local()).map(|(s, _)| s.display_name());
+    match group {
+        "client" => tr("client.prefs.group_client"),
+        "account" => match remote {
+            Some(n) => format!("{} · {n}", tr("settings.groupAccount")),
+            None => tr("settings.groupAccount"),
+        },
+        "workspace" => match cur {
+            Some((_, w)) => format!("{} · {}", tr("settings.groupWorkspace"), w.name),
+            None => tr("settings.groupWorkspace"),
+        },
+        _ => match remote {
+            Some(n) => format!("{} · {n}", tr("settings.groupAdmin")),
+            None => tr("settings.groupAdmin"),
+        },
+    }
+}
+
+/// 打开设置窗口（`page` 指定首先显示的页，见 `page_defs` 的 id）。
 pub fn open(page: Option<&str>) {
     let existing = WINDOW.with(|w| w.borrow().clone());
     if let Some((win, stack)) = existing {
         if let Some(p) = page {
-            stack.set_visible_child_name(p);
+            if stack.child_by_name(p).is_some() {
+                stack.set_visible_child_name(p);
+            }
         }
         win.present();
         return;
     }
-    let win = gtk::Window::builder().title(tr("client.settings.title")).default_width(860).default_height(620).build();
+    let win = gtk::Window::builder().title(tr("client.settings.title")).default_width(920).default_height(640).build();
     if let Some(m) = crate::app::main_window() {
         win.set_transient_for(Some(&m));
     }
@@ -41,43 +115,23 @@ pub fn open(page: Option<&str>) {
     let stack = gtk::Stack::new();
     stack.set_transition_type(gtk::StackTransitionType::Crossfade);
     stack.set_hexpand(true);
-    let side = gtk::StackSidebar::new();
-    side.set_stack(&stack);
-    side.set_size_request(200, -1);
-    let pages: Vec<(&str, String, gtk::Widget)> = vec![
-        ("general", tr("client.settings.general"), page_general().upcast()),
-        ("editor", tr("client.settings.editor"), page_editor().upcast()),
-        ("grid", tr("client.settings.grid"), page_grid().upcast()),
-        ("service", tr("client.settings.service"), page_service().upcast()),
-        ("servers", tr("client.settings.servers"), page_servers().upcast()),
-        ("account", tr("settings.account"), page_account().upcast()),
-        ("security", tr("settings.security"), page_security().upcast()),
-        ("workspace", tr("settings.workspace"), page_workspace().upcast()),
-        ("members", tr("settings.members"), page_members().upcast()),
-    ];
-    for (id, title, w) in pages {
-        let sw = gtk::ScrolledWindow::new();
-        sw.set_hscrollbar_policy(gtk::PolicyType::Never);
-        let clamp = util::vbox(0);
-        clamp.set_margin_start(24);
-        clamp.set_margin_end(24);
-        clamp.set_margin_top(18);
-        clamp.set_margin_bottom(24);
-        clamp.append(&w);
-        sw.set_child(Some(&clamp));
-        stack.add_titled(&sw, Some(id), &title);
-    }
-    let paned = gtk::Paned::new(gtk::Orientation::Horizontal);
-    paned.set_start_child(Some(&side));
-    paned.set_end_child(Some(&stack));
-    paned.set_resize_start_child(false);
-    paned.set_shrink_start_child(false);
-    win.set_child(Some(&paned));
-    if let Some(p) = page {
-        stack.set_visible_child_name(p);
-    }
-    win.connect_close_request(|_| {
+    WINDOW.with(|w| *w.borrow_mut() = Some((win.clone(), stack.clone())));
+    build_content(&win, &stack, page.unwrap_or("general"));
+    // 切换了当前服务器 / 工作空间：各页按新的对象重建（停在同一页，不可见了回到通用）
+    let wk = win.downgrade();
+    let sub = ctx().on(Topic::Current, move || {
+        let Some(win) = wk.upgrade() else { return };
+        let Some((_, stack)) = WINDOW.with(|w| w.borrow().clone()) else { return };
+        let cur = stack.visible_child_name().map(|s| s.to_string()).unwrap_or_else(|| "general".into());
+        let fresh = gtk::Stack::new();
+        fresh.set_transition_type(gtk::StackTransitionType::Crossfade);
+        fresh.set_hexpand(true);
+        WINDOW.with(|w| *w.borrow_mut() = Some((win.clone(), fresh.clone())));
+        build_content(&win, &fresh, &cur);
+    });
+    win.connect_close_request(move |_| {
         WINDOW.with(|w| w.borrow_mut().take());
+        ctx().off(sub);
         glib::Propagation::Proceed
     });
     let key = gtk::EventControllerKey::new();
@@ -94,8 +148,124 @@ pub fn open(page: Option<&str>) {
         });
     }
     win.add_controller(key);
-    WINDOW.with(|w| *w.borrow_mut() = Some((win.clone(), stack)));
     win.present();
+}
+
+/// 左边分组列表 + 右边页面（第一次显示时构造）。
+fn build_content(win: &gtk::Window, stack: &gtk::Stack, first: &str) {
+    let defs: Vec<PageDef> = page_defs().into_iter().filter(page_visible).collect();
+    let list = gtk::ListBox::new();
+    list.add_css_class("navigation-sidebar");
+    list.set_selection_mode(gtk::SelectionMode::Single);
+    let groups: Vec<&'static str> = defs.iter().map(|d| d.group).collect();
+    let builders: Rc<Vec<(String, fn() -> gtk::Widget)>> = Rc::new(defs.iter().map(|d| (d.id.to_string(), d.build)).collect());
+    for d in &defs {
+        let row = gtk::ListBoxRow::new();
+        let bx = util::hbox(10);
+        bx.set_margin_top(2);
+        bx.set_margin_bottom(2);
+        bx.append(&icons::image(d.icon, 16));
+        let l = util::label(&tr(d.label));
+        util::ellipsize(&l);
+        bx.append(&l);
+        row.set_child(Some(&bx));
+        list.append(&row);
+        // 页面的外壳：滚动容器，内容第一次显示时才构造
+        let sw = gtk::ScrolledWindow::new();
+        sw.set_hscrollbar_policy(gtk::PolicyType::Never);
+        stack.add_named(&sw, Some(d.id));
+    }
+    {
+        let groups = groups.clone();
+        list.set_header_func(move |row, before| {
+            let i = row.index();
+            if i < 0 {
+                return;
+            }
+            let g = groups.get(i as usize).copied().unwrap_or("");
+            let prev = before.and_then(|b| groups.get(b.index().max(0) as usize).copied());
+            if prev == Some(g) {
+                row.set_header(None::<&gtk::Widget>);
+                return;
+            }
+            let h = util::label(&group_title(g));
+            h.add_css_class("lemi-settings-group");
+            util::ellipsize(&h);
+            row.set_header(Some(&h));
+        });
+    }
+    let ensure = {
+        let builders = builders.clone();
+        move |stack: &gtk::Stack| {
+            let Some(name) = stack.visible_child_name() else { return };
+            let Some(sw) = stack.visible_child().and_downcast::<gtk::ScrolledWindow>() else { return };
+            if sw.child().is_some() {
+                return;
+            }
+            let Some((_, build)) = builders.iter().find(|(id, _)| *id == name.as_str()) else { return };
+            let clamp = util::vbox(0);
+            clamp.set_margin_start(24);
+            clamp.set_margin_end(24);
+            clamp.set_margin_top(18);
+            clamp.set_margin_bottom(24);
+            clamp.append(&build());
+            sw.set_child(Some(&clamp));
+        }
+    };
+    let syncing = Rc::new(std::cell::Cell::new(false));
+    {
+        let (stack, syncing, builders) = (stack.clone(), syncing.clone(), builders.clone());
+        list.connect_row_selected(move |_, row| {
+            if syncing.get() {
+                return;
+            }
+            let Some(row) = row else { return };
+            if let Some((id, _)) = builders.get(row.index().max(0) as usize) {
+                stack.set_visible_child_name(id);
+            }
+        });
+    }
+    {
+        let (lw, syncing, builders) = (list.downgrade(), syncing.clone(), builders.clone());
+        stack.connect_visible_child_name_notify(move |st| {
+            ensure(st);
+            let (Some(list), Some(name)) = (lw.upgrade(), st.visible_child_name()) else { return };
+            if let Some(i) = builders.iter().position(|(id, _)| *id == name.as_str()) {
+                syncing.set(true);
+                list.select_row(list.row_at_index(i as i32).as_ref());
+                syncing.set(false);
+            }
+        });
+    }
+    let side = gtk::ScrolledWindow::new();
+    side.set_hscrollbar_policy(gtk::PolicyType::Never);
+    side.set_child(Some(&list));
+    side.set_size_request(220, -1);
+    let paned = gtk::Paned::new(gtk::Orientation::Horizontal);
+    paned.set_start_child(Some(&side));
+    paned.set_end_child(Some(stack));
+    paned.set_resize_start_child(false);
+    paned.set_shrink_start_child(false);
+    win.set_child(Some(&paned));
+    let first = if stack.child_by_name(first).is_some() { first } else { "general" };
+    stack.set_visible_child_name(first);
+    // 第一页：notify 不一定触发（同名），直接构造并选中
+    if let Some(i) = builders.iter().position(|(id, _)| id == first) {
+        list.select_row(list.row_at_index(i as i32).as_ref());
+    }
+    if let Some(sw) = stack.visible_child().and_downcast::<gtk::ScrolledWindow>() {
+        if sw.child().is_none() {
+            if let Some((_, build)) = builders.iter().find(|(id, _)| id == first) {
+                let clamp = util::vbox(0);
+                clamp.set_margin_start(24);
+                clamp.set_margin_end(24);
+                clamp.set_margin_top(18);
+                clamp.set_margin_bottom(24);
+                clamp.append(&build());
+                sw.set_child(Some(&clamp));
+            }
+        }
+    }
 }
 
 /// 自测：打开设置窗口并返回它（逐页截图用）。
@@ -104,21 +274,35 @@ pub fn window_for_selftest() -> Option<(gtk::Window, gtk::Stack)> {
     WINDOW.with(|w| w.borrow().clone())
 }
 
-fn section(title: &str) -> gtk::Label {
+/// 页面里的小节标题。
+pub fn section(title: &str) -> gtk::Label {
     let l = util::heading(title);
     l.add_css_class("lemi-title");
     l.set_margin_bottom(6);
     l
 }
 
-fn group() -> util::FormGrid {
+/// 小节标题右边带「i」说明气泡。
+pub fn section_tip(title: &str, tip: &str) -> gtk::Box {
+    let row = util::hbox(6);
+    let l = section(title);
+    row.append(&l);
+    let t = util::info_tip(tip);
+    t.set_valign(gtk::Align::Start);
+    t.set_margin_top(2);
+    row.append(&t);
+    row
+}
+
+/// 一组「标签 + 控件」的表单。
+pub fn group() -> util::FormGrid {
     let g = util::FormGrid::new();
     g.grid.set_margin_bottom(18);
     g
 }
 
 /// 当前服务器 / 工作空间（个人与空间页面作用的对象）。
-fn current() -> Option<(String, String, String)> {
+pub fn current() -> Option<(String, String, String)> {
     let (s, w) = ctx().current_workspace()?;
     Some((s.id.clone(), w.id.clone(), s.display_name()))
 }
@@ -183,16 +367,14 @@ fn page_general() -> gtk::Box {
     } else {
         quit_r.set_active(true);
     }
-    close_box.append(&quit_r);
-    let qd = util::muted(&tr("settings.close.quit_desc"));
-    qd.add_css_class("lemi-small");
-    qd.set_margin_start(26);
-    close_box.append(&qd);
-    close_box.append(&tray_r);
-    let td = util::muted(&if tray_ok { tr("settings.close.tray_desc") } else { tr("settings.close.tray_unsupported") });
-    td.add_css_class("lemi-small");
-    td.set_margin_start(26);
-    close_box.append(&td);
+    let quit_row = util::hbox(4);
+    quit_row.append(&quit_r);
+    quit_row.append(&util::info_tip(&tr("settings.close.quit_desc")));
+    close_box.append(&quit_row);
+    let tray_row = util::hbox(4);
+    tray_row.append(&tray_r);
+    tray_row.append(&util::info_tip(&if tray_ok { tr("settings.close.tray_desc") } else { tr("settings.close.tray_unsupported") }));
+    close_box.append(&tray_row);
     tray_r.set_sensitive(tray_ok);
     g.add(&tr("settings.close.title"), "", &close_box);
     let switch = |on: bool| {
@@ -316,8 +498,7 @@ pub fn toggle_service() {
 
 fn page_service() -> gtk::Box {
     let root = util::vbox(8);
-    root.append(&section(&tr("service.title")));
-    root.append(&util::muted(&tr("service.desc")));
+    root.append(&section_tip(&tr("service.title"), &tr("service.desc")));
     let body = util::vbox(8);
     root.append(&body);
     let render: Rc<dyn Fn()> = {
@@ -456,8 +637,7 @@ fn render_service(body: &gtk::Box) {
     }
     // 建管理员
     if !svc.get("admin_exists").and_then(Value::as_bool).unwrap_or(true) {
-        body.append(&section(&tr("service.admin_title")));
-        body.append(&util::muted(&tr("service.admin_desc")));
+        body.append(&section_tip(&tr("service.admin_title"), &tr("service.admin_desc")));
         let g = group();
         let user = util::entry("", "");
         let pw = util::password_entry("");
@@ -602,7 +782,7 @@ fn page_security() -> gtk::Box {
     root.append(&section(&tr("settings.security")));
     root.append(&util::muted(&sname));
     if server == "local" {
-        root.append(&util::message_box("info", &tr("linux.settings.localNoLogin")));
+        root.append(&util::message_box("info", &tr("client.prefs.local_owner")));
     } else {
         // 改口令
         root.append(&util::heading(&tr("settings.changePassword")));
@@ -671,8 +851,7 @@ fn page_security() -> gtk::Box {
         }
     }
     // 登录设备
-    root.append(&util::heading(&tr("settings.sessions")));
-    root.append(&util::muted(&tr("settings.sessionsHint")));
+    root.append(&section_tip(&tr("settings.sessions"), &tr("settings.sessionsHint")));
     let list = util::vbox(4);
     root.append(&list);
     let load: Rc<dyn Fn()> = {
@@ -812,8 +991,7 @@ fn page_workspace() -> gtk::Box {
             });
         });
     }
-    root.append(&section(&tr("settings.wsNew")));
-    root.append(&util::muted(&tr("settings.wsNewHint")));
+    root.append(&section_tip(&tr("settings.wsNew"), &tr("settings.wsNewHint")));
     let nrow = util::hbox(6);
     let nname = util::entry("", &tr("common.name"));
     nname.set_hexpand(true);
@@ -843,8 +1021,7 @@ fn page_workspace() -> gtk::Box {
         });
     }
     if info.rank() >= 4 {
-        root.append(&section(&tr("settings.wsDelete")));
-        root.append(&util::muted(&tr("settings.wsDeleteHint")));
+        root.append(&section_tip(&tr("settings.wsDelete"), &tr("settings.wsDeleteHint")));
         let del = util::danger_button(&tr("settings.wsDelete"));
         del.set_halign(gtk::Align::Start);
         root.append(&del);
@@ -879,8 +1056,8 @@ fn page_workspace() -> gtk::Box {
 fn page_members() -> gtk::Box {
     let root = util::vbox(8);
     let Some((server, ws, sname)) = current() else { return root };
-    root.append(&section(&tr("settings.members")));
-    root.append(&util::muted(&format!("{sname} · {}", tr("settings.membersHint"))));
+    let _ = &sname;
+    root.append(&section_tip(&tr("settings.members"), &tr("settings.membersHint")));
     let my_rank = ctx().server(&server).and_then(|s| s.workspaces().into_iter().find(|w| w.id == ws)).map(|w| w.rank()).unwrap_or(0);
     let list = util::vbox(4);
     root.append(&list);
@@ -1002,4 +1179,15 @@ fn page_members() -> gtk::Box {
         });
     }
     root
+}
+
+// ---------- 关于（在线升级，§11.4） ----------
+
+fn page_about() -> gtk::Widget {
+    crate::features::about::page()
+}
+
+/// 自测：「关于」页。
+pub async fn selftest_about(rep: &mut crate::app::selftest::Report, env: &crate::app::selftest::Env) {
+    crate::features::about::selftest(rep, env).await;
 }

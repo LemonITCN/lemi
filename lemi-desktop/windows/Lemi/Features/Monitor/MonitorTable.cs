@@ -175,7 +175,7 @@ internal sealed class MonitorKvTable
         Table = new MonitorTable(new List<MonitorCol>
         {
             new("k", keyLabel, r => r.Str("k")),
-            new("v", L.T("win.monitor.value"), r => r.Str("v").Length == 0 ? MonitorFmt.None : r.Str("v")),
+            new("v", L.T("client.monitor.value"), r => r.Str("v").Length == 0 ? MonitorFmt.None : r.Str("v")),
         });
         Search = MonitorUi.Search(placeholder, () => Table.Render(true), 260);
         Table.RowKey = r => r.Str("k");

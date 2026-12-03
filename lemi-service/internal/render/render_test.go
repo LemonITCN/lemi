@@ -319,6 +319,32 @@ func TestEnvAndComplete(t *testing.T) {
 	}
 }
 
+// lang.classify 的原因按 lang 参数给出，缺省用 SetLang 记下的界面语言。
+func TestClassifyReasonLang(t *testing.T) {
+	defer SetLang("zh-CN")
+	reason := func(params map[string]any) string {
+		st := call(t, "lang.classify", params)["statements"].([]any)
+		return st[0].(map[string]any)["reason"].(string)
+	}
+	p := map[string]any{"language": "sql:mysql", "text": "DELETE FROM t"}
+	if r := reason(p); r != "没有 WHERE 条件，会影响整张表" {
+		t.Fatalf("缺省中文：%q", r)
+	}
+	SetLang("en-US")
+	if r := reason(p); r != "No WHERE clause; affects the whole table" {
+		t.Fatalf("SetLang 英文：%q", r)
+	}
+	p["lang"] = "zh-CN"
+	if r := reason(p); r != "没有 WHERE 条件，会影响整张表" {
+		t.Fatalf("参数优先：%q", r)
+	}
+	SetLang("fr") // 不认识的语言不改
+	delete(p, "lang")
+	if r := reason(p); r != "No WHERE clause; affects the whole table" {
+		t.Fatalf("不认识的语言应忽略：%q", r)
+	}
+}
+
 func TestGuard(t *testing.T) {
 	fn := guard("x.boom", func(context.Context, json.RawMessage) (any, error) { panic("boom") })
 	_, err := fn(context.Background(), nil)

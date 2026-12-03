@@ -19,7 +19,7 @@ internal static class Theme
             Text = "lm.text", Text2 = "lm.text2", Text3 = "lm.text3", Border = "lm.border", BorderStrong = "lm.borderStrong",
             Hover = "lm.hover", Pressed = "lm.pressed", Selection = "lm.selection", SelectionText = "lm.selectionText",
             Accent = "lm.accent", AccentText = "lm.accentText", AccentSoft = "lm.accentSoft", Focus = "lm.focus",
-            Danger = "lm.danger", DangerSoft = "lm.dangerSoft", Warning = "lm.warning", WarningSoft = "lm.warningSoft", Success = "lm.success", Info = "lm.info",
+            Danger = "lm.danger", DangerSoft = "lm.dangerSoft", Warning = "lm.warning", WarningSoft = "lm.warningSoft", Success = "lm.success", SuccessSoft = "lm.successSoft", Info = "lm.info",
             Prod = "lm.prod", CodeBg = "lm.codeBg", Scrim = "lm.scrim", ScrollThumb = "lm.scrollThumb", ScrollThumbHover = "lm.scrollThumbHover",
             UiFont = "lm.uiFont", MonoFont = "lm.monoFont", ZoomTransform = "lm.zoom";
     }
@@ -34,6 +34,12 @@ internal static class Theme
         ProdBorder, EnvTest, EnvDev, CodeBg;
 
     public static Color[] ChartSeries = Array.Empty<Color>();
+    /// <summary>监控曲线与健康检查延迟曲线的两色（§8.3 chart.monitor）</summary>
+    public static Color[] ChartMonitor = Array.Empty<Color>();
+    public static Color SuccessSoft;
+
+    /// <summary>颜色写成 #rrggbb / #rrggbbaa（组装图表 option 的 color 时用）</summary>
+    public static string Hex(Color c) => c.A == 255 ? $"#{c.R:x2}{c.G:x2}{c.B:x2}" : $"#{c.R:x2}{c.G:x2}{c.B:x2}{c.A:x2}";
     private static readonly Dictionary<string, Color> Raw = new(StringComparer.Ordinal);
 
     public static readonly FontFamily UiFont = new("Segoe UI, Microsoft YaHei UI, Microsoft YaHei, SimSun");
@@ -95,8 +101,10 @@ internal static class Theme
         Pressed = Colors2.WithAlpha(Text, dark ? 0.12 : 0.1);
         AccentText = Colors2.Luma(Accent) > 0.6 ? Color.FromRgb(0x1d, 0x22, 0x0a) : Colors.White;
         AccentSoft = Colors2.WithAlpha(Accent, dark ? 0.2 : 0.16);
-        DangerSoft = Colors2.WithAlpha(Danger, dark ? 0.16 : 0.1);
-        WarningSoft = Colors2.WithAlpha(Warning, dark ? 0.16 : 0.12);
+        // 状态浅底色：颜色表给了就用（§8.3 success_soft / danger_soft / warning_soft），否则按状态色派生
+        DangerSoft = Raw.TryGetValue("danger_soft", out var ds) ? ds : Colors2.WithAlpha(Danger, dark ? 0.16 : 0.1);
+        WarningSoft = Raw.TryGetValue("warning_soft", out var ws) ? ws : Colors2.WithAlpha(Warning, dark ? 0.16 : 0.12);
+        SuccessSoft = Raw.TryGetValue("success_soft", out var ss) ? ss : Colors2.WithAlpha(Success, dark ? 0.14 : 0.12);
         GridLine = Colors2.Mix(border, Bg, dark ? 0.25 : 0.35);
         GridHeader = BgAlt;
         CodeBg = Colors2.WithAlpha(Text2, dark ? 0.16 : 0.09);
@@ -106,6 +114,11 @@ internal static class Theme
         else if (palette?.Obj("chart")?.Arr("series") is { } arr2) series.AddRange(arr2.Select(x => Colors2.Parse(Json.AsString(x))));
         if (series.Count == 0) series.AddRange(new[] { "#5470c6", "#91cc75", "#fac858", "#ee6666", "#73c0de", "#3ba272", "#fc8452", "#9a60b4", "#ea7ccc" }.Select(x => Colors2.Parse(x)));
         ChartSeries = series.ToArray();
+        // 监控曲线与健康检查延迟曲线的主色、次色（chart.monitor，两色数组），组装这两类图表时放进 option 的 color
+        var monitor = new List<Color>();
+        if (palette?["chart.monitor"] is JArr mon) monitor.AddRange(mon.Select(x => Colors2.Parse(Json.AsString(x))));
+        if (monitor.Count < 2) monitor = new List<Color> { Colors2.Parse(dark ? "#3987e5" : "#2a78d6"), Colors2.Parse(dark ? "#d95926" : "#eb6834") };
+        ChartMonitor = monitor.ToArray();
         PenCache.Clear();
         UpdateResources();
         Changed.Notify();
@@ -213,6 +226,7 @@ internal static class Theme
         S(K.DangerSoft, DangerSoft);
         S(K.Warning, Warning);
         S(K.WarningSoft, WarningSoft);
+        S(K.SuccessSoft, SuccessSoft);
         S(K.Success, Success);
         S(K.Info, Info);
         S(K.Prod, ProdBorder);

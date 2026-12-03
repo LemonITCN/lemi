@@ -9,6 +9,10 @@ namespace Lemi;
 /// <summary>
 /// 查询控制台（spec §8、网页版 modules/console）：编辑器 + 服务端会话（手动事务、取消、续取）+ 多结果标签；
 /// 执行全部 / 当前语句 / 选中内容、EXPLAIN 树、历史与收藏、打开 / 保存 .sql 文件；结果是单表且带键时可直接改。
+/// 非关系库（docs/drivers.md §4）：文档结果（model = document）可切换「表格 / JSON / 树」（默认视图取 LanguageSpec.DocView），
+/// kind=doc 的命令结果用 JSON 查看器、kind=text 显示文本；行菜单有「查看整篇文档」与驱动追加的项。
+/// 有 catalog 层（PostgreSQL）且连接设置了「显示全部数据库」时有数据库下拉，换数据库开新会话（有未提交的事务先确认）。
+/// 执行前按 lang.classify 分类：禁止的语句一律不执行；危险语句 SQL 在生产库确认，其他语言在任何环境都确认（网页版 LanguageSpec.danger）。
 /// </summary>
 internal sealed class ConsoleTab : TabPage
 {
@@ -35,6 +39,12 @@ internal sealed class ConsoleTab : TabPage
     private DataGridView? grid;
     private int gridChanges;
     private readonly List<string> dbs = new();
+    /// <summary>可切换的数据库（catalog）；只有 PostgreSQL 设置了「显示全部数据库」时有</summary>
+    private readonly List<string> catalogs = new();
+    /// <summary>会话所在的数据库（catalog 为空时由服务端给出默认数据库的名字）</summary>
+    private string sessionCatalog = "";
+    /// <summary>文档类结果的视图：table / json / tree（空 = 按语言的默认视图）</summary>
+    private string docView = "";
     private Region toolbar = null!, resultTabs = null!, statusBar = null!;
     private readonly Border resultBody = new();
     private Border drawer = null!;
@@ -43,7 +53,7 @@ internal sealed class ConsoleTab : TabPage
 
     protected override FrameworkElement Build()
     {
-        Editor = new SqlEditor(InitialSql, L.T("console.placeholder")) { Server = ServerId, ConnectionId = ConnectionId, Db = Db, Catalog = Catalog };
+        Editor = new SqlEditor(InitialSql, PlaceholderFor(AppState.Conn(ServerId, ConnectionId))) { Server = ServerId, ConnectionId = ConnectionId, Db = Db, Catalog = Catalog };
         savedText = FilePath.Length > 0 ? InitialSql : "";
         Editor.RunRequested += all => Ui.Run(() => Run(all));
         Editor.SaveRequested += () => { if (gridChanges > 0) Ui.Run(SubmitResult); else SaveFile(); };
@@ -108,6 +118,14 @@ internal sealed class ConsoleTab : TabPage
         return root;
     }
 
+    /// <summary>编辑器的占位：SQL 语言为写 SQL 的提示，其他语言带驱动描述里的示例写法</summary>
+    private static string PlaceholderFor(ConnInfo? c)
+    {
+        if (c == null || NavRules.IsSql(c)) return L.T("console.placeholder");
+        var ex = c.DriverInfo?.Console.Str("example") ?? "";
+        return ex.Length > 0 ? L.T("console.placeholderOther", "example", ex.Split('\n')[0]) : L.T("console.placeholderPlain");
+    }
+
     private async Task Init()
     {
         try
@@ -120,7 +138,17 @@ internal sealed class ConsoleTab : TabPage
             }
             await AppState.Drivers(ServerId);
             Editor.QueryLanguage = conn.Language;
-            if (Db.Length == 0) Db = conn.DefaultDb;
+            if (NavRules.HasCatalogs(conn))
+            {
+                // 有 catalog 层的驱动（PostgreSQL）里连接设置的 database 是数据库（catalog）而不是模式：误当作库传进来时清掉，
+                // 由会话给出当前模式
+                if (Catalog.Length == 0 && Db.Length > 0 && Db == conn.Params.Str("database"))
+                {
+                    Db = "";
+                    SetTitle(NavRules.ConsoleTitle(conn, Catalog, ""));
+                }
+            }
+            else if (Db.Length == 0) Db = conn.DefaultDb;
             Editor.Db = Db;
             toolbar.Refresh();
             Changed.Notify();
@@ -142,6 +170,20 @@ internal sealed class ConsoleTab : TabPage
         try
         {
             dbs.Clear();
+            if (NavRules.HasCatalogs(conn))
+            {
+                // 库下拉是当前数据库里的模式；连接设置了「显示全部数据库」时另有数据库下拉（对象树根层的 catalog 节点）
+                var d = await Core.Get(ServerId, $"/connections/{ConnectionId}/databases", Catalog.Length > 0 ? Json.O("catalog", Catalog) : null);
+                dbs.AddRange(d.ArrOrEmpty("databases").Objs().Select(x => x.Str("name")));
+                catalogs.Clear();
+                if (conn.Params.Bool("show_all_databases"))
+                {
+                    var root = await Core.Get(ServerId, $"/connections/{ConnectionId}/nav", Json.O("path", "[]"));
+                    catalogs.AddRange(root.ArrOrEmpty("nodes").Objs().Where(n => n.Str("kind") == "catalog").Select(n => n.ObjOrEmpty("ref").Str("catalog", n.Str("name"))));
+                }
+                toolbar.Invalidate();
+                return;
+            }
             JObj r;
             try { r = await Core.Get(ServerId, $"/connections/{ConnectionId}/nav", Json.O("path", "[]")); }
             catch (CoreError e) when (e.Status == 404)
@@ -168,8 +210,41 @@ internal sealed class ConsoleTab : TabPage
         sidGen = Core.Generation;
         readOnly = r.Bool("read_only");
         inTx = false;
-        if (r.Str("database").Length > 0 && Db.Length == 0) Db = r.Str("database");
+        sessionCatalog = r.Str("catalog");
+        if (r.Str("database").Length > 0 && Db.Length == 0)
+        {
+            Db = r.Str("database");
+            Editor.Db = Db;
+        }
         toolbar.Invalidate();
+    }
+
+    /// <summary>当前的数据库（catalog）：标签指定的，否则会话所在的默认数据库</summary>
+    private string CurrentCatalog => Catalog.Length > 0 ? Catalog : sessionCatalog.Length > 0 ? sessionCatalog : conn?.Params.Str("database") ?? "";
+
+    /// <summary>换数据库（catalog）：结束当前会话（未提交的事务先确认，结束会话会回滚），之后的语句在新数据库的会话里执行</summary>
+    private async Task SwitchCatalog(string cat)
+    {
+        if (conn == null || cat.Length == 0 || cat == CurrentCatalog) return;
+        if (inTx && !Dialogs.Confirm(L.T("console.switchCatalogTitle"), L.T("console.switchCatalogHint"), L.T("common.confirm"), true))
+        {
+            toolbar.Invalidate();
+            return;
+        }
+        var old = sid;
+        sid = "";
+        inTx = false;
+        if (old.Length > 0) _ = Core.Delete(ServerId, $"/sessions/{old}").ContinueWith(_ => { }, TaskScheduler.Default);
+        Catalog = cat;
+        Db = "";
+        Editor.Catalog = cat;
+        Editor.Db = "";
+        toolbar.Invalidate();
+        await LoadDatabases();
+        try { await OpenSession(); }
+        catch (Exception e) { Toast.Error(e); }
+        SetTitle(NavRules.ConsoleTitle(conn, Catalog, Db));
+        Workbench.Current?.Persist();
     }
 
     private async Task<JObj> WithSession(Func<Task<JObj>> fn)
@@ -202,16 +277,57 @@ internal sealed class ConsoleTab : TabPage
         }
         else (sql, start, end) = await Editor.RunTarget(all);
         if (sql.Trim().Length == 0) return null;
-        // 语句切分与分类（结果与编辑器位置对应；生产库的危险语句先确认，§8.8 lang.classify）
+        // 语句切分与分类（结果与编辑器位置对应，§8.8 lang.classify）：禁止的语句一律不执行；危险语句 SQL 在生产库确认，
+        // 其他语言（删库、删集合、删索引、FLUSHALL…）在任何环境都确认（网页版 LanguageSpec.danger）
         stmtRanges = new List<(int, int)>();
         try
         {
             var cl = await Core.Obj("lang.classify", Json.O("language", Editor.QueryLanguage, "text", sql));
             var stmts = cl.ArrOrEmpty("statements").Objs().ToList();
             foreach (var st in stmts) stmtRanges.Add((st.Int("start"), st.Int("end")));
-            if (conn.IsProd && stmts.FirstOrDefault(st => st.Bool("dangerous")) is { } danger
-                && !Dialogs.Confirm(L.T("console.prodDanger"), L.T("console.prodDangerHint", "name", conn.Name) + (danger.Str("reason").Length > 0 ? "\n\n" + danger.Str("reason") : ""),
-                    L.T("console.runAnyway"), true)) return null;
+            if (stmts.FirstOrDefault(st => st.Bool("forbidden")) is { } bad)
+            {
+                // 不发给服务器（服务端也会拒绝）：结果区显示原因，编辑器标出这一条
+                var s0 = Math.Max(0, Math.Min(sql.Length, bad.Int("start")));
+                var e0 = Math.Max(s0, Math.Min(sql.Length, bad.Int("end", sql.Length)));
+                runOffset = sqlOverride != null ? -1 : start;
+                stmtRanges = new List<(int, int)> { (s0, e0) };
+                explain = null;
+                results = new List<JObj>
+                {
+                    Json.O("statement", sql.Substring(s0, e0 - s0), "kind", "error", "error", L.T("win.console.forbidden", "reason", bad.Str("reason", bad.Str("keyword"))),
+                        "affected", 0, "duration_ms", 0),
+                };
+                activeResult = 0;
+                MarkErrors();
+                ShowResult();
+                toolbar.Invalidate();
+                resultTabs.Invalidate();
+                statusBar.Invalidate();
+                return results;
+            }
+            var dangerous = stmts.Where(st => st.Bool("dangerous")).ToList();
+            var reasonList = dangerous.Select(st => st.Str("reason", st.Str("keyword"))).ToList();
+            var sqlLang = NavRules.IsSql(conn);
+            // 驱动登记的确认规则（网页版 LanguageSpec.danger）：核心分类没标危险、网页版要确认的也确认
+            var hook = sqlLang ? null : DriverUi.Language(Editor.QueryLanguage)?.Danger;
+            if (hook != null)
+                foreach (var st in stmts)
+                {
+                    var s0 = Math.Max(0, Math.Min(sql.Length, st.Int("start")));
+                    var e0 = Math.Max(s0, Math.Min(sql.Length, st.Int("end", sql.Length)));
+                    if (hook(sql.Substring(s0, e0 - s0)) is { Length: > 0 } why) reasonList.Add(why);
+                }
+            if (dangerous.Count > 0 || reasonList.Count > 0)
+            {
+                var reasons = string.Join(L.IsZh ? "；" : "; ", reasonList.Where(x => x.Length > 0).Distinct());
+                if (sqlLang)
+                {
+                    if (conn.IsProd && !Dialogs.Confirm(L.T("console.prodDanger"), L.T("console.prodDangerHint", "name", conn.Name) + (reasons.Length > 0 ? "\n\n" + reasons : ""),
+                            L.T("console.runAnyway"), true)) return null;
+                }
+                else if (!Dialogs.Confirm(L.T("console.dangerTitle"), L.T("console.dangerHint", "name", conn.Name, "reasons", reasons), L.T("console.runAnyway"), true)) return null;
+            }
         }
         catch (Exception e)
         {
@@ -233,7 +349,7 @@ internal sealed class ConsoleTab : TabPage
             results = r.ArrOrEmpty("results").Objs().ToList();
             inTx = r.Bool("in_tx");
             if (r.Str("database").Length > 0 && r.Str("database") != Db) SetDb(r.Str("database"), false);
-            activeResult = Math.Max(0, results.FindIndex(x => x.Str("kind") is "rows" or "error" or "doc"));
+            activeResult = Math.Max(0, results.FindIndex(x => x.Str("kind") is "rows" or "error" or "doc" or "text"));
             // DDL 成功后让补全缓存失效
             if (results.Any(x => x.Str("kind") == "exec" && x.ObjOrEmpty("class").Str("kind") is "ddl"))
                 _ = Core.Call("lang.invalidate", Json.O("server", ServerId, "connection_id", ConnectionId)).ContinueWith(_ => { }, TaskScheduler.Default);
@@ -284,7 +400,9 @@ internal sealed class ConsoleTab : TabPage
             var rows = r.ArrOrEmpty("rows");
             foreach (var row in m.ArrOrEmpty("rows")) rows.Add(row);
             r["has_more"] = m.Bool("has_more");
-            grid?.AppendRows(m.ArrOrEmpty("rows").Select(x => (x as JArr)?.ToArray() ?? Array.Empty<object?>()));
+            // 文档结果的 JSON / 树视图：整个重画；表格视图追加行
+            if (IsDocRows(r) && DocViewMode != "table") ShowResult();
+            else grid?.AppendRows(m.ArrOrEmpty("rows").Select(x => (x as JArr)?.ToArray() ?? Array.Empty<object?>()));
             statusBar.Invalidate();
         }
         catch (Exception e) { Toast.Error(e); }
@@ -308,7 +426,7 @@ internal sealed class ConsoleTab : TabPage
     {
         Db = db;
         Editor.Db = db;
-        SetTitle((conn?.Name ?? Title.Split('·')[0].Trim()) + (db.Length > 0 && !(conn?.Driver == "sqlite" && db == "main") ? " · " + db : ""));
+        SetTitle(conn != null ? NavRules.ConsoleTitle(conn, Catalog, db) : Title.Split('·')[0].Trim() + (db.Length > 0 ? " · " + db : ""));
         toolbar.Invalidate();
         if (callServer && sid.Length > 0)
             Ui.Run(async () =>
@@ -328,10 +446,19 @@ internal sealed class ConsoleTab : TabPage
         try
         {
             var changes = await GridSubmit.Changes(grid, ed.Str("db"), ed.Str("table"));
-            var a = await Core.Post(ServerId, $"/connections/{ConnectionId}/data/apply", Json.O("db", ed.Str("db"), "table", ed.Str("table"), "key", Json.A(grid.Model.KeyCols), "changes", changes, "session", sid));
+            var body = Json.O("db", ed.Str("db"), "table", ed.Str("table"), "key", Json.A(grid.Model.KeyCols), "changes", changes, "session", sid);
+            if (Catalog.Length > 0) body["catalog"] = Catalog;
+            var a = await Core.Post(ServerId, $"/connections/{ConnectionId}/data/apply", body);
             if (a.Int("failed_at", -1) >= 0)
             {
-                Toast.Error(L.T("table.applyFailed", "n", a.Int("failed_at") + 1, "err", a.Str("error")));
+                // 非关系库不能保证在同一事务里（atomic = false）：前面几处已生效时重新执行查询显示真实数据
+                var atomic = !a.Has("atomic") || a.Bool("atomic");
+                if (!atomic && a.Int("applied") > 0)
+                {
+                    Toast.Error(L.T("table.applyFailedPartial", "n", a.Int("failed_at") + 1, "applied", a.Int("applied"), "err", a.Str("error")));
+                    await Run(false, r.Str("statement"));
+                }
+                else Toast.Error(L.T(atomic ? "table.applyFailed" : "table.applyFailedNone", "n", a.Int("failed_at") + 1, "err", a.Str("error")));
                 return;
             }
             Toast.Success(L.T("table.applied", "n", a.Int("applied")));
@@ -358,9 +485,17 @@ internal sealed class ConsoleTab : TabPage
     {
         var cols = r.ArrOrEmpty("columns").Objs().Select(c => (object?)c.Str("name")).ToList();
         var rows = r.ArrOrEmpty("rows");
-        return Json.O("kind", r.Str("kind"), "statement", r.Str("statement"), "columns", new JArr(cols), "rows_loaded", rows.Count, "affected", r.Num("affected"),
+        var o = Json.O("kind", r.Str("kind"), "statement", r.Str("statement"), "columns", new JArr(cols), "rows_loaded", rows.Count, "affected", r.Num("affected"),
             "error", r.Str("error").Length > 0 ? r.Str("error") : null, "duration_ms", r.Num("duration_ms"),
             "sample", new JArr(rows.Take(sample).Select(x => (object?)new JArr(((x as JArr) ?? new JArr()).Select(v => (object?)GridModel.Plain(v, "NULL", 500))))));
+        // 非关系库的命令结果：文本回复与 JSON（截到 4000 个字符）
+        if (r.Str("kind") == "text") o["text"] = r.Str("text");
+        if (r.Str("kind") == "doc")
+        {
+            var doc = Json.Stringify(r["doc"]);
+            o["doc"] = doc.Length > 4000 ? doc.Substring(0, 4000) + "…" : doc;
+        }
+        return o;
     }
 
     public override JObj ReadState(int maxRows)
@@ -378,6 +513,11 @@ internal sealed class ConsoleTab : TabPage
         }
         st["total_loaded"] = results.Sum(r => r.ArrOrEmpty("rows").Count);
         if (grid != null) st["selection"] = grid.SelectionJson(maxRows);
+        if (conn != null && !NavRules.Relational(conn))
+        {
+            st["language"] = Editor?.QueryLanguage ?? conn.Language;
+            if (Catalog.Length > 0) st["catalog"] = Catalog;
+        }
         return st;
     }
 
@@ -394,10 +534,21 @@ internal sealed class ConsoleTab : TabPage
         if (conn?.DriverInfo?.SupportsExplain != false) items.Add(K.IconButton("explain", L.T("console.explain"), () => Ui.Run(Explain)));
         items.Add(K.IconButton("format", L.T("console.format"), () => Ui.Run(Editor.Format)));
         items.Add(K.VLine());
+        // 数据库（catalog）下拉：PostgreSQL 设置了「显示全部数据库」时，换数据库会开新的会话
+        if (catalogs.Count > 1)
+        {
+            var cur = CurrentCatalog;
+            var opts = catalogs.Select(x => (x, x)).ToList();
+            var cb = K.Combo(opts, cur, v => Ui.Run(() => SwitchCatalog(v)), 120);
+            cb.MaxWidth = 200;
+            K.Tip(cb, L.T("console.catalog"));
+            items.Add(cb);
+        }
         if (dbs.Count > 1 || dbs.Count == 1 && dbs[0] != Db)
         {
             var opts = new List<(string, string)> { ("", L.T("console.noDb")) };
-            opts.AddRange(dbs.Select(d => (d, d)));
+            // 库的显示名按驱动（Redis 的 0 显示为 db0）
+            opts.AddRange(dbs.Select(d => (d, conn != null ? NavRules.DbLabel(conn, d) : d)));
             var cb = K.Combo(opts, Db, v => SetDb(v), 140);
             cb.MaxWidth = 220;
             K.Tip(cb, L.T("win.console.database"));
@@ -450,12 +601,13 @@ internal sealed class ConsoleTab : TabPage
                 var k = r.Str("kind");
                 var label = k switch
                 {
-                    "rows" or "doc" => L.T("console.result") + " " + (i + 1),
+                    "rows" or "doc" or "text" => L.T("console.result") + " " + (i + 1),
                     "error" => L.T("console.error"),
                     _ => L.T("console.exec") + " " + (i + 1),
                 };
                 var idx = i;
-                items.Add(ResultTab(label, k == "rows" ? "table" : k == "error" ? "error" : k == "doc" ? "code" : "check", i == activeResult, k == "error", () =>
+                var icon = k switch { "rows" => "table", "error" => "error", "doc" => "code", "text" => "text", _ => "check" };
+                items.Add(ResultTab(label, icon, i == activeResult, k == "error", () =>
                 {
                     if (grid != null && gridChanges > 0 && !Dialogs.Confirm(L.T("table.discardTitle"), L.T("table.discardHint", "n", gridChanges), L.T("table.discard"), true)) return;
                     activeResult = idx;
@@ -545,39 +697,62 @@ internal sealed class ConsoleTab : TabPage
         {
             case "rows":
             {
-                var g = new DataGridView { QueryLanguage = Editor.QueryLanguage };
-                var ed = r.ObjOrEmpty("editable");
-                var cols = r.ArrOrEmpty("columns").Objs().Select(GridColumn.From).ToList();
-                var rows = r.ArrOrEmpty("rows").Select(x => (x as JArr)?.ToArray() ?? Array.Empty<object?>()).ToList();
-                g.SetData(cols, rows, ed.Bool("ok") && conn?.CanWrite == true && !readOnly, ed.Strs("key"), ed.Str("table"), ed.Str("db"));
-                g.ChangesChanged += n =>
+                if (!IsDocRows(r))
                 {
-                    gridChanges = n;
-                    UpdateDirty();
+                    grid = BuildGrid(r);
+                    resultBody.Child = grid;
+                    break;
+                }
+                // 文档结果：表格 / JSON / 树
+                var mode = DocViewMode;
+                var seg = new Segmented(new[] { ("table", L.T("console.viewTable")), ("json", "JSON"), ("tree", L.T("console.viewTree")) }, mode);
+                seg.Changed += m =>
+                {
+                    if (grid != null && gridChanges > 0 && !Dialogs.Confirm(L.T("table.discardTitle"), L.T("table.discardHint", "n", gridChanges), L.T("table.discard"), true))
+                    {
+                        seg.Value = DocViewMode;
+                        return;
+                    }
+                    docView = m;
+                    Workbench.Current?.Persist();
+                    ShowResult();
                     statusBar.Invalidate();
                 };
-                g.SubmitRequested += () => Ui.Run(SubmitResult);
-                if (ed.Bool("ok"))
-                    g.LoadFull = async (row, col) =>
+                FrameworkElement content;
+                if (mode == "table")
+                {
+                    grid = BuildGrid(r);
+                    content = grid;
+                }
+                else
+                {
+                    var names = r.ArrOrEmpty("columns").Objs().Select(c => c.Str("name")).ToList();
+                    var docs = DocCells.RowsToDocs(names, r.ArrOrEmpty("rows").Select(x => (x as JArr)?.ToArray() ?? Array.Empty<object?>()));
+                    if (mode == "json")
                     {
-                        var key = new JObj();
-                        foreach (var k in g.Model.KeyCols)
-                        {
-                            var i = g.Model.Columns.FindIndex(c => c.EditName == k);
-                            key[k] = i >= 0 ? g.Model.Original(row, i) : null;
-                        }
-                        var v = await Core.Post(ServerId, $"/connections/{ConnectionId}/data/cell", Json.O("db", ed.Str("db"), "table", ed.Str("table"), "column", g.Model.Columns[col].EditName, "key", key));
-                        return v["value"];
-                    };
-                grid = g;
-                resultBody.Child = g;
+                        var ed = new SqlEditor(Json.Pretty(docs)) { QueryLanguage = "json" };
+                        ed.Editor.IsReadOnly = true;
+                        content = ed;
+                    }
+                    else content = new JsonTreeView(docs, 0);
+                }
+                var bar = K.Box(K.Row(8, seg), TK.Bg, 0, TK.Border, new Thickness(8, 5, 8, 5), new Thickness(0, 0, 0, 1));
+                var host = new Grid();
+                host.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                host.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+                host.Children.Add(bar);
+                Grid.SetRow(content, 1);
+                host.Children.Add(content);
+                resultBody.Child = host;
                 break;
             }
             case "doc":
+                // 命令返回的 JSON（Mongo 命令结果、ES 响应、Redis 复杂回复）：树 / 文本
+                resultBody.Child = new JsonDocView(r["doc"], DocViewMode == "json" ? "text" : "tree");
+                break;
             case "text":
             {
-                var text = r.Str("kind") == "doc" ? Json.Pretty(r["doc"]) : r.Str("text");
-                var tb = K.Selectable(text, 12.5, TK.Text, mono: true, wrap: false);
+                var tb = K.Selectable(r.Str("text"), 12.5, TK.Text, mono: true, wrap: false);
                 tb.Margin = new Thickness(12, 10, 12, 10);
                 resultBody.Child = K.Scroll(tb, true);
                 break;
@@ -592,6 +767,100 @@ internal sealed class ConsoleTab : TabPage
                 break;
             }
         }
+    }
+
+    // ================= 文档结果 =================
+
+    /// <summary>行来自文档（model = document）：可切换「表格 / JSON / 树」</summary>
+    private static bool IsDocRows(JObj r) => r.Str("kind") == "rows" && r.Str("model") == "document";
+
+    /// <summary>文档结果的视图：标签记住的选择，否则按语言的默认视图（mongo、es 为 json）</summary>
+    private string DocViewMode => docView.Length > 0 ? docView : DriverUi.Language(Editor?.QueryLanguage ?? conn?.Language ?? "")?.DocView is { Length: > 0 } v ? v : "table";
+
+    /// <summary>服务端只认当前结果集（最后一个返回行的结果）：整篇文档只能取这个结果里的行</summary>
+    private int LastRowsResult => results.FindLastIndex(x => x.Str("kind") == "rows");
+
+    /// <summary>表格的数据模型：结果标明了就按结果，否则关系库为 relational、其余按连接的模型</summary>
+    private string GridModelOf(JObj r) => r.Str("model") is { Length: > 0 } m ? m : NavRules.ModelOf(conn);
+
+    private DataGridView BuildGrid(JObj r)
+    {
+        var g = new DataGridView { QueryLanguage = Editor.QueryLanguage, DataModel = GridModelOf(r) };
+        var ed = r.ObjOrEmpty("editable");
+        var cols = r.ArrOrEmpty("columns").Objs().Select(GridColumn.From).ToList();
+        var rows = r.ArrOrEmpty("rows").Select(x => (x as JArr)?.ToArray() ?? Array.Empty<object?>()).ToList();
+        g.SetData(cols, rows, ed.Bool("ok") && conn?.CanWrite == true && !readOnly, ed.Strs("key"), ed.Str("table"), ed.Str("db"));
+        g.ChangesChanged += n =>
+        {
+            gridChanges = n;
+            UpdateDirty();
+            statusBar.Invalidate();
+        };
+        g.SubmitRequested += () => Ui.Run(SubmitResult);
+        if (ed.Bool("ok"))
+            g.LoadFull = async (row, col) =>
+            {
+                var key = new JObj();
+                foreach (var k in g.Model.KeyCols)
+                {
+                    var i = g.Model.Columns.FindIndex(c => c.EditName == k);
+                    key[k] = i >= 0 ? g.Model.Original(row, i) : null;
+                }
+                var body = Json.O("db", ed.Str("db"), "table", ed.Str("table"), "column", g.Model.Columns[col].EditName, "key", key);
+                if (Catalog.Length > 0) body["catalog"] = Catalog;
+                var v = await Core.Post(ServerId, $"/connections/{ConnectionId}/data/cell", body);
+                return v["value"];
+            };
+        // 非关系库：行菜单有「查看整篇文档」与驱动追加的项
+        if (conn != null && !NavRules.Relational(conn)) g.ExtraMenu = (row, _) => DocRowMenu(r, row);
+        return g;
+    }
+
+    private IEnumerable<MenuSpec?> DocRowMenu(JObj r, int row)
+    {
+        var items = new List<MenuSpec?>();
+        var rows = r.ArrOrEmpty("rows");
+        if (conn == null || row < 0 || row >= rows.Count) return items;
+        var idx = results.IndexOf(r);
+        var current = idx >= 0 && idx == LastRowsResult;
+        if (IsDocRows(r) && current) items.Add(new MenuSpec(L.T("console.viewDocument"), () => Ui.Run(() => ShowDocument(row)), "code"));
+        if (DriverUi.For(conn)?.RowMenu is { } hook)
+        {
+            var ed = r.ObjOrEmpty("editable");
+            var cols = r.ArrOrEmpty("columns").Objs().Select(c => c.Str("name")).ToList();
+            var cells = (rows[row] as JArr) ?? new JArr();
+            var dict = new Dictionary<string, object?>(StringComparer.Ordinal);
+            for (var i = 0; i < cols.Count; i++) dict[cols[i]] = i < cells.Count ? cells[i] : null;
+            var statement = r.Str("statement");
+            var ctx = new RowContext
+            {
+                Conn = conn, Db = ed.Str("db", Db), Table = ed.Str("table"), Catalog = Catalog, Row = dict, KeyCols = ed.Strs("key"),
+                Editable = ed.Bool("ok") && conn.CanWrite && !readOnly,
+                FullDocument = () => current ? FetchDocument(row) : Task.FromResult<JObj?>(null),
+                Reload = () => Ui.Run(() => Run(false, statement)),
+            };
+            try { items.AddRange(hook(ctx)); }
+            catch (Exception e) { Log.Error("驱动行菜单出错：" + e.Message); }
+        }
+        return items;
+    }
+
+    /// <summary>当前结果集第 row 行的整篇文档（GET /sessions/{sid}/document?row=，顶层值按单元格编码）</summary>
+    private async Task<JObj?> FetchDocument(int row)
+    {
+        if (sid.Length == 0) return null;
+        var r = await Core.Get(ServerId, $"/sessions/{sid}/document", Json.O("row", row.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        return r["document"] as JObj ?? (r.Has("document") ? Json.O("value", r["document"]) : null);
+    }
+
+    private async Task ShowDocument(int row)
+    {
+        try
+        {
+            var doc = await FetchDocument(row);
+            JsonDocView.ShowDialog(L.T("console.document"), DocCells.CellsToDoc(doc));
+        }
+        catch (Exception e) { Toast.Error(e); }
     }
 
     private static FrameworkElement Message(string text, bool error, string statement = "")
@@ -817,6 +1086,7 @@ internal sealed class ConsoleTab : TabPage
         o["split"] = split;
         o["file"] = FilePath;
         o["bom"] = FileBom;
+        if (docView.Length > 0) o["doc_view"] = docView;
         return o;
     }
 
@@ -826,13 +1096,14 @@ internal sealed class ConsoleTab : TabPage
         split = Math.Max(0.15, Math.Min(0.85, o.Num("split", 0.5)));
         FilePath = o.Str("file");
         FileBom = o.Bool("bom");
+        docView = o.Str("doc_view");
     }
 
-    public override string? Pending => inTx ? L.T("win.quit.tx") : gridChanges > 0 ? L.T("table.pending", "n", gridChanges) : null;
+    public override string? Pending => inTx ? L.T("client.console.pending_tx_short") : gridChanges > 0 ? L.T("table.pending", "n", gridChanges) : null;
 
     public override bool ConfirmClose()
     {
-        if (inTx && !Dialogs.Confirm(L.T("win.console.closeTxTitle"), L.T("win.console.closeTxHint"), L.T("console.rollback"), true)) return false;
+        if (inTx && !Dialogs.Confirm(L.T("client.console.close_tx_title"), L.T("client.console.close_tx_hint"), L.T("console.rollback"), true)) return false;
         if (gridChanges > 0 && !Dialogs.Confirm(L.T("table.discardTitle"), L.T("table.discardHint", "n", gridChanges), L.T("table.discard"), true)) return false;
         if (FilePath.Length > 0 && Editor != null && Editor.Text != savedText && !Dialogs.Confirm(L.T("win.console.unsavedTitle"), L.T("win.console.unsavedHint", "name", IOPath.GetFileName(FilePath)), L.T("table.discard"), true)) return false;
         return true;

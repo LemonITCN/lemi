@@ -131,6 +131,7 @@ func (c *Core) mHello(ctx context.Context, p json.RawMessage) (any, error) {
 	if c.opts.SetEnv != nil {
 		c.opts.SetEnv(theme, in.Metrics)
 	}
+	c.pushLang()
 	if _, err := c.kernelReady(ctx, true); err != nil {
 		return nil, err
 	}
@@ -193,7 +194,11 @@ func (c *Core) mSettingsSet(ctx context.Context, p json.RawMessage) (any, error)
 	if err := bind(p, &patch); err != nil {
 		return nil, err
 	}
-	return c.client.setSettings(patch, c.uiName())
+	out, err := c.client.setSettings(patch, c.uiName())
+	if err == nil {
+		c.pushLang() // 设置里可能改了界面语言
+	}
+	return out, err
 }
 
 // core.set_theme {theme, metrics?} → {}

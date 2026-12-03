@@ -100,7 +100,7 @@ internal sealed class AdminAuditPage : AdminPage
     {
         list.Refresh();
         Btn? export = null;
-        export = K.Button(L.T("win.admin.exportCsv"), () => Ui.Run(() => AdminUi.Busy(export!, Export)), "download");
+        export = K.Button(L.T("client.audit.export_csv"), () => Ui.Run(() => AdminUi.Busy(export!, Export)), "download");
         return K.Col(10,
             K.Row(8, K.Width(search, 220), sourceBox, actionBox, K.Spacer(),
                 K.IconButton("refresh", L.T("common.refresh"), () => Ui.Run(() => Fetch(false)), 15, 26),

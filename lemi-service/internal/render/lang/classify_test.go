@@ -3,6 +3,11 @@ package lang
 import (
 	"strings"
 	"testing"
+
+	// 各驱动在 init 里注册语言分类器（客户端核心的可执行文件里它们都在）
+	_ "github.com/LemonITCN/lemi/lemi-service/internal/driver/elasticsearch"
+	_ "github.com/LemonITCN/lemi/lemi-service/internal/driver/mongodb"
+	_ "github.com/LemonITCN/lemi/lemi-service/internal/driver/redis"
 )
 
 type wantClass struct {
@@ -15,7 +20,7 @@ type wantClass struct {
 
 func checkClasses(t *testing.T, language, text string, want []wantClass) []Class {
 	t.Helper()
-	got := Classify(language, text)
+	got := Classify(language, text, "zh-CN")
 	if len(got) != len(want) {
 		t.Fatalf("%s 语句数 %d，期望 %d：%+v", language, len(got), len(want), got)
 	}
@@ -23,6 +28,9 @@ func checkClasses(t *testing.T, language, text string, want []wantClass) []Class
 		g := got[i]
 		if g.Kind != w.kind || g.Keyword != w.keyword || g.ReadOnly != w.readOnly || g.Dangerous != w.dangerous || g.Forbidden != w.forbidden {
 			t.Errorf("%s 第 %d 条（%q）：%+v，期望 %+v", language, i+1, text[u16ToByte(text, g.Start):u16ToByte(text, g.End)], g, w)
+		}
+		if g.Dangerous && g.Reason == "" {
+			t.Errorf("%s 第 %d 条危险却没有原因", language, i+1)
 		}
 	}
 	return got
@@ -38,109 +46,127 @@ func TestClassifySQL(t *testing.T) {
 	if got[0].Start != 8 || got[0].End != 26 || !got[0].ReturnsRows || len(got[0].Tables) != 1 || got[0].Tables[0].Table != "用户" {
 		t.Fatalf("偏移与表引用（UTF-16）：%+v", got[0])
 	}
-	checkClasses(t, "sql:sqlite", "PRAGMA table_info(t); PRAGMA journal_mode = WAL; ATTACH 'x.db' AS x", []wantClass{
+	checkClasses(t, "sql:sqlite", "PRAGMA table_info(t); ATTACH 'x.db' AS x", []wantClass{
 		{"read", "PRAGMA", true, false, false},
-		{"admin", "PRAGMA", false, false, false},
 		{"admin", "ATTACH", false, true, false},
 	})
+	// PostgreSQL 走 internal/sqlclass 的规则：美元引号里的 DROP 不算，COPY … PROGRAM 一律禁止
+	pg := Classify("sql:postgres", "CREATE FUNCTION f() RETURNS int AS $$ BEGIN DROP TABLE x; RETURN 1; END $$ LANGUAGE plpgsql;\nCOPY t TO PROGRAM 'gzip > /tmp/t.gz';\nSELECT 1", "zh-CN")
+	if len(pg) != 3 || pg[0].Kind != "ddl" || pg[0].Dangerous || !pg[1].Forbidden || !pg[2].ReadOnly {
+		t.Fatalf("PostgreSQL：%+v", pg)
+	}
 }
 
-func TestClassifyPostgres(t *testing.T) {
-	src := `WITH gone AS (DELETE FROM logs WHERE ts < now() RETURNING *) SELECT count(*) FROM gone;
-SELECT * FROM t FOR UPDATE;
-CREATE FUNCTION f() RETURNS int AS $$ BEGIN DROP TABLE x; RETURN 1; END $$ LANGUAGE plpgsql;
-COPY t TO PROGRAM 'gzip > /tmp/t.gz';
-COPY t FROM STDIN;
-COPY (SELECT 1) TO STDOUT;
-VACUUM ANALYZE t;
-CREATE EXTENSION dblink;
-EXPLAIN ANALYZE DELETE FROM t;
-SELECT pg_read_file('/etc/passwd');
-SHOW search_path;
-TRUNCATE big;
-ALTER SYSTEM SET work_mem = '1GB'`
-	checkClasses(t, "sql:postgres", src, []wantClass{
-		{"dml", "WITH", false, false, false},
-		{"read", "SELECT", true, false, false},
-		{"ddl", "CREATE", false, false, false},
-		{"admin", "COPY", false, true, true},
-		{"dml", "COPY", false, false, false},
-		{"read", "COPY", true, false, false},
-		{"admin", "VACUUM", false, false, false},
-		{"admin", "CREATE", false, true, true},
-		{"dml", "EXPLAIN", false, false, false},
-		{"admin", "SELECT", false, true, true},
-		{"read", "SHOW", true, false, false},
-		{"ddl", "TRUNCATE", false, true, false},
-		{"admin", "ALTER", false, true, true},
-	})
-}
-
+// 与网页版 src/drivers/mongodb/danger.ts 对齐的危险判断（以服务端 mshell 分类器为准）。
 func TestClassifyMongo(t *testing.T) {
 	src := `db.users.find({age: {$gt: 18}}).sort({age: -1})
 db.users.insertOne({name: "张三"})
-db.users.aggregate([{$match: {}}, {$out: "x"}])
+db.users.dropIndex("age_1")
+db.users.renameCollection("people", true)
+db.users.renameCollection("people")
+db.killOp(1234)
+db.fsyncLock()
+rs.stepDown()
 db.getCollection("orders").deleteMany({})
 db.users.drop()
 db.runCommand({ping: 1})
 db.dropDatabase()
 show dbs
 db.users.find({$where: "this.a > 1"})
-db.createCollection("logs")
-db.runCommand({eval: "1"})`
+db.runCommand({dropUser: "bob"})
+db.adminCommand({renameCollection: "a.b", to: "a.c"})`
 	got := checkClasses(t, "mongo", src, []wantClass{
-		{"read", "find", true, false, false},
-		{"dml", "insertOne", false, false, false},
-		{"dml", "aggregate", false, false, false},
-		{"dml", "deleteMany", false, true, false},
-		{"ddl", "drop", false, true, false},
-		{"read", "runCommand:ping", true, false, false},
-		{"ddl", "dropDatabase", false, true, false},
-		{"read", "show dbs", true, false, false},
-		{"read", "find", true, true, false},
-		{"ddl", "createCollection", false, false, false},
-		{"admin", "runCommand:eval", false, true, true},
+		{"read", "FIND", true, false, false},
+		{"dml", "INSERTONE", false, false, false},
+		{"ddl", "DROPINDEX", false, true, false},
+		{"ddl", "RENAMECOLLECTION", false, true, false},
+		{"ddl", "RENAMECOLLECTION", false, false, false},
+		{"admin", "KILLOP", false, true, false},
+		{"admin", "FSYNCLOCK", false, true, false},
+		{"admin", "STEPDOWN", false, true, false},
+		{"dml", "DELETEMANY", false, true, false},
+		{"ddl", "DROP", false, true, false},
+		{"read", "PING", true, false, false},
+		{"ddl", "DROPDATABASE", false, true, false},
+		{"read", "SHOW", true, false, false},
+		{"read", "FIND", true, true, true},
+		{"admin", "DROPUSER", false, true, false},
+		{"ddl", "RENAMECOLLECTION", false, true, false},
 	})
-	if len(got[3].Tables) != 1 || got[3].Tables[0].Table != "orders" {
-		t.Fatalf("集合：%+v", got[3])
+	if len(got[8].Tables) != 1 || got[8].Tables[0].Table != "orders" || !got[11].Confirm {
+		t.Fatalf("集合与必须确认：%+v %+v", got[8], got[11])
 	}
 }
 
 func TestClassifyRedis(t *testing.T) {
-	src := "GET user:1\nset session:a 1 EX 60\nFLUSHALL\nSHUTDOWN NOSAVE\nCONFIG GET maxmemory\nCONFIG SET maxmemory 1gb\nMULTI\nSELECT 2\nMSET a 1 b 2\nKEYS *"
+	src := "GET user:1\nset session:a 1 EX 60\nFLUSHALL\nSHUTDOWN NOSAVE\nCONFIG GET maxmemory\nMSET a 1 b 2\nDEL a b c"
 	got := checkClasses(t, "redis", src, []wantClass{
 		{"read", "GET", true, false, false},
 		{"dml", "SET", false, false, false},
-		{"admin", "FLUSHALL", false, true, false},
+		{"dml", "FLUSHALL", false, true, false},
 		{"admin", "SHUTDOWN", false, true, true},
 		{"read", "CONFIG GET", true, false, false},
-		{"admin", "CONFIG SET", false, true, false},
-		{"tx", "MULTI", true, false, false},
-		{"session", "SELECT", true, false, false},
 		{"dml", "MSET", false, false, false},
-		{"read", "KEYS", true, true, false},
+		{"dml", "DEL", false, true, false},
 	})
-	if len(got[0].Tables) != 1 || got[0].Tables[0].Table != "user:1" || len(got[8].Tables) != 2 || got[8].Tables[1].Table != "b" {
-		t.Fatalf("键参数：%+v / %+v", got[0].Tables, got[8].Tables)
+	if len(got[0].Tables) != 1 || got[0].Tables[0].Table != "user:1" || got[6].Reason != "一次删除 3 个键" {
+		t.Fatalf("键参数与原因：%+v / %q", got[0].Tables, got[6].Reason)
+	}
+	if en := Classify("redis", "DEL a b c", "en"); en[0].Reason != "Deletes 3 keys at once" {
+		t.Fatalf("英文原因：%q", en[0].Reason)
 	}
 }
 
+// 与网页版 src/drivers/elasticsearch 的 dangerOf 对齐（以服务端分类器为准）。
 func TestClassifyES(t *testing.T) {
-	src := "GET _cat/indices\nPOST logs-*/_search\n{\"query\": {\"match_all\": {}}}\nPUT orders\n{\"mappings\": {}}\nDELETE orders\nPOST _bulk\n{\"index\": {}}\nPUT _cluster/settings\n{}\nPOST orders/_delete_by_query\n{\"query\": {\"match_all\": {}}}\nDELETE *"
+	src := "GET _cat/indices\nPOST logs-*/_search\n{\"query\": {\"match_all\": {}}}\nDELETE orders\nDELETE _data_stream/logs-app\nDELETE _index_template/tpl\n" +
+		"DELETE orders/_alias/current\nPOST orders/_delete_by_query\n{\"query\": {\"term\": {\"status\": \"old\"}}}\nPUT _snapshot/repo/snap1\n" +
+		"POST _snapshot/repo/snap1/_restore\nPOST _security/_query/api_key\n{}\nPUT _security/user/alice\n{\"password\": \"x\"}\nPUT _cluster/settings\n{}"
 	got := checkClasses(t, "es", src, []wantClass{
-		{"read", "GET _cat/indices", true, false, false},
-		{"read", "POST _search", true, false, false},
-		{"ddl", "PUT <index>", false, false, false},
-		{"ddl", "DELETE <index>", false, true, false},
-		{"dml", "POST _bulk", false, false, false},
-		{"admin", "PUT _cluster/settings", false, true, false},
-		{"dml", "POST _delete_by_query", false, true, false},
-		{"ddl", "DELETE <index>", false, true, false},
+		{"read", "GET _CAT/INDICES", true, false, false},
+		{"read", "POST _SEARCH", true, false, false},
+		{"ddl", "DELETE INDEX", false, true, false},
+		{"ddl", "DELETE _DATA_STREAM", false, true, false},
+		{"ddl", "DELETE _INDEX_TEMPLATE", false, true, false},
+		{"ddl", "DELETE _ALIAS", false, true, false},
+		{"dml", "POST _DELETE_BY_QUERY", false, true, false},
+		{"admin", "PUT _SNAPSHOT", false, true, false},
+		{"admin", "POST _SNAPSHOT/_RESTORE", false, true, false},
+		{"read", "POST _SECURITY/_QUERY", true, false, false},
+		{"admin", "PUT _SECURITY/USER", false, true, false},
+		{"admin", "PUT _CLUSTER/SETTINGS", false, true, false},
 	})
-	if len(got[1].Tables) != 1 || got[1].Tables[0].Table != "logs-*" || !strings.Contains(got[7].Reason, "全部") {
-		t.Fatalf("索引：%+v %+v", got[1], got[7])
+	if !got[2].Confirm || got[2].Reason != "删除索引（不可撤销）" {
+		t.Fatalf("删除索引：%+v", got[2])
 	}
-	if len(Classify("unknown", "x")) != 0 {
+	en := Classify("es", "DELETE orders/_alias/current", "en")
+	if len(en) != 1 || en[0].Reason != "Deletes an alias" {
+		t.Fatalf("英文原因：%+v", en)
+	}
+	if len(Classify("unknown", "x", "zh-CN")) != 0 {
 		t.Fatal("未知语言应返回空")
+	}
+}
+
+func TestReasonTemplates(t *testing.T) {
+	cases := map[string]string{
+		"不允许调用 pg_read_file：读取数据库服务器上的文件":  "Calling pg_read_file is not allowed: Reads a file on the database server",
+		"函数体或动态 SQL 里调用了禁止的函数：写数据库服务器上的文件": "A function body or dynamic SQL calls a forbidden function: Writes a file on the database server",
+		"不允许用 C 或不受信任的语言（plpython3u）创建函数":  "Creating functions in C or an untrusted language (plpython3u) is not allowed",
+		"批量操作里有没有过滤条件的 deleteMany":         "The bulk write contains a deleteMany without a filter",
+		"可在服务器上读写任意文件（dir）":                "Can read or write any file on the server (dir)",
+		"没有 WHERE 条件，会影响整张表":               "No WHERE clause; affects the whole table",
+		"服务端以后新加、这里还没有翻译的原因":               "服务端以后新加、这里还没有翻译的原因",
+	}
+	for zh, want := range cases {
+		if got := Reason(zh, "en"); got != want {
+			t.Errorf("%q → %q，期望 %q", zh, got, want)
+		}
+		if got := Reason(zh, "zh-CN"); got != zh {
+			t.Errorf("中文界面应原样：%q", got)
+		}
+	}
+	if strings.Contains(Reason("删除集合", "en"), "删除") {
+		t.Fatal("应翻成英文")
 	}
 }

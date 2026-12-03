@@ -32,6 +32,8 @@ internal enum RowState { None, Modified, Inserted, Deleted }
 /// <summary>
 /// 表格数据与本地改动（像 Excel 一样改，提交前都在本地）：原始行、单元格改动、新行、待删除行、撤销栈。
 /// 提交格式不在这里拼：交给核心 grid.changeset（核心不认识时退回本地按 spec §9.2 组装）。
+/// 非关系库的结果（DataModel 不是 relational）按文档处理（docs/drivers.md §4、§5）：列不需要来源标注、新行的空格子是
+/// 「没有这个字段」（$none）、原有行的键（_id）不能改。
 /// </summary>
 internal sealed class GridModel
 {
@@ -43,6 +45,11 @@ internal sealed class GridModel
     public bool Editable;
     public List<string> KeyCols = new();
     public string Db = "", Table = "";
+    /// <summary>数据模型：relational（默认）/ document / search / keyvalue</summary>
+    public string DataModel = "relational";
+
+    /// <summary>文档类结果（非关系库）</summary>
+    public bool DocMode => DataModel.Length > 0 && DataModel != "relational";
 
     private abstract record UndoOp;
     private sealed record CellUndo(int R, int C, bool Had, object? Prev) : UndoOp;
@@ -58,6 +65,14 @@ internal sealed class GridModel
     public int RowCount => Rows.Count + Added.Count;
 
     public static readonly JObj DefaultCell = Json.O("$default", true);
+    /// <summary>文档没有这个字段（文档类结果新行的空格子；作为修改值表示删掉这个字段）</summary>
+    public static readonly JObj NoneCell = Json.O("$none", true);
+
+    /// <summary>新行的空格子：关系库为 DEFAULT，文档为「没有这个字段」</summary>
+    public JObj BlankCell => DocMode ? NoneCell : DefaultCell;
+
+    /// <summary>新行里不写的值：DEFAULT；文档类结果另有「没有这个字段」</summary>
+    private bool SkipOnInsert(object? v) => v is JObj o && (o.Has("$default") || DocMode && o.Has("$none"));
 
     public void Reset(List<GridColumn> cols, List<object?[]> rows)
     {
@@ -108,10 +123,13 @@ internal sealed class GridModel
     {
         if (!Editable || c < 0 || c >= Columns.Count) return false;
         var col = Columns[c];
-        return col.FromTable && !col.ReadOnly;
+        // 关系库只有来自某张表的列能改（表达式列不行）；文档的字段都能改
+        if (!DocMode && !col.FromTable) return false;
+        return !col.ReadOnly;
     }
 
-    public bool CanEdit(int r, int c) => ColEditable(c) && !Deleted.Contains(r);
+    /// <summary>单元格能否编辑：待删除的行不能改；文档的键（_id）只有新行可以指定</summary>
+    public bool CanEdit(int r, int c) => ColEditable(c) && !Deleted.Contains(r) && !(DocMode && r < Rows.Count && KeyCols.Contains(Columns[c].EditName));
 
     public int ChangeCount
     {
@@ -180,7 +198,7 @@ internal sealed class GridModel
         for (var c = 0; c < row.Length; c++)
         {
             var isKey = KeyCols.Contains(Columns[c].EditName);
-            row[c] = copyFrom is { } src && !isKey ? Json.Clone(Value(src, c)) : DefaultCell;
+            row[c] = copyFrom is { } src && !isKey ? Json.Clone(Value(src, c)) : BlankCell;
         }
         Added.Add(row);
         Record(new AddUndo(Added.Count - 1));
@@ -274,7 +292,7 @@ internal sealed class GridModel
             var values = new JObj();
             for (var c = 0; c < row.Length; c++)
             {
-                if (row[c] is JObj o && o.Has("$default")) continue;
+                if (SkipOnInsert(row[c])) continue;
                 values[c.ToString(CultureInfo.InvariantCulture)] = row[c];
             }
             a.Add(Json.O("op", "insert", "values", values));
@@ -305,7 +323,7 @@ internal sealed class GridModel
             foreach (var cv in kv.Value)
             {
                 var col = Columns[cv.Key];
-                if (!col.FromTable) continue;
+                if (!DocMode && !col.FromTable) continue;
                 set[col.EditName] = Wire(cv.Value);
                 old[col.EditName] = Rows[kv.Key][cv.Key];
             }
@@ -316,7 +334,7 @@ internal sealed class GridModel
             var values = new JObj();
             for (var c = 0; c < row.Length && c < Columns.Count; c++)
             {
-                if (row[c] is JObj o && o.Has("$default")) continue;
+                if (SkipOnInsert(row[c])) continue;
                 values[Columns[c].EditName] = Wire(row[c]);
             }
             outList.Add(Json.O("op", "insert", "values", values));
@@ -349,7 +367,7 @@ internal sealed class GridModel
                 }
                 if (o.Has("$trunc")) return Display(o.Str("$trunc"), nullText) + "…";
                 if (o.Has("$json")) return Clip(Json.Stringify(o["$json"]));
-                if (o.Has("$ext")) return o.Str("v");
+                if (o["$ext"] is string ext) return Clip(DocCells.ExtDisplay(ext, o.Str("v")));
                 if (o.Has("$none")) return "—";
                 if (o.Has("$default")) return "DEFAULT";
                 if (o.Has("$hex")) return "0x" + o.Str("$hex").ToUpperInvariant().TrimStart('0', 'X');

@@ -195,6 +195,7 @@ type Info struct {
     Console       ConsoleInfo  // {language, split, explain, transactions, example}
     EditKeyHint   string
     Methods       []string     // 备份方式，与 /backups/methods 一致
+    NavGroups     []string     // 对象树可能出现的分组文件夹类别（NavNode.Group），界面按 explorer.group.<分组> 取名称
     DefaultPort   int
     Form          []FormField  // 连接表单（前端按此渲染，加驱动不用改前端表单）
     Capabilities  []string     // 见下
@@ -695,8 +696,8 @@ internal/
 | 方法 | 路径 | 权限 | 说明 |
 |---|---|---|---|
 | GET | `/kinds` | viewer | 存储目标类型与表单字段 `{kinds:[{id,name,name_en,fields:[{key,label,label_en,type,required,secret,default,placeholder,help,options}],admin_only,network,oauth}], is_instance_admin}`；顺序 local、sftp、webdav、ftp、smb、s3、cos、oss、azure、baidu |
-| GET | `/methods?connection=` | viewer + 读 | 该连接可用的备份方式 `{methods:[{id,available,default,reason,warnings}], select_databases, verify_connection}`（按驱动注册的备份方式 Kit，docs/drivers.md §12.10）。MySQL：mysqldump（本平台没有可用 mysqldump 时 available=false 并说明原因，例如 Win10 ARM）、lemi；MariaDB 默认 lemi 并给出警告。SQLite：sqlite_file（默认）、lemi |
-| GET / PUT | `/settings` | viewer / admin | 空间备份设置 `{verify_connection_id, verify_connections}`：还原校验用的 MySQL 连接，以及其他驱动的校验连接（驱动 ID → 连接 ID）；都必须是本空间同类型、非只读的连接 |
+| GET | `/methods?connection=` | viewer + 读 | 该连接可用的备份方式 `{methods:[{id,available,default,reason,warnings,ext,restore_methods:[{id,name,name_en,available,reason?,rename}]}], select_databases, verify_connection}`（按驱动注册的备份方式 Kit，docs/drivers.md §12.10）。`ext` 是这种方式产出文件的扩展名（不含压缩与加密后缀，例如 .sql、.db、.archive、.lemimongo、.lemiredis、.redis、.lemies；来自方式的 `MethodInfo.Ext`，没声明时为 .sql）；`restore_methods` 是这种备份能用的还原方式，按优先顺序（还原时不指定就用第一个可用的），`available` / `reason` 表示本平台能否用（例如没有 mysql 客户端），`name` / `name_en` 来自还原方式的 `Name()`（没有时 lemi 为「Lemi 自研导入器」，其他用 ID），`rename` 表示还原时能否按 `database_map` 改名（库名、PostgreSQL 模式名、MongoDB 库名、Redis 逻辑库号），由各驱动的还原方式声明，界面据此决定是否显示库名映射：MySQL 两种都能（mysql 客户端按映射改写 `CREATE DATABASE` 与 `USE`），PostgreSQL 只有 lemi 能（pg_dump 的备份用 psql 不能），MongoDB 两种都能，Redis 两种都能（按库号），SQLite 与 Elasticsearch 不能（ES 按备份里的原名还原）。MySQL：mysqldump（本平台没有可用 mysqldump 时 available=false 并说明原因，例如 Win10 ARM）、lemi；MariaDB 默认 lemi 并给出警告。SQLite：sqlite_file（默认）、lemi |
+| GET / PUT | `/settings` | viewer / admin | 空间备份设置 `{verify_connection_id, verify_connections}`：还原校验用的 MySQL 连接，以及其他驱动的校验连接（驱动 ID → 连接 ID）；都必须是本空间同类型、非只读的连接，且该驱动的备份需要校验连接。PUT 是部分更新：没给的字段保持原值；`verify_connections` 按驱动逐项合并，只改出现的驱动，某项为 null 或空串时清除该驱动的校验连接；`verify_connection_id` 为 null 或空串时清除 MySQL 的；`verify_connections.mysql` 等同 `verify_connection_id`（两处都给且不一致时 400）；`verify_connections` 为 null 视同没给。只校验有改动的项，任一项不合法时整个请求不生效（400）。返回保存后的完整设置 |
 | GET | `/targets` | viewer | `{targets:[{id,name,kind,created_at,updated_at,usage:{files,bytes},config?,secrets_set?}]}`；`config` 只给空间 admin |
 | POST | `/targets` | admin（local 类型要求实例管理员） | `{name,kind,config:{...}}`，只校验配置、不连网 |
 | POST | `/targets/test` | admin | 用未保存的表单测试 `{id?,name,kind,config,clear?}`；带 id 时沿用已保存的密钥 |
@@ -717,7 +718,7 @@ internal/
 | POST | `/runs/{id}/download` | viewer + 读 | `{format:"raw"\|"sql", target_id?}` → `{url:"/api/v1/downloads/<令牌>", filename}`；raw 原样（压缩、加密的原文件）；sql 服务端解密解压流式输出（SQL 备份得到 .sql，SQLite 文件快照得到 .db）；令牌一次性、5 分钟、只限本人；记审计 |
 | POST | `/runs/{id}/verify` | member | 立即做还原校验，返回 `{task_id}` |
 | POST | `/runs/{id}/restore/precheck` | member + 对目标连接写 | `{connection_id?, database_map?, method?}` → `{items:[{source,target,exists,tables,need_confirm,confirm_text}], method, method_error?}` |
-| POST | `/runs/{id}/restore` | member + 对目标连接写 | `{connection_id?, database_map?:{备份里的库:目标库}, method?:"mysql"\|"lemi"\|"sqlite_file", target_id?, confirm?:{目标库:输入的文字}}`；目标非空且没有正确确认时 409 `restore_confirm_required`（extra 为预检结果，SQLite 要输入连接名）；返回还原记录（异步） |
+| POST | `/runs/{id}/restore` | member + 对目标连接写 | `{connection_id?, database_map?:{备份里的库:目标库}, method?:还原方式 ID（/methods 的 restore_methods，例如 mysql、psql、mongorestore、lemi、sqlite_file、commands）, target_id?, confirm?:{目标库:输入的文字}}`；目标非空且没有正确确认时 409 `restore_confirm_required`（extra 为预检结果，SQLite 要输入连接名）；映射里有改名而选定的还原方式不能改名（`rename=false`）时 400，预检接口在 `method_error` 里给出同样的说明；返回还原记录（异步） |
 | GET | `/restores?cursor=&limit=`、`/restores/{id}` | viewer | 还原记录 `{id,run_id,target_id,connection_id,connection_name,database_map,method,status,error,result,created_by,started_at,finished_at,progress?}` |
 | POST | `/tasks/{id}/cancel` | member + 写 | 取消还原或校验任务（id 为还原记录 id 或校验 task_id） |
 
@@ -733,16 +734,18 @@ internal/
 
 还原：mysqldump 备份默认用 mysql 客户端（库名映射同上改写），也可选自研导入器；自研备份只能用自研导入器（映射作用于 CREATE/DROP/ALTER DATABASE 与 USE）。SQLite 文件快照还原：先写到数据库所在目录的临时文件并做完整性检查，关闭该连接的连接池与控制台会话，原文件（连同 -wal/-shm）改名为 `<文件>.before-restore-<UTC 时间>` 保留，再把临时文件改成正式名；还原记录的 `result.previous_file` 给出保留的文件名。还原成功/失败发 `restore_done` / `restore_failed` 到计划的成功/失败渠道，并记审计。
 
-### 23.2 mysqldump 工具（实例管理员）
+### 23.2 客户端工具（实例管理员）
+
+官方客户端按工具族管理：mysql（mysqldump、mysql）、postgres（pg_dump、pg_restore、psql）、mongo（mongodump、mongorestore），清单与版本选择见 docs/drivers.md §8、§12.10。网页版在「设置 → 数据库工具」里按族分区。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/admin/dumptools` | `{platform, platform_error?, versions:[{version,series,available,installed,file,size_bytes}], custom:{mysqldump_path,mysql_path}, custom_version?, custom_error?, base_url}` |
-| POST | `/admin/dumptools/{version}/install` | 下载 `<LEMI_TOOLS_BASE_URL>/<tag>/<文件名>`，校验 SHA-256，安全解压（拒绝路径穿越、链接、超大与过多文件）到 `<数据目录>/tools/mysql-<版本>/<os-arch>/`；失败删除。备份或还原需要时也会自动安装 |
-| DELETE | `/admin/dumptools/{version}` | 删除已安装的版本 |
-| PUT | `/admin/dumptools/custom` | `{mysqldump_path, mysql_path}`：指定服务器上已安装的客户端（读取 `--version`；两项都为空表示取消）。会被执行，所以要求 10 分钟内验证过身份（re-auth） |
+| GET | `/admin/dumptools` | `{families:[{id, name, programs, platform, platform_error?, versions:[{version,series,available,installed,source?,file?,size_bytes?}], custom?:{程序名:路径}, custom_version?, custom_error?}], base_url}`，族的顺序为 mysql、postgres、mongo；`custom` 只在指定了路径时出现，`custom_version` / `custom_error` 是对它运行 `--version` 的结果。兼容旧版客户端，另带 mysql 族的旧字段 `platform, platform_error?, versions, custom:{mysqldump_path,mysql_path}, custom_version?, custom_error?` |
+| POST | `/admin/dumptools/{family}/{version}/install` | 下载 `<LEMI_TOOLS_BASE_URL>/<tag>/<文件名>`，校验 SHA-256，安全解压（拒绝路径穿越、链接、超大与过多文件）到 `<数据目录>/tools/<族>-<版本>/<os-arch>/`（有安装后自检的族先自检，例如 postgres 运行一次 `pg_dump --version`，不通过不算装好）；失败删除，返回安装结果。备份或还原需要时也会自动安装。旧路由 `POST /admin/dumptools/{version}/install` 等同 mysql 族 |
+| DELETE | `/admin/dumptools/{family}/{version}` | 删除已下载的版本（镜像预装的不受影响）。旧路由 `DELETE /admin/dumptools/{version}` 等同 mysql 族 |
+| PUT | `/admin/dumptools/{family}/custom` | `{程序名: 绝对路径}`：指定服务器上已安装的客户端，这一族的程序要全部指定，逐个运行 `--version` 确认是这一族的程序（全部为空或 null 表示取消），返回 `{family, custom, version}`。按族保存在系统设置里（mysql 族仍是 `dumptools.custom`，其他族 `dumptools.custom.<族>`）；指定了就优先用它，不按清单选版本、不下载。会被执行，所以要求 10 分钟内验证过身份（re-auth）。旧路由 `PUT /admin/dumptools/custom`（`{mysqldump_path, mysql_path}`，两项都为空表示取消）等同 mysql 族 |
 
-查找顺序：系统设置里指定的路径 → `<数据目录>/tools` 里下载的 → 环境变量 `LEMI_TOOLS_PREINSTALLED` 指向的只读预装目录（Docker 镜像为 `/opt/lemi/tools`，布局相同）→ 自动下载。工具包布局（`scripts/extract-mysql-tools.sh` 产出）：没有顶层目录，`bin/mysqldump`、`bin/mysql`（Windows 为 .exe，DLL 也在 bin/）、`lib/<依赖库>`、`LICENSE`、`README-lemi.txt`。服务器版本 → 客户端：MySQL 5.x 与 8.0 用 8.0 客户端（5.7 加 `--column-statistics=0`），8.1–8.4 用 8.4，9.x 及以后用清单里同主版本最新的；清单缺对应系列（或该系列缺本平台的包）时用不低于它的最老可用版本并给出警告。MariaDB 用 8.0 客户端加 `--column-statistics=0`，并建议改用自研导出器。mysqldump 参数：`--single-transaction --quick --routines --triggers --events --hex-blob --default-character-set=utf8mb4 --max-allowed-packet=1G --no-tablespaces --set-gtid-purged=OFF --databases <库…>`。
+查找顺序（各族相同）：系统设置里指定的路径 → `<数据目录>/tools` 里下载的 → 环境变量 `LEMI_TOOLS_PREINSTALLED` 指向的只读预装目录（Docker 镜像为 `/opt/lemi/tools`，布局相同）→ 自动下载。以下是 mysql 族的细则（postgres 族见 docs/drivers/postgres.md §14）。工具包布局（`scripts/extract-mysql-tools.sh` 产出）：没有顶层目录，`bin/mysqldump`、`bin/mysql`（Windows 为 .exe，DLL 也在 bin/）、`lib/<依赖库>`、`LICENSE`、`README-lemi.txt`。服务器版本 → 客户端：MySQL 5.x 与 8.0 用 8.0 客户端（5.7 加 `--column-statistics=0`），8.1–8.4 用 8.4，9.x 及以后用清单里同主版本最新的；清单缺对应系列（或该系列缺本平台的包）时用不低于它的最老可用版本并给出警告。MariaDB 用 8.0 客户端加 `--column-statistics=0`，并建议改用自研导出器。mysqldump 参数：`--single-transaction --quick --routines --triggers --events --hex-blob --default-character-set=utf8mb4 --max-allowed-packet=1G --no-tablespaces --set-gtid-purged=OFF --databases <库…>`。
 
 ### 23.3 健康检查（`/workspaces/{ws}/health`）
 

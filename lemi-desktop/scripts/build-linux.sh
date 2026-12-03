@@ -22,7 +22,8 @@
 #   GOPROXY / npm_config_registry  同 scripts/build.sh
 #
 # 产物（<输出目录>/）：
-#   Lemi-<版本>-linux-<x64|arm64>-portable.tar.gz   解压即用：lemi/Lemi、lemi/lemi-core、LICENSE、share/（图标、.desktop、AppStream）；
+#   Lemi-<版本>-linux-<x64|arm64>-portable.tar.gz   解压即用：lemi/Lemi、lemi/lemi-core、LICENSE、share/（图标、.desktop、AppStream、
+#                                          核心起不来时用的通用文案 lemi/strings/desktop.<lang>.json）；
 #                                          文件名带 -portable，免得与服务器版的 lemi-<版本>-linux-arm64.tar.gz 只差大小写
 #   lemi_<版本>_<amd64|arm64>.deb          装到 /opt/lemi，/usr/bin/lemi、菜单项、图标；依赖 libgtk-4-1 (>= 4.6)、libgtksourceview-5-0
 #   lemi-<版本>.<x86_64|aarch64>.rpm       同上；依赖 gtk4 >= 4.6、gtksourceview5
@@ -114,6 +115,12 @@ inside() {
   install -m 0755 "$core" "$app/lemi-core"
   install -m 0644 "$ROOT/LICENSE" "$app/LICENSE"
   install -m 0644 "$ROOT/LICENSE" "$root/usr/share/doc/lemi/copyright"
+  # 核心起不来时界面自己要显示的通用文案（docs/desktop.md §8.1.1）：核心的 desktop.<lang>.json 随程序带一份
+  mkdir -p "$app/share/lemi/strings"
+  local lang
+  for lang in zh-CN en; do
+    install -m 0644 "$ROOT/lemi-service/internal/desktop/strings/desktop.$lang.json" "$app/share/lemi/strings/desktop.$lang.json"
+  done
   # 图标：矢量一份，常用尺寸各一份位图
   local svg="$LINUX/packaging/cn.lemonit.Lemi.svg" size
   for size in 16 22 24 32 48 64 128 256 512; do

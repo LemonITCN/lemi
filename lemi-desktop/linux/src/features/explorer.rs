@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 
 use crate::core::api;
 use crate::core::ctx::{ctx, Topic};
-use crate::core::model::{Conn, Server};
+use crate::core::model::{role_rank, Conn, Server};
 use crate::core::{icons, tr};
 use crate::trf;
 use crate::widgets::{dialogs, util};
@@ -1112,6 +1112,33 @@ impl Explorer {
                 add(&sec, &tr("common.refresh"), "refresh");
                 add(&sec, &tr("explorer.test"), "test");
                 menu.append_section(None, &sec);
+                // 各功能模块的连接动作（同网页版 registerTreeAction 的顺序：监控、账号、备份、健康）
+                let server = n.server_id();
+                let caps = ctx().driver(&server, &conn.driver).map(|d| d.capabilities).unwrap_or_default();
+                let has = |c: &str| caps.iter().any(|x| x == c);
+                let role = ctx().server(&server).and_then(|s| s.workspaces().into_iter().find(|w| w.id == conn.workspace_id)).map(|w| w.rank()).unwrap_or(0);
+                let mut extra: Vec<Vec<(String, &str)>> = Vec::new();
+                if has("monitor") {
+                    extra.push(vec![(tr(if conn.driver == "sqlite" { "monitor.titleSqlite" } else { "monitor.title" }), "monitor")]);
+                }
+                if has("users") && conn.can_manage() {
+                    extra.push(vec![(tr("dbusers.title"), "accounts")]);
+                }
+                if conn.driver == "mysql" || conn.driver == "sqlite" {
+                    let mut items = vec![(tr("backup.tree.plans"), "backup-plans")];
+                    if role >= role_rank("member") && (conn.access == "write" || conn.access == "manage") && !conn.read_only {
+                        items.push((tr("backup.tree.runNow"), "backup-now"));
+                    }
+                    extra.push(items);
+                }
+                extra.push(vec![(tr("health.tree"), "health")]);
+                for items in extra {
+                    let s2 = gio::Menu::new();
+                    for (label, verb) in items {
+                        add(&s2, &label, verb);
+                    }
+                    menu.append_section(None, &s2);
+                }
                 if conn.can_manage() {
                     let s2 = gio::Menu::new();
                     add(&s2, &tr("common.edit"), "edit-conn");
@@ -1238,6 +1265,16 @@ impl Explorer {
                 let Some(c) = n.conn() else { return };
                 let db = nav_ref(n, "db");
                 crate::features::console::open(&server, &c, &db, "", false);
+            }
+            "monitor" | "accounts" | "backup-plans" | "backup-now" | "health" if matches!(n.kind(), Kind::Conn { .. }) => {
+                let Some(c) = n.conn() else { return };
+                match verb {
+                    "monitor" => crate::features::monitor::open(&server, &c, ""),
+                    "accounts" => crate::features::accounts::open(&server, &c),
+                    "backup-plans" => crate::features::backup::open_view(&server, &c.workspace_id, "plans", Some(&c.id)),
+                    "backup-now" => crate::features::backup::run_now(&server, &c.workspace_id, &c),
+                    _ => crate::features::health::open_view(&server, &c.workspace_id, Some(&c.id)),
+                }
             }
             _ => {
                 let Some(c) = n.conn() else { return };

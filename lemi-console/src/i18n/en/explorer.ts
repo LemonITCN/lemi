@@ -6,7 +6,7 @@ export default {
   env: { prod: 'Prod', test: 'Test', dev: 'Dev' },
   loadMore: 'Load more',
   group: {
-    collections: 'Collections', gridfs: 'GridFS buckets', indexes: 'Indices', datastreams: 'Data streams', aliases: 'Aliases', templates: 'Index templates', keys: 'Keys',
+    collections: 'Collections', system: 'System collections', gridfs: 'GridFS buckets', indexes: 'Indices', datastreams: 'Data streams', aliases: 'Aliases', templates: 'Index templates', keys: 'Keys',
     schemas: 'Schemas', databases: 'Databases', sequences: 'Sequences', types: 'Types', extensions: 'Extensions', matviews: 'Materialized views', partitions: 'Partitions', roles: 'Roles', users: 'Users',
   },
   act: {

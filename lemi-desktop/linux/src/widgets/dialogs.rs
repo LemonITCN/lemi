@@ -26,7 +26,8 @@ impl Dialog {
         let win = gtk::Window::builder().modal(true).title(title).default_width(width).destroy_with_parent(true).resizable(true).build();
         if let Some(p) = parent {
             win.set_transient_for(Some(p));
-        } else if let Some(p) = crate::app::main_window() {
+        } else if let Some(p) = active_window().or_else(crate::app::main_window) {
+            // 没指定父窗口：挂在当前活动的窗口上（例如从设置窗口发起的二次验证），不被它挡住
             win.set_transient_for(Some(&p));
         }
         let hb = gtk::HeaderBar::new();
@@ -118,6 +119,11 @@ impl Dialog {
 }
 
 /// 确认框：返回用户是否点了确定。
+/// 当前活动（有焦点）的可见窗口。
+fn active_window() -> Option<gtk::Window> {
+    gtk::Window::list_toplevels().into_iter().filter_map(|w| w.downcast::<gtk::Window>().ok()).find(|w| w.is_active() && w.is_visible())
+}
+
 pub async fn confirm(parent: Option<&gtk::Window>, title: &str, message: &str, ok_text: &str, danger: bool) -> bool {
     let d = Dialog::new(parent, title, 420);
     let l = gtk::Label::new(Some(message));

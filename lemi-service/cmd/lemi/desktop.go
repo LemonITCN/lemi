@@ -42,5 +42,6 @@ func runDesktop(args []string) error {
 	}
 	opts.Complete = render.Complete
 	opts.SetEnv = render.SetEnv
+	opts.SetLang = render.SetLang
 	return desktop.Run(ctx, opts)
 }

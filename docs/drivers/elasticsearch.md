@@ -349,6 +349,7 @@ summary.json                         {indices: [{name, docs, hash}], data_stream
 - 批大小可调：导入器的 `ImportOptions.BatchDocs`（默认 1000 篇）与 `BatchBytes`（默认 10 MB），每批不超过两者。批里有失败的文档时逐条统计（成功数、失败数、前 50 条错误），整个还原报失败但不回滚已写入的部分；建索引、模板等结构错误立即中断。界面导入（主干每 500 篇一批调 `ApplyData`）不受这个设置影响。
 - 预检：备份里的索引、数据流在目标上已经存在（同名的索引、别名或数据流）时需要确认（输入目标连接名），确认后还原会先删掉这些同名索引 / 数据流；同名模板直接覆盖。
 - 还原结果：`{indices, data_streams, templates, documents, failed, errors?}`。
+- 还原按备份里的原名，不能改索引名（Kit 没有 `Mapping`，还原方式声明 `CanRename() = false`，`/backups/methods` 的 `rename` 为 false，向导不显示映射）；导入器的 `Rename` 只给还原校验用。
 
 ### 11.4 还原校验
 

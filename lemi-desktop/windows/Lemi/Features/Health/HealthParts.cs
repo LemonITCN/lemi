@@ -40,106 +40,38 @@ internal static class HealthUi
     /// <summary>色块的状态（核心颜色表 health.up / down / partial / none）</summary>
     public static string BucketStatus(JObj b) => b.Str("status") is "up" or "down" or "partial" ? b.Str("status") : "none";
 
-    /// <summary>悬停提示卡片（与图表的提示同一外观）</summary>
-    public static Border TipCard(string title, string body)
+    /// <summary>提示里的一行：可带色点（状态色或曲线色）、名称、值</summary>
+    internal readonly record struct TipRow(Color? Color, string Label, string Value);
+
+    /// <summary>悬停提示卡片（与图表的提示同一外观：标题，下面每行「色点 名称 …… 值」）</summary>
+    public static Border TipCard(string title, IEnumerable<TipRow> rows)
     {
-        var card = K.Box(K.Col(3, K.Semi(title, 12), body.Length > 0 ? K.Text(body, 12, TK.Text2) : null), TK.Elevated, 6, TK.Border, new Thickness(10, 7, 10, 8));
+        var items = new List<UIElement?> { K.Semi(title, 12) };
+        foreach (var r in rows)
+            items.Add(K.Row(6, r.Color is { } c ? K.Dot(c, 8) : null, K.Text(r.Label, 12, TK.Text2), K.Spacer(),
+                r.Value.Length > 0 ? K.Margin(K.Text(r.Value, 12, TK.Text, FontWeights.SemiBold), 14, 0, 0, 0) : null));
+        var card = K.Box(K.Col(4, items), TK.Elevated, 6, TK.Border, new Thickness(10, 7, 10, 8));
+        card.MinWidth = 150;
         card.Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 12, ShadowDepth = 2, Direction = 270, Opacity = 0.18, Color = Colors.Black };
         card.Margin = new Thickness(0, 0, 10, 10);
         return card;
     }
-}
 
-/// <summary>
-/// 本机时区的 IANA 名称（时间线的 tz 参数，按它分「今天」与自然日）。.NET Framework 只有 Windows 时区 ID，这里按 CLDR windowsZones
-///（001 地区）对照；对照表里没有时按当前 UTC 偏移取 Etc/GMT±N（只有整点偏移有），都不行返回 null（不传 tz，服务器按自己的时区分格）。
-/// </summary>
-internal static class HealthTz
-{
-    private const string Map =
-        "Dateline Standard Time=Etc/GMT+12|UTC-11=Etc/GMT+11|Aleutian Standard Time=America/Adak|Hawaiian Standard Time=Pacific/Honolulu|" +
-        "Marquesas Standard Time=Pacific/Marquesas|Alaskan Standard Time=America/Anchorage|UTC-09=Etc/GMT+9|Pacific Standard Time (Mexico)=America/Tijuana|" +
-        "UTC-08=Etc/GMT+8|Pacific Standard Time=America/Los_Angeles|US Mountain Standard Time=America/Phoenix|Mountain Standard Time (Mexico)=America/Mazatlan|" +
-        "Mountain Standard Time=America/Denver|Yukon Standard Time=America/Whitehorse|Central America Standard Time=America/Guatemala|" +
-        "Central Standard Time=America/Chicago|Easter Island Standard Time=Pacific/Easter|Central Standard Time (Mexico)=America/Mexico_City|" +
-        "Canada Central Standard Time=America/Regina|SA Pacific Standard Time=America/Bogota|Eastern Standard Time (Mexico)=America/Cancun|" +
-        "Eastern Standard Time=America/New_York|Haiti Standard Time=America/Port-au-Prince|Cuba Standard Time=America/Havana|" +
-        "US Eastern Standard Time=America/Indiana/Indianapolis|Turks And Caicos Standard Time=America/Grand_Turk|Paraguay Standard Time=America/Asuncion|" +
-        "Atlantic Standard Time=America/Halifax|Venezuela Standard Time=America/Caracas|Central Brazilian Standard Time=America/Cuiaba|" +
-        "SA Western Standard Time=America/La_Paz|Pacific SA Standard Time=America/Santiago|Newfoundland Standard Time=America/St_Johns|" +
-        "Tocantins Standard Time=America/Araguaina|E. South America Standard Time=America/Sao_Paulo|SA Eastern Standard Time=America/Cayenne|" +
-        "Argentina Standard Time=America/Argentina/Buenos_Aires|Greenland Standard Time=America/Godthab|Montevideo Standard Time=America/Montevideo|" +
-        "Magallanes Standard Time=America/Punta_Arenas|Saint Pierre Standard Time=America/Miquelon|Bahia Standard Time=America/Bahia|UTC-02=Etc/GMT+2|" +
-        "Mid-Atlantic Standard Time=Etc/GMT+2|Azores Standard Time=Atlantic/Azores|Cape Verde Standard Time=Atlantic/Cape_Verde|UTC=Etc/UTC|" +
-        "GMT Standard Time=Europe/London|Greenwich Standard Time=Atlantic/Reykjavik|Sao Tome Standard Time=Africa/Sao_Tome|" +
-        "Morocco Standard Time=Africa/Casablanca|W. Europe Standard Time=Europe/Berlin|Central Europe Standard Time=Europe/Budapest|" +
-        "Romance Standard Time=Europe/Paris|Central European Standard Time=Europe/Warsaw|W. Central Africa Standard Time=Africa/Lagos|" +
-        "Jordan Standard Time=Asia/Amman|GTB Standard Time=Europe/Bucharest|Middle East Standard Time=Asia/Beirut|Egypt Standard Time=Africa/Cairo|" +
-        "E. Europe Standard Time=Europe/Chisinau|Syria Standard Time=Asia/Damascus|West Bank Standard Time=Asia/Hebron|" +
-        "South Africa Standard Time=Africa/Johannesburg|FLE Standard Time=Europe/Kiev|Israel Standard Time=Asia/Jerusalem|" +
-        "South Sudan Standard Time=Africa/Juba|Kaliningrad Standard Time=Europe/Kaliningrad|Sudan Standard Time=Africa/Khartoum|" +
-        "Libya Standard Time=Africa/Tripoli|Namibia Standard Time=Africa/Windhoek|Arabic Standard Time=Asia/Baghdad|Turkey Standard Time=Europe/Istanbul|" +
-        "Arab Standard Time=Asia/Riyadh|Belarus Standard Time=Europe/Minsk|Russian Standard Time=Europe/Moscow|E. Africa Standard Time=Africa/Nairobi|" +
-        "Volgograd Standard Time=Europe/Volgograd|Iran Standard Time=Asia/Tehran|Arabian Standard Time=Asia/Dubai|Astrakhan Standard Time=Europe/Astrakhan|" +
-        "Azerbaijan Standard Time=Asia/Baku|Russia Time Zone 3=Europe/Samara|Mauritius Standard Time=Indian/Mauritius|Saratov Standard Time=Europe/Saratov|" +
-        "Georgian Standard Time=Asia/Tbilisi|Caucasus Standard Time=Asia/Yerevan|Afghanistan Standard Time=Asia/Kabul|West Asia Standard Time=Asia/Tashkent|" +
-        "Qyzylorda Standard Time=Asia/Qyzylorda|Ekaterinburg Standard Time=Asia/Yekaterinburg|Pakistan Standard Time=Asia/Karachi|" +
-        "India Standard Time=Asia/Kolkata|Sri Lanka Standard Time=Asia/Colombo|Nepal Standard Time=Asia/Kathmandu|Central Asia Standard Time=Asia/Almaty|" +
-        "Bangladesh Standard Time=Asia/Dhaka|Omsk Standard Time=Asia/Omsk|Myanmar Standard Time=Asia/Yangon|SE Asia Standard Time=Asia/Bangkok|" +
-        "Altai Standard Time=Asia/Barnaul|W. Mongolia Standard Time=Asia/Hovd|North Asia Standard Time=Asia/Krasnoyarsk|" +
-        "N. Central Asia Standard Time=Asia/Novosibirsk|Tomsk Standard Time=Asia/Tomsk|China Standard Time=Asia/Shanghai|" +
-        "North Asia East Standard Time=Asia/Irkutsk|Singapore Standard Time=Asia/Singapore|W. Australia Standard Time=Australia/Perth|" +
-        "Taipei Standard Time=Asia/Taipei|Ulaanbaatar Standard Time=Asia/Ulaanbaatar|Aus Central W. Standard Time=Australia/Eucla|" +
-        "Transbaikal Standard Time=Asia/Chita|Tokyo Standard Time=Asia/Tokyo|North Korea Standard Time=Asia/Pyongyang|Korea Standard Time=Asia/Seoul|" +
-        "Yakutsk Standard Time=Asia/Yakutsk|Cen. Australia Standard Time=Australia/Adelaide|AUS Central Standard Time=Australia/Darwin|" +
-        "E. Australia Standard Time=Australia/Brisbane|AUS Eastern Standard Time=Australia/Sydney|West Pacific Standard Time=Pacific/Port_Moresby|" +
-        "Tasmania Standard Time=Australia/Hobart|Vladivostok Standard Time=Asia/Vladivostok|Lord Howe Standard Time=Australia/Lord_Howe|" +
-        "Bougainville Standard Time=Pacific/Bougainville|Russia Time Zone 10=Asia/Srednekolymsk|Magadan Standard Time=Asia/Magadan|" +
-        "Norfolk Standard Time=Pacific/Norfolk|Sakhalin Standard Time=Asia/Sakhalin|Central Pacific Standard Time=Pacific/Guadalcanal|" +
-        "Russia Time Zone 11=Asia/Kamchatka|New Zealand Standard Time=Pacific/Auckland|UTC+12=Etc/GMT-12|Fiji Standard Time=Pacific/Fiji|" +
-        "Kamchatka Standard Time=Asia/Kamchatka|Chatham Islands Standard Time=Pacific/Chatham|UTC+13=Etc/GMT-13|Tonga Standard Time=Pacific/Tongatapu|" +
-        "Samoa Standard Time=Pacific/Apia|Line Islands Standard Time=Pacific/Kiritimati";
-
-    private static Dictionary<string, string>? table;
-
-    public static string? Iana()
-    {
-        try
-        {
-            var local = TimeZoneInfo.Local;
-            // 非 Windows 环境（Mono 等）本来就是 IANA 名称
-            if (local.Id.IndexOf('/') > 0) return local.Id;
-            if (table == null)
-            {
-                var t = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var pair in Map.Split('|'))
-                {
-                    var i = pair.IndexOf('=');
-                    if (i > 0) t[pair.Substring(0, i)] = pair.Substring(i + 1);
-                }
-                table = t;
-            }
-            if (table.TryGetValue(local.Id, out var iana)) return iana;
-            var off = local.GetUtcOffset(DateTime.UtcNow);
-            if (off.Minutes != 0 || off.Seconds != 0 || off.Hours < -12 || off.Hours > 14) return null;
-            // Etc/GMT 的符号与习惯相反：UTC+8 写作 Etc/GMT-8
-            return off.Hours == 0 ? "Etc/UTC" : "Etc/GMT" + (off.Hours > 0 ? "-" : "+") + Math.Abs(off.Hours).ToString(CultureInfo.InvariantCulture);
-        }
-        catch { return null; }
-    }
+    /// <summary>延迟曲线的两色（颜色表 chart.monitor：平均、P95）</summary>
+    public static Color Monitor(int i) => Theme.ChartMonitor.Length > i ? Theme.ChartMonitor[i] : Theme.ChartSeries.Length > i ? Theme.ChartSeries[i] : Theme.Accent;
 }
 
 /// <summary>
 /// 色块时间线（DrawingContext 自绘）：每个时间段一块，颜色取核心颜色表 health.up / partial / down / none（切主题重画）；
-/// 超过 24 块时间隙变窄；悬停显示该段的时间、可用率、检查与失败次数、平均延迟。
+/// 超过 24 块时间隙变窄；悬停时描边并显示该段的提示（时间、可用率、检查与失败次数、平均与 P95 延迟）。
 /// </summary>
 internal sealed class HealthTimelineBar : FrameworkElement
 {
     private List<JObj> buckets = new();
     private readonly Popup tip = new() { AllowsTransparency = true, Placement = PlacementMode.Relative, IsHitTestVisible = false };
     private int hover = -1;
-    /// <summary>悬停提示的标题与正文</summary>
-    public Func<JObj, (string Title, string Body)>? Describe;
+    /// <summary>悬停提示的标题与各行</summary>
+    public Func<JObj, (string Title, List<HealthUi.TipRow> Rows)>? Describe;
 
     public HealthTimelineBar()
     {
@@ -210,8 +142,8 @@ internal sealed class HealthTimelineBar : FrameworkElement
             InvalidateVisual();
             if (i >= 0 && Describe != null)
             {
-                var (title, body) = Describe(buckets[i]);
-                tip.Child = HealthUi.TipCard(title, body);
+                var (title, rows) = Describe(buckets[i]);
+                tip.Child = HealthUi.TipCard(title, rows);
             }
         }
         if (i < 0 || Describe == null)
@@ -228,6 +160,8 @@ internal sealed class HealthTimelineBar : FrameworkElement
 
 /// <summary>
 /// 延迟曲线（网页版 LatencyChart.vue）：每个时间段的平均与 P95 延迟（只统计成功的检查），核心 render.chart 排版、SceneView 原生绘制。
+/// 时间轴的点是本机的墙上时间文字（§8.5：带日期的文字按字面显示），所以刻度与提示都是本机时间；纵轴与提示的数值按 lemi_format
+/// duration_ms；两条线的颜色取颜色表 chart.monitor；按坐标轴提示，竖直指示线由 SceneView 按 axis_tips 画。
 /// 宽度变化、切换主题时重新请求；点图例开关系列（acts 累积后作为 state 带回）。
 /// </summary>
 internal sealed class HealthLatencyChart : Border
@@ -236,9 +170,9 @@ internal sealed class HealthLatencyChart : Border
     private readonly SceneView view = new();
     private readonly TextBlock error = K.Error("");
     private readonly JArr state = new();
-    private List<string> labels = new();
+    private List<string> times = new();
     private List<double?> avg = new(), p95 = new();
-    private bool hasData;
+    private bool hourly, hasData;
     private double lastWidth;
     private int seq;
     private readonly DispatcherTimer resizeTimer;
@@ -271,33 +205,38 @@ internal sealed class HealthLatencyChart : Border
         Theme.Changed.Watch(this, () => Ui.Run(Render));
     }
 
-    public void SetData(List<string> x, List<double?> avgMs, List<double?> p95Ms)
+    /// <summary>
+    /// 换数据：times 是各时间段起点的本机时间文字（yyyy-MM-dd HH:mm），avg / p95 为毫秒（没有成功的检查为空）；
+    /// hourly 为按小时（今天），否则按天。
+    /// </summary>
+    public void SetData(List<string> times, List<double?> avgMs, List<double?> p95Ms, bool hourly)
     {
-        labels = x;
+        this.times = times;
         avg = avgMs;
         p95 = p95Ms;
+        this.hourly = hourly;
         hasData = true;
         Ui.Run(Render);
     }
 
     private JObj Option()
     {
-        // 两条线的颜色同网页版（--viz-1、--viz-2），坐标轴、网格、文字颜色由核心按主题给
-        var s1 = Theme.Dark ? "#3987e5" : "#2a78d6";
-        var s2 = Theme.Dark ? "#d95926" : "#eb6834";
-        static JArr Data(List<double?> v) => new(v.Select(x => (object?)x));
+        JArr Data(List<double?> v) => new(times.Select((t, i) => (object?)new JArr(new object?[] { t, i < v.Count ? v[i] : null })));
         return Json.O(
             "animation", false,
+            "color", Json.A(Theme.Hex(HealthUi.Monitor(0)), Theme.Hex(HealthUi.Monitor(1))),
             "grid", Json.O("left", 4, "right", 12, "top", 28, "bottom", 4, "containLabel", true),
             "legend", Json.O("top", 0, "right", 0, "itemWidth", 12, "itemHeight", 2, "icon", "rect", "textStyle", Json.O("fontSize", 11.5)),
-            "tooltip", Json.O("trigger", "axis"),
-            "xAxis", Json.O("type", "category", "boundaryGap", false, "data", labels, "axisTick", Json.O("show", false), "axisLabel", Json.O("fontSize", 11)),
-            "yAxis", Json.O("type", "value", "min", 0, "splitNumber", 3, "axisLabel", Json.O("fontSize", 11, "formatter", "{value} ms")),
+            "tooltip", Json.O("trigger", "axis", "axisPointer", Json.O("type", "line", "lineStyle", Json.O("width", 1))),
+            // 刻度同网页版：按小时显示「时:分」，按天显示「月-日」（不在零点改显示日期）
+            "xAxis", Json.O("type", "time", "axisTick", Json.O("show", false), "splitLine", Json.O("show", false),
+                "axisLabel", Json.O("fontSize", 11, "formatter", hourly ? "{HH}:{mm}" : "{MM}-{dd}")),
+            "yAxis", Json.O("type", "value", "min", 0, "splitNumber", 3, "lemi_format", "duration_ms", "axisLabel", Json.O("fontSize", 11)),
             "series", Json.A(
                 Json.O("name", L.T("health.avgLatency"), "type", "line", "showSymbol", true, "symbol", "circle", "symbolSize", 4, "connectNulls", false,
-                    "lineStyle", Json.O("width", 2, "color", s1), "itemStyle", Json.O("color", s1), "data", Data(avg)),
+                    "lineStyle", Json.O("width", 2), "data", Data(avg)),
                 Json.O("name", L.T("health.p95"), "type", "line", "showSymbol", true, "symbol", "circle", "symbolSize", 3, "connectNulls", false,
-                    "lineStyle", Json.O("width", 1.5, "color", s2, "type", "dashed"), "itemStyle", Json.O("color", s2), "data", Data(p95))));
+                    "lineStyle", Json.O("width", 1.5, "type", "dashed"), "data", Data(p95))));
     }
 
     private async Task Render()

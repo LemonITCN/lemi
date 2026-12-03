@@ -72,15 +72,18 @@ internal static class MonitorSampling
         return result;
     }
 
-    /// <summary>指标单位 → 纵轴刻度方式与单位后缀</summary>
-    public static (string Axis, string Unit) AxisFor(string unit, bool rate) => unit switch
+    /// <summary>
+    /// 指标单位 → 图表的数值格式（lemi_format，§8.5，与网页版 formatMetric 同一写法）：bytes（rate 的计数器按每秒）、bytes_rate、
+    /// percent、ms → duration_ms、ops；count 为 compact（rate 时为 ops，即 compact 加 /s）
+    /// </summary>
+    public static string LemiFormat(string unit, bool rate) => unit switch
     {
-        "bytes" => ("bytes", rate ? "/s" : ""),
-        "bytes_rate" => ("bytes", "/s"),
-        "percent" => ("percent", ""),
-        "ms" => ("ms", ""),
-        "ops" => ("compact", "/s"),
-        _ => ("compact", rate ? "/s" : ""),
+        "bytes" => rate ? "bytes_rate" : "bytes",
+        "bytes_rate" => "bytes_rate",
+        "percent" => "percent",
+        "ms" => "duration_ms",
+        "ops" => "ops",
+        _ => rate ? "ops" : "compact",
     };
 }
 
@@ -347,6 +350,70 @@ internal sealed class MonitorGenericTablePane : MonitorPane
     }
 }
 
+/// <summary>
+/// 驱动专属监控面板可选实现的接口（网页版 monitorPanels 组件收到的 active 与刷新）：标签切到前台 / 后台、F5、Ctrl+F、切走分区或关闭标签时释放。
+/// </summary>
+internal interface IMonitorDriverPanel
+{
+    void SetActive(bool active);
+    void Refresh();
+    void FocusSearch();
+    void Dispose();
+}
+
+/// <summary>
+/// 通用监控页里换成驱动面板的分区（DriverUi.Spec.MonitorPanels，网页版 driverMonitorPanel）：按分区 ID 找驱动登记的面板，
+/// 上下文带分区元数据、是否连接管理者、是否生产连接与所在标签；面板实现了 IMonitorDriverPanel 时转交前后台、刷新、筛选与释放。
+/// </summary>
+internal sealed class MonitorDriverPane : MonitorPane
+{
+    private readonly JObj sec;
+    private readonly Func<MonitorPanelContext, FrameworkElement> make;
+    private IMonitorDriverPanel? panel;
+
+    private MonitorDriverPane(MonitorTab tab, JObj section, Func<MonitorPanelContext, FrameworkElement> make) : base(tab)
+    {
+        sec = section;
+        this.make = make;
+    }
+
+    /// <summary>驱动给这个分区登记了专属面板时返回它的分区，否则返回 null（按通用方式渲染）</summary>
+    public static MonitorPane? TryCreate(MonitorTab tab, JObj section)
+    {
+        if (tab.Connection is not { } c || DriverUi.For(c) is not { } spec) return null;
+        return spec.MonitorPanels.TryGetValue(section.Str("id"), out var make) ? new MonitorDriverPane(tab, section, make) : null;
+    }
+
+    protected override FrameworkElement Build()
+    {
+        try
+        {
+            var v = make(new MonitorPanelContext { Conn = Tab.Connection!, Section = sec, CanManage = Tab.CanManage, Prod = Tab.ProdConn, Tab = Tab });
+            panel = v as IMonitorDriverPanel;
+            return v;
+        }
+        catch (Exception e)
+        {
+            Log.Error("驱动监控面板构建失败：" + e);
+            return MonitorUi.Message(Errors.Text(e), "error");
+        }
+    }
+
+    protected override void OnStart() => panel?.SetActive(true);
+
+    protected override void OnActiveChanged(bool active) => panel?.SetActive(active);
+
+    public override void Refresh() => panel?.Refresh();
+
+    public override void FocusSearch() => panel?.FocusSearch();
+
+    public override void Dispose()
+    {
+        base.Dispose();
+        panel?.Dispose();
+    }
+}
+
 /// <summary>通用监控的键值分区（网页版 GenericKvPane：设置、全部状态值）：可搜索的键值表，手动刷新</summary>
 internal sealed class MonitorGenericKvPane : MonitorPane
 {
@@ -568,18 +635,17 @@ internal sealed class MonitorGenericMetricsPane : MonitorPane
 
     private void Render()
     {
-        var labels = points.Select(p => p.Gap ? "" : MonitorFmt.Clock(p.At)).ToList();
+        // 横轴是取样时刻（暂停后补的断点也在里面，值为空）；纵轴与提示的格式按指标单位交给核心（lemi_format）
+        var times = points.Select(p => p.At).ToList();
         for (var gi = 0; gi < groups.Count && gi < cards.Count; gi++)
         {
             var group = groups[gi];
             var first = group[0];
             var unit = first.Str("unit");
-            var rate = first.Bool("rate");
-            var (axis, axisUnit) = MonitorSampling.AxisFor(unit, rate);
             var spec = new MonitorChartSpec
             {
-                Title = string.Join(" / ", group.Select(d => MonitorFmt.Loc(d))), Labels = labels, TipFormat = v => MonitorFmt.Metric(unit, rate, v),
-                Axis = axis, AxisUnit = axisUnit, Min = 0, Max = unit == "percent" ? 100 : null,
+                Title = string.Join(" / ", group.Select(d => MonitorFmt.Loc(d))), Times = times,
+                Format = MonitorSampling.LemiFormat(unit, first.Bool("rate")), Min = 0, Max = unit == "percent" ? 100 : null,
             };
             for (var i = 0; i < group.Count; i++)
             {
@@ -588,6 +654,7 @@ internal sealed class MonitorGenericMetricsPane : MonitorPane
                 spec.Series.Add(new MonitorSeries
                 {
                     Name = MonitorFmt.Loc(d), Slot = i == 0 ? 1 : 2, Data = points.Select(p => p.Get(key)).ToArray(),
+                    Format = MonitorSampling.LemiFormat(d.Str("unit"), d.Bool("rate")),
                     Value = MonitorFmt.Metric(d.Str("unit"), d.Bool("rate"), LastOf(key)),
                 });
             }

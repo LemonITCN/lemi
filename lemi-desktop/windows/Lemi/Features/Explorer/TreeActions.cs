@@ -4,8 +4,10 @@ namespace Lemi;
 
 /// <summary>
 /// 对象树右键菜单与动作（docs/drivers.md §3 的 actions 词表；不认识的词忽略）。
-/// 本轮实现：data console design new_table ddl erd export import dump run_sql_file truncate drop rename copy_name refresh create_database drop_database；
-/// backup monitor users 等第二轮的功能先不出菜单。
+/// 关系库旧对象树就有的节点（MySQL、SQLite 与 PostgreSQL 的库、分组、表、视图、例程、触发器、事件）沿用原来的菜单：
+/// data console design new_table ddl erd export import dump run_sql_file truncate drop rename copy_name refresh create_database drop_database。
+/// 其余节点（非关系库的全部节点、PostgreSQL 另有的 catalog / 物化视图 / 分区 / 序列 / 类型 / 扩展）按 /nav 的动作词表与网页版 ACTION_GROUPS
+/// 分组生成（NavRules）：没有写权限去掉写操作、不是连接管理者去掉账号；驱动追加的菜单项插在危险操作之前，驱动登记的同名动作接管处理。
 /// </summary>
 internal static class TreeActions
 {
@@ -28,7 +30,7 @@ internal static class TreeActions
                     new(L.T("common.refresh"), () => ex.ReloadNode(n.Parent!), "refresh"),
                 };
             case "conn": return ConnMenu(ex, n);
-            case "nav": return NavMenu(ex, n);
+            case "nav": return NavRules.Legacy(n.Conn!, n.Nav!) ? NavMenu(ex, n) : DriverNavMenu(ex, n);
         }
         return Array.Empty<MenuSpec?>();
     }
@@ -75,7 +77,7 @@ internal static class TreeActions
         var c = n.Conn!;
         var items = new List<MenuSpec?>
         {
-            new(L.T("explorer.newConsole"), () => MainWindow.OpenConsole(c, c.DefaultDb, ""), "terminal", "Ctrl+T"),
+            new(L.T("explorer.newConsole"), () => MainWindow.OpenConsole(c, NavRules.DefaultDb(c), ""), "terminal", "Ctrl+T"),
             new(L.T("common.refresh"), () => ex.ReloadNode(n), "refresh"),
             new(L.T("explorer.test"), () => Ui.Run(() => TestConnection(c)), "plug"),
         };
@@ -145,12 +147,170 @@ internal static class TreeActions
         };
     }
 
-    /// <summary>执行一个动作（右键菜单、双击默认动作共用）</summary>
+    // ================= 非关系库节点（动作词表） =================
+
+    /// <summary>
+    /// 按动作词表与网页版 ACTION_GROUPS 分组生成的菜单（组间分隔线）：没有写权限时去掉写操作，不是连接管理者时去掉账号；
+    /// 驱动追加的菜单项（DriverUi.Menu）插在危险操作那一组之前，没有危险操作时放在最后。
+    /// </summary>
+    private static IEnumerable<MenuSpec?> DriverNavMenu(Explorer ex, TreeNode n)
+    {
+        var c = n.Conn!;
+        var groups = NavRules.MenuGroups(n.Nav!, c.CanWrite, c.CanManage);
+        var extra = new List<MenuSpec?>();
+        if (DriverUi.For(c)?.Menu is { } menu)
+        {
+            try { extra.AddRange(menu(Context(ex, n, "")).Where(x => x != null)); }
+            catch (Exception e) { Log.Error("驱动菜单项出错：" + e.Message); }
+        }
+        var dangerLast = groups.Count > 0 && groups[groups.Count - 1].All(NavRules.DangerActions.Contains);
+        var items = new List<MenuSpec?>();
+        for (var i = 0; i < groups.Count; i++)
+        {
+            if (dangerLast && i == groups.Count - 1 && extra.Count > 0)
+            {
+                items.Add(MenuSpec.Sep);
+                items.AddRange(extra);
+            }
+            items.Add(MenuSpec.Sep);
+            foreach (var a in groups[i])
+            {
+                var act = a;
+                items.Add(new MenuSpec(NavRules.ActionLabel(act), () => RunNav(ex, n, act), NavRules.ActionIcons.TryGetValue(act, out var ic) ? ic : null,
+                    act == "refresh" ? "F5" : null, Danger: NavRules.DangerActions.Contains(act)));
+            }
+        }
+        if (!dangerLast && extra.Count > 0)
+        {
+            items.Add(MenuSpec.Sep);
+            items.AddRange(extra);
+        }
+        return items;
+    }
+
+    /// <summary>驱动界面扩展用的节点上下文；Refresh 刷新节点所在的层（节点展开着时连同它的下一层），删除、改名后关掉这个对象的标签</summary>
+    public static NodeContext Context(Explorer ex, TreeNode n, string action) => new()
+    {
+        Conn = n.Conn!, Node = n.Nav!, CanWrite = n.Conn!.CanWrite, CanManage = n.Conn.CanManage,
+        Refresh = () => AfterAction(ex, n, action),
+    };
+
+    private static void AfterAction(Explorer ex, TreeNode n, string action)
+    {
+        if (n.Parent is { Type: "conn" or "nav" } p) ex.ReloadNode(p);
+        else if (n.Expandable) ex.ReloadNode(n);
+        if (action is not ("drop" or "rename" or "drop_database")) return;
+        var c = n.Conn!;
+        var cat = n.RefCatalog;
+        var db = n.RefDb;
+        var name = n.Ref.Str("table");
+        if (Workbench.Current is not { } wb) return;
+        foreach (var t in wb.Tabs.Where(t => t.ConnectionId == c.Id && t.ServerId == c.Server.Id && t.Catalog == cat && t.Db == db).ToList())
+        {
+            var obj = t switch { TableTab tt => tt.Table, DriverStructureTab st => st.Table, DriverDataTab dt => dt.Table, _ => null };
+            if (obj == null) continue;
+            if (action == "drop_database" || obj == name) wb.Close(t, true);
+        }
+    }
+
+    /// <summary>
+    /// 执行动作词表里的一个动作（非关系库节点的菜单与双击）：驱动接管了的交给驱动；结构类动作打开结构标签，data 打开数据，
+    /// console 打开控制台并预填浏览查询，管理动作走通用的 /actions 对话框（危险动作在执行前输入对象名确认）。
+    /// </summary>
+    public static void RunNav(Explorer ex, TreeNode n, string action)
+    {
+        var c = n.Conn;
+        if (c == null || n.Nav == null) return;
+        if (DriverUi.For(c)?.Actions.TryGetValue(action, out var custom) == true && custom != null)
+        {
+            try { custom(Context(ex, n, action)); }
+            catch (Exception e) { Toast.Error(e); }
+            return;
+        }
+        var db = n.RefDb;
+        var cat = n.RefCatalog;
+        var table = n.Ref.Str("table");
+        switch (action)
+        {
+            case "data":
+                DriverHosts.OpenData(c, cat, db, table.Length > 0 ? table : n.Name);
+                return;
+            case "console":
+                OpenNavConsole(c, n);
+                return;
+            case "ddl":
+                MainWindow.OpenDdl(c, db, n.Ref.Str("type", n.NavKind), table.Length > 0 ? table : n.Name, cat);
+                return;
+            case "copy_name":
+                if (Clipboard2.SetText(NavRules.CopyName(n.Nav))) Toast.Success(L.T("common.copied"));
+                return;
+            case "refresh":
+                if (n.Expandable) ex.ReloadNode(n);
+                else if (n.Parent is { Type: "conn" or "nav" } p) ex.ReloadNode(p);
+                return;
+            case "export":
+                ExportDialog.Open(c, db, table, cat);
+                return;
+            case "import":
+                if (ImportDialog.Open(c, db, table.Length > 0 ? table : n.Name, cat) && n.Parent is { Type: "conn" or "nav" } ip) ex.ReloadNode(ip);
+                return;
+            case "monitor":
+                MonitorModule.Open(c);
+                return;
+            case "users":
+                DbUsersModule.Open(c);
+                return;
+            case "backup":
+                if (MainWindow.Instance is { } w && AppState.Workspace(c.Server.Id, c.WorkspaceId) is { } ws) BackupModule.OpenIn(w, ws, "plans", c.Id);
+                return;
+        }
+        if (NavRules.StructureActions.TryGetValue(action, out var section))
+        {
+            DriverHosts.OpenStructure(c, cat, db, table.Length > 0 ? table : n.Name, section);
+            return;
+        }
+        if (NavRules.AdminActions.Contains(action)) DriverHosts.RunAction(Context(ex, n, action), action);
+    }
+
+    /// <summary>
+    /// 节点的「新建查询控制台」：定位到节点所在的库（与 catalog）；对象节点预填驱动登记的浏览查询（LanguageSpec.BrowseTemplate），
+    /// SQL 系语言的表类对象沿用关系库的写法（SELECT … LIMIT 100 并执行）
+    /// </summary>
+    private static void OpenNavConsole(ConnInfo c, TreeNode n)
+    {
+        var db = n.RefDb;
+        var cat = n.RefCatalog;
+        var table = n.Ref.Str("table");
+        var title = NavRules.ConsoleTitle(c, cat, db);
+        if (table.Length > 0 && NavRules.IsSql(c) && n.NavKind is "table" or "view" or "matview" or "partition")
+        {
+            MainWindow.OpenConsole(c, db, cat, $"SELECT * FROM {SqlText.Qualified(c.Language, db, table)} LIMIT 100;", autorun: true, title: title);
+            return;
+        }
+        var sql = "";
+        if (table.Length > 0 && n.NavKind is not ("folder" or "database" or "catalog") && DriverUi.Language(c.Language)?.BrowseTemplate is { } tpl)
+        {
+            try { sql = tpl(table, ""); }
+            catch (Exception e) { Log.Error("浏览查询模板出错：" + e.Message); }
+        }
+        MainWindow.OpenConsole(c, db, cat, sql, title: title);
+    }
+
+    // ================= 关系库节点（原来的菜单） =================
+
+    /// <summary>执行一个动作（右键菜单、双击默认动作共用）：关系库旧有的节点按原来的写法，其余按动作词表</summary>
     public static void Run(Explorer ex, TreeNode n, string action)
+    {
+        if (n.Conn == null || n.Nav == null) return;
+        if (NavRules.Legacy(n.Conn, n.Nav)) RunLegacy(ex, n, action);
+        else RunNav(ex, n, action);
+    }
+
+    private static void RunLegacy(Explorer ex, TreeNode n, string action)
     {
         var c = n.Conn;
         if (c == null) return;
-        var db = n.RefDb.Length > 0 ? n.RefDb : c.DefaultDb;
+        var db = n.RefDb.Length > 0 ? n.RefDb : NavRules.DefaultDb(c);
         var cat = n.RefCatalog;
         var name = n.RefTable;
         switch (action)
@@ -224,21 +384,26 @@ internal static class TreeActions
         };
         var title = op == "truncate" ? L.T("dataio.truncateTitle", "name", name) : L.T("dataio.dropTitle", "name", name);
         var hint = op == "truncate" ? L.T("dataio.truncateHint") : L.T("dataio.dropHint");
-        if (!Dialogs.TypeToConfirm(title, hint + "\n\n" + sql, name, op == "truncate" ? L.T("dataio.truncate").TrimEnd('…') : L.T("win.tree.drop"))) return;
+        // 表以外的对象（库、视图、函数等）提示里不说「表名」
+        var prompt = kind == "table" || op == "truncate" ? null : L.T("explorer.actTypeName", "name", name);
+        if (!Dialogs.TypeToConfirm(title, hint + "\n\n" + sql, name, op == "truncate" ? L.T("dataio.truncate").TrimEnd('…') : L.T("win.tree.drop"), prompt)) return;
         if (c.IsProd && !Dialogs.Confirm(L.T("dataio.prodDangerTitle"), L.T("dataio.prodDangerHint", "conn", c.Name, "sql", sql), L.T("common.confirm"), true)) return;
-        await ExecuteDdl(ex, c, op == "drop_database" ? "" : db, sql, name, op == "truncate" ? L.T("dataio.truncated", "name", name) : L.T("dataio.dropped", "name", name));
+        await ExecuteDdl(ex, c, op == "drop_database" ? "" : db, sql, name, op == "truncate" ? L.T("dataio.truncated", "name", name) : L.T("dataio.dropped", "name", name), n.RefCatalog);
         if (op != "truncate")
-            foreach (var t in Workbench.Current!.Tabs.Where(t => t.ConnectionId == c.Id && t.Db == db && (op == "drop_database" || t is TableTab tt && tt.Table == name || t is DesignerTab dt && dt.Table == name)).ToList())
+            foreach (var t in Workbench.Current!.Tabs.Where(t => t.ConnectionId == c.Id && t.Catalog == n.RefCatalog && t.Db == db
+                                                                 && (op == "drop_database" || t is TableTab tt && tt.Table == name || t is DesignerTab dt && dt.Table == name)).ToList())
                 Workbench.Current.Close(t, true);
     }
 
-    /// <summary>在临时会话里执行一条结构语句（清空、删除、建库），完成后刷新对象树</summary>
-    public static async Task ExecuteDdl(Explorer ex, ConnInfo c, string db, string sql, string name, string? okText)
+    /// <summary>在临时会话里执行一条结构语句（清空、删除、建库），完成后刷新对象树；catalog 为有 catalog 层的驱动（PostgreSQL）的数据库</summary>
+    public static async Task ExecuteDdl(Explorer ex, ConnInfo c, string db, string sql, string name, string? okText, string catalog = "")
     {
         var sid = "";
         try
         {
-            sid = (await Core.Post(c.Server.Id, $"/connections/{c.Id}/sessions", Json.O("db", db))).Str("id");
+            var body = Json.O("db", db);
+            if (catalog.Length > 0) body["catalog"] = catalog;
+            sid = (await Core.Post(c.Server.Id, $"/connections/{c.Id}/sessions", body)).Str("id");
             var r = await Core.Post(c.Server.Id, $"/sessions/{sid}/execute", Json.O("sql", sql, "text", sql));
             var bad = r.ArrOrEmpty("results").Objs().FirstOrDefault(x => x.Str("kind") == "error");
             if (bad != null) throw new CoreError("sql_error", bad.Str("error"));

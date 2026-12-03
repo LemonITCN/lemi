@@ -28,7 +28,9 @@ const conns = useConns()
 const toast = useToast()
 const t = i18n.global.t
 
-interface Method { id: string; available: boolean; default?: boolean; reason?: string; warnings?: string[] }
+/** GET /backups/methods 的一项：ext 是产出文件的扩展名，restore_methods 是这种备份能用的还原方式 */
+interface Method { id: string; available: boolean; default?: boolean; reason?: string; warnings?: string[]; ext?: string
+  restore_methods?: { id: string; name: string; name_en: string; available: boolean; reason?: string; rename: boolean }[] }
 
 const name = ref('')
 const connId = ref('')
@@ -167,13 +169,10 @@ async function save() {
   busy.value = true
   try {
     if (needVerifyConn.value && canSetVerifyConn.value && verifyConn.value !== verifyConnOrig.value && conn.value) {
-      if (isMySQL.value) await api.put(`/workspaces/${ws}/backups/settings`, { verify_connection_id: verifyConn.value })
-      else {
-        const vc = { ...verifyConns.value, [conn.value.driver]: verifyConn.value }
-        if (!verifyConn.value) delete vc[conn.value.driver]
-        await api.put(`/workspaces/${ws}/backups/settings`, { verify_connections: vc })
-        verifyConns.value = vc
-      }
+      // 部分更新：只改这个驱动的校验连接（其他驱动与 MySQL 保持原值），空串表示清除
+      const body = isMySQL.value ? { verify_connection_id: verifyConn.value } : { verify_connections: { [conn.value.driver]: verifyConn.value } }
+      const s = await api.put(`/workspaces/${ws}/backups/settings`, body)
+      verifyConns.value = { ...(s?.verify_connections || {}) }
       verifyConnOrig.value = verifyConn.value
     }
     const vs = verifySpec.value.kind === 'manual' ? null : cleanSpec(verifySpec.value)

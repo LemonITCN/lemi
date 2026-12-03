@@ -2,7 +2,8 @@
 //!
 //! - 元素：rect / line / path（M L C Q Z）/ circle / text / group（裁剪、透明度、平移），填充可以是线性渐变。
 //! - 文字用与 `metrics` 相同的界面字体族、按像素字号画，保证与核心的排版一致；HiDPI 下 cairo 自动按缩放因子画。
-//! - 悬停：按 items 倒序找第一个带 tip/act 的元素，提示框自绘在画布上（不额外开窗口）。点击执行 act。
+//! - 悬停：先查按坐标轴的分段 `axis_tips`（§8.4，画竖线 / 横线或阴影指示器并显示该段提示），不在分段里时
+//!   按 items 倒序找第一个带 tip/act 的元素；提示框自绘在画布上（不额外开窗口）。点击执行 act。
 //! - 3D 图：拖动改相机角度，最多每秒 30 次回调重新请求。ER 图：滚轮缩放、拖空白处平移、拖表格（带 id 的元素）。
 //! - 导出 PNG：同一份指令画到 cairo 位图（默认 2 倍）。
 
@@ -57,6 +58,36 @@ pub struct Scene {
     pub tips: Vec<Value>,
     pub acts: Vec<Value>,
     pub camera: Option<Value>,
+    /// 按坐标轴的提示指示器样式（`type`：line / shadow / none，`color`、`sw`、`dash`）
+    pub axis_pointer: Option<Value>,
+    /// 沿基轴的提示分段（首尾相接、按坐标从小到大）
+    pub axis_tips: Vec<AxisTip>,
+}
+
+/// 按坐标轴提示的一段（§8.4）：鼠标落在 `[x0, x1] × [y0, y1]` 里时显示 `tips[tip]`，
+/// 指示线画在 `line_x`（竖线，y0 → y1）或 `line_y`（横线，x0 → x1）。
+#[derive(Clone, Debug, Default)]
+pub struct AxisTip {
+    pub x0: f64,
+    pub x1: f64,
+    pub y0: f64,
+    pub y1: f64,
+    pub line_x: Option<f64>,
+    pub line_y: Option<f64>,
+    pub tip: usize,
+}
+
+fn parse_axis_tip(v: &Value) -> Option<AxisTip> {
+    let num = |k: &str| v.get(k).and_then(Value::as_f64);
+    Some(AxisTip {
+        x0: num("x0")?,
+        x1: num("x1")?,
+        y0: num("y0")?,
+        y1: num("y1")?,
+        line_x: num("line_x"),
+        line_y: num("line_y"),
+        tip: v.get("tip").and_then(Value::as_u64)? as usize,
+    })
 }
 
 fn f(v: &Value, k: &str) -> f64 {
@@ -159,7 +190,14 @@ impl Scene {
             tips: v.get("tips").and_then(Value::as_array).cloned().unwrap_or_default(),
             acts: v.get("acts").and_then(Value::as_array).cloned().unwrap_or_default(),
             camera: v.get("camera").cloned().filter(|c| !c.is_null()),
+            axis_pointer: v.get("axis_pointer").cloned().filter(|c| !c.is_null()),
+            axis_tips: v.get("axis_tips").and_then(Value::as_array).map(|a| a.iter().filter_map(parse_axis_tip).collect()).unwrap_or_default(),
         }
+    }
+
+    /// 包含该点（场景坐标）的按坐标轴提示分段。
+    pub fn axis_tip_at(&self, x: f64, y: f64) -> Option<usize> {
+        self.axis_tips.iter().position(|t| x >= t.x0 && x <= t.x1 && y >= t.y0 && y <= t.y1)
     }
 
 }
@@ -537,6 +575,10 @@ pub struct SceneView {
     zoom: Cell<f64>,
     pan: Cell<(f64, f64)>,
     hover: RefCell<Option<(usize, f64, f64)>>,
+    /// 当前悬停的按坐标轴提示分段（画指示器用）
+    axis_hover: Cell<Option<usize>>,
+    /// 鼠标在画布上的最近位置（换了场景，例如监控曲线刷新时，按它重新算悬停）
+    pointer: Cell<Option<(f64, f64)>>,
     pub offsets: RefCell<HashMap<String, (f64, f64)>>,
     hidden_ids: RefCell<Option<Rc<dyn Fn(&Item) -> bool>>>,
     on_act: RefCell<Option<ActFn>>,
@@ -569,6 +611,8 @@ impl SceneView {
             zoom: Cell::new(1.0),
             pan: Cell::new((0.0, 0.0)),
             hover: RefCell::new(None),
+            axis_hover: Cell::new(None),
+            pointer: Cell::new(None),
             offsets: RefCell::new(HashMap::new()),
             hidden_ids: RefCell::new(None),
             on_act: RefCell::new(None),
@@ -618,6 +662,8 @@ impl SceneView {
             motion.connect_leave(move |_| {
                 if let Some(v) = w.upgrade() {
                     v.hover.replace(None);
+                    v.axis_hover.set(None);
+                    v.pointer.set(None);
                     v.area.queue_draw();
                 }
             });
@@ -676,10 +722,15 @@ impl SceneView {
     }
 
     pub fn set_scene(&self, s: Scene) {
+        self.axis_hover.set(None);
         let s = Rc::new(s);
         self.scene.replace(Some(s));
         self.hover.replace(None);
         self.update_size();
+        // 鼠标还停在画布上（例如定时刷新的曲线）：按新场景重新算悬停，提示不至于一刷新就消失
+        if let Some((x, y)) = self.pointer.get() {
+            self.on_motion(x, y);
+        }
         self.area.queue_draw();
     }
 
@@ -794,18 +845,36 @@ impl SceneView {
     // ---------- 事件 ----------
 
     fn on_motion(&self, x: f64, y: f64) {
+        self.pointer.set(Some((x, y)));
         let Some(s) = self.scene.borrow().clone() else { return };
         let (sx, sy) = self.to_scene(x, y);
-        let hit = hit_test(&s, &self.offsets.borrow(), sx, sy);
-        let tip = hit.as_ref().and_then(|c| c.tip);
-        let cursor = if hit.as_ref().map(|c| c.act.is_some()).unwrap_or(false) { "pointer" } else { "default" };
-        self.area.set_cursor_from_name(Some(cursor));
+        // 按坐标轴的提示优先：落在某一段里就显示该段的指示器与提示
+        let axis = s.axis_tip_at(sx, sy);
+        let (tip, act) = match axis {
+            Some(i) => (Some(s.axis_tips[i].tip), false),
+            None => {
+                let hit = hit_test(&s, &self.offsets.borrow(), sx, sy);
+                (hit.as_ref().and_then(|c| c.tip), hit.as_ref().map(|c| c.act.is_some()).unwrap_or(false))
+            }
+        };
+        self.area.set_cursor_from_name(Some(if act { "pointer" } else { "default" }));
         let new = tip.map(|t| (t, x, y));
-        let changed = *self.hover.borrow() != new;
+        let changed = *self.hover.borrow() != new || self.axis_hover.get() != axis;
         if changed {
             self.hover.replace(new);
+            self.axis_hover.set(axis);
             self.area.queue_draw();
         }
+    }
+
+    /// 自测用：停在第 `i` 个按坐标轴提示分段的中间（没有分段时返回 false）。
+    pub fn hover_axis_segment(&self, i: usize) -> bool {
+        let Some(s) = self.scene.borrow().clone() else { return false };
+        let Some(t) = s.axis_tips.get(i).cloned() else { return false };
+        let (k, ox, oy) = self.scale_and_origin(self.area.width() as f64, self.area.height() as f64);
+        let (cx, cy) = ((t.x0 + t.x1) / 2.0, (t.y0 + t.y1) / 2.0);
+        self.on_motion(cx * k + ox, cy * k + oy);
+        true
     }
 
     fn on_click(&self, x: f64, y: f64) {
@@ -919,9 +988,35 @@ impl SceneView {
         cr.scale(k, k);
         let hide = self.hidden_ids.borrow().clone();
         let none = |_: &Item| false;
+        let axis = self.axis_hover.get().and_then(|i| s.axis_tips.get(i).cloned());
+        let ptype = s.axis_pointer.as_ref().and_then(|p| p.get("type")).and_then(Value::as_str).unwrap_or("line").to_string();
+        // 阴影指示器垫在图形下面，指示线画在上面
+        if let (Some(t), "shadow") = (&axis, ptype.as_str()) {
+            let c = s.axis_pointer.as_ref().and_then(|p| color(p, "color")).unwrap_or_else(|| crate::core::palette::color("chart.pointer_shadow"));
+            set_rgba(cr, &c);
+            cr.rectangle(t.x0, t.y0, t.x1 - t.x0, t.y1 - t.y0);
+            let _ = cr.fill();
+        }
         match &hide {
             Some(f) => render(cr, &s, &self.offsets.borrow(), f.as_ref()),
             None => render(cr, &s, &self.offsets.borrow(), &none),
+        }
+        if let (Some(t), "line" | "cross") = (&axis, ptype.as_str()) {
+            let p = s.axis_pointer.clone().unwrap_or(Value::Null);
+            let c = color(&p, "color").unwrap_or_else(|| crate::core::palette::color("chart.pointer"));
+            let sw = p.get("sw").and_then(Value::as_f64).unwrap_or(1.0);
+            match (t.line_x, t.line_y) {
+                (Some(lx), _) => {
+                    cr.move_to(lx, t.y0);
+                    cr.line_to(lx, t.y1);
+                }
+                (None, Some(ly)) => {
+                    cr.move_to(t.x0, ly);
+                    cr.line_to(t.x1, ly);
+                }
+                _ => {}
+            }
+            stroke_with(cr, &c, sw, &dash(&p));
         }
         let _ = cr.restore();
         if let Some((tip, x, y)) = *self.hover.borrow() {

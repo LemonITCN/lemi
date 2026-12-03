@@ -428,6 +428,60 @@ pub fn toast_error(text: &str) {
     toast("error", text);
 }
 
+/// 一条带进度条的通知（下载、上传期间一直显示，`close()` 收起）；给了 `on_cancel` 时带「取消」按钮。
+pub struct ProgressToast {
+    root: gtk::Box,
+    bar: gtk::ProgressBar,
+}
+
+impl ProgressToast {
+    /// 进度（0–1）；总量未知时用 `pulse`。
+    pub fn set_fraction(&self, f: f64) {
+        self.bar.set_fraction(f.clamp(0.0, 1.0));
+    }
+
+    pub fn pulse(&self) {
+        self.bar.pulse();
+    }
+
+    pub fn close(&self) {
+        if let Some(p) = self.root.parent().and_downcast::<gtk::Box>() {
+            p.remove(&self.root);
+        }
+    }
+}
+
+pub fn progress_toast(text: &str, on_cancel: Option<Box<dyn Fn()>>) -> Rc<ProgressToast> {
+    let root = vbox(6);
+    root.add_css_class("lemi-toast");
+    root.add_css_class("progress");
+    let row = hbox(8);
+    let l = gtk::Label::new(Some(text));
+    l.set_xalign(0.0);
+    l.set_hexpand(true);
+    l.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+    l.set_max_width_chars(48);
+    row.append(&l);
+    if let Some(f) = on_cancel {
+        let b = gtk::Button::with_label(&tr("client.file.cancel"));
+        b.add_css_class("flat");
+        b.connect_clicked(move |b| {
+            b.set_sensitive(false);
+            f();
+        });
+        row.append(&b);
+    }
+    root.append(&row);
+    let bar = gtk::ProgressBar::new();
+    bar.set_size_request(320, -1);
+    root.append(&bar);
+    match TOASTS.with(|t| t.borrow().as_ref().and_then(|w| w.upgrade())) {
+        Some(area) => area.append(&root),
+        None => eprintln!("lemi: {text}"),
+    }
+    Rc::new(ProgressToast { root, bar })
+}
+
 /// 复制到剪贴板。
 pub fn copy_text(text: &str) {
     if let Some(d) = gdk::Display::default() {

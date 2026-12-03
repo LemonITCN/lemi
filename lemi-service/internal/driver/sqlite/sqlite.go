@@ -27,7 +27,7 @@ func (d *Driver) Info() driver.Info {
 		ID: "sqlite", Name: "SQLite", Category: "relational", QueryLanguage: "sql:sqlite", FileBased: true,
 		Model: driver.ModelRelational, Levels: driver.Levels{DB: "库", Table: "表"}, LevelsEN: driver.Levels{DB: "Database", Table: "Table"},
 		Console:     driver.ConsoleInfo{Language: "sql:sqlite", Split: true, Explain: true, Transactions: true, Example: "SELECT * FROM users LIMIT 100;"},
-		EditKeyHint: "主键、非空唯一键或 rowid", Methods: []string{"sqlite_file", "lemi"},
+		EditKeyHint: "主键、非空唯一键或 rowid", Methods: []string{"sqlite_file", "lemi"}, NavGroups: driver.SQLNavGroups(),
 		Capabilities: []string{driver.CapNavigate, driver.CapIntrospect, driver.CapQuery, driver.CapEdit, driver.CapDDL,
 			driver.CapDump, driver.CapBackup, driver.CapMonitor, driver.CapReadOnly},
 		Form: []driver.FormField{

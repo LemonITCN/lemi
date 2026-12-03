@@ -57,9 +57,37 @@ pub fn load(resp: &Value) {
         flatten("", s, &mut map);
     }
     let lang = resp.get("lang").and_then(Value::as_str).unwrap_or("zh-CN").to_string();
+    overlay(&lang, &mut map);
     TABLE.with(|t| *t.borrow_mut() = map);
     LANG.with(|l| *l.borrow_mut() = lang);
     MISSING.with(|m| m.borrow_mut().clear());
+}
+
+/// 开发与翻译用：环境变量 `LEMI_STRINGS_OVERLAY` 指向一个目录时，把其中的 `linux.<lang>.json`
+/// 叠加在核心下发的文案上（新加的键不用重编核心就能看到；英文缺的键退回中文文件）。正式使用不设置。
+fn overlay(lang: &str, map: &mut HashMap<String, String>) {
+    let Some(dir) = std::env::var_os("LEMI_STRINGS_OVERLAY").filter(|d| !d.is_empty()) else { return };
+    let dir = std::path::PathBuf::from(dir);
+    let read = |name: &str| -> HashMap<String, String> {
+        let f = dir.join(name);
+        let mut out = HashMap::new();
+        if let Ok(text) = std::fs::read_to_string(&f) {
+            match serde_json::from_str::<Value>(&text) {
+                Ok(v) => flatten("", &v, &mut out),
+                Err(e) => eprintln!("lemi: {}: {e}", f.display()),
+            }
+        }
+        out
+    };
+    let zh = read("linux.zh-CN.json");
+    if lang.starts_with("zh") {
+        map.extend(zh);
+        return;
+    }
+    map.extend(read(&format!("linux.{lang}.json")));
+    for (k, v) in zh {
+        map.entry(k).or_insert(v);
+    }
 }
 
 fn flatten(prefix: &str, v: &Value, out: &mut HashMap<String, String>) {
@@ -99,6 +127,12 @@ pub fn tr(key: &str) -> String {
     if let Some(s) = lookup(key) {
         return s;
     }
+    // 核心还没下发文案（起不来、还在启动）：先查程序自带的 desktop.<lang>.json，再用内置的几句
+    if TABLE.with(|t| t.borrow().is_empty()) {
+        if let Some(s) = bundled(key) {
+            return s;
+        }
+    }
     if let Some(s) = builtin(key) {
         return s.to_string();
     }
@@ -124,7 +158,33 @@ pub fn missing() -> Vec<String> {
     MISSING.with(|m| m.borrow().iter().cloned().collect())
 }
 
-/// 核心起不来时只能由界面自己显示的几句话（此时拿不到 core.strings）。
+thread_local! {
+    static BUNDLED: RefCell<Option<HashMap<String, String>>> = const { RefCell::new(None) };
+}
+
+/// 程序自带的通用文案（docs/desktop.md §8.1.1）：安装包把核心的 `desktop.<lang>.json` 放在
+/// `<程序目录>/share/lemi/strings/`，核心起不来时（找不到 lemi-core、启动失败）界面从这里取 `client.core.*` 等文案。
+fn bundled(key: &str) -> Option<String> {
+    BUNDLED.with(|b| {
+        let mut b = b.borrow_mut();
+        if b.is_none() {
+            let mut map = HashMap::new();
+            let lang = if system_lang().starts_with("zh") { "zh-CN" } else { "en" };
+            if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("share/lemi/strings"))) {
+                if let Ok(text) = std::fs::read_to_string(dir.join(format!("desktop.{lang}.json"))) {
+                    if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                        flatten("", &v, &mut map);
+                    }
+                }
+            }
+            *b = Some(map);
+        }
+        let m = b.as_ref()?;
+        m.get(&format!("{key}.linux")).or_else(|| m.get(key)).cloned()
+    })
+}
+
+/// 核心起不来、程序目录里也没有自带文案（开发运行）时由界面自己显示的几句话。
 fn builtin(key: &str) -> Option<&'static str> {
     let zh = is_zh_env();
     Some(match key {
@@ -163,7 +223,7 @@ fn builtin(key: &str) -> Option<&'static str> {
                 "Details"
             }
         }
-        "linux.core.not_found" => {
+        "client.core.not_found" => {
             if zh {
                 "找不到 lemi-core。它应与 Lemi 在同一目录，开发时可用环境变量 LEMI_CORE 指定。"
             } else {
