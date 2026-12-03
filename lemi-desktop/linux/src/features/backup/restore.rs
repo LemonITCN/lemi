@@ -1,0 +1,932 @@
+//! 还原（同网页版 RestoreWizard.vue 与 RestoresPane.vue）：
+//!
+//! - 向导：目标连接与读取的存储目标、还原方式、库名映射 → 预检（目标非空要输入库名确认；生产环境连接一律再输入连接名确认）
+//!   → 执行（实时进度，可取消）→ 结果；
+//! - 还原记录：还原到哪个连接、库名映射、方式、结果；运行中显示进度，可取消；可以打开来源备份。
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gtk::glib;
+use gtk::prelude::*;
+use serde_json::{json, Map, Value};
+
+use super::live::{self, ProgressView};
+use super::{fmt_count, fmt_duration, fmt_time, notice, restore_method_label, status_badge, Choice, Scope};
+use crate::core::model::Conn;
+use crate::core::{api, icons, tr};
+use crate::trf;
+use crate::widgets::dialogs::Dialog;
+use crate::widgets::util;
+
+/// 打开还原向导。`on_done` 在还原结束（成功或失败）后调用。
+pub fn open_wizard(scope: &Scope, run: Value, targets: Vec<Value>, on_done: Option<Rc<dyn Fn()>>) -> Rc<Wizard> {
+    let wz = Wizard::new(scope.clone(), run, targets, on_done);
+    let w2 = wz.clone();
+    glib::spawn_future_local(async move {
+        w2.d.window.present();
+        w2.init().await;
+        let _ = w2.d.run().await;
+        w2.close();
+    });
+    wz
+}
+
+pub struct Wizard {
+    scope: Scope,
+    run: Value,
+    on_done: Option<Rc<dyn Fn()>>,
+    pub d: Rc<Dialog>,
+    steps: gtk::Box,
+    stack: gtk::Stack,
+    pub step: Cell<u8>,
+    conns: RefCell<Vec<Conn>>,
+    pub conn: Rc<Choice>,
+    no_target: gtk::Label,
+    source: Rc<Choice>,
+    method: Rc<Choice>,
+    map_box: gtk::Box,
+    mapping: RefCell<Vec<(String, gtk::Entry)>>,
+    check_box: gtk::Box,
+    items: RefCell<Vec<Value>>,
+    confirms: RefCell<HashMap<String, gtk::Entry>>,
+    prod_entry: RefCell<Option<(String, gtk::Entry)>>,
+    result_box: gtk::Box,
+    err: gtk::Label,
+    back: gtk::Button,
+    cancel: gtk::Button,
+    next: gtk::Button,
+    start: gtk::Button,
+    stop: gtk::Button,
+    done: gtk::Button,
+    pub rec: RefCell<Value>,
+    prog: RefCell<Option<Rc<ProgressView>>>,
+    live_sub: Cell<u64>,
+    closed: Cell<bool>,
+}
+
+impl Wizard {
+    fn new(scope: Scope, run: Value, targets: Vec<Value>, on_done: Option<Rc<dyn Fn()>>) -> Rc<Self> {
+        let d = Dialog::new(None, &tr("backup.restore.title"), 640);
+        // 步骤：目标 → 预检 → 执行
+        let steps = util::hbox(18);
+        steps.set_margin_bottom(6);
+        d.content.append(&steps);
+        let stack = gtk::Stack::new();
+        stack.set_vhomogeneous(false);
+        stack.set_hhomogeneous(false);
+        stack.set_vexpand(true);
+        d.content.append(&stack);
+
+        // 第一步
+        let s1 = util::vbox(12);
+        let g = util::FormGrid::new();
+        let conn = Choice::new(Vec::new(), "");
+        let crow = util::vbox(4);
+        crow.append(&conn.dd);
+        let no_target = util::label(&tr("backup.restore.noTarget"));
+        no_target.add_css_class("lemi-muted");
+        no_target.add_css_class("lemi-small");
+        no_target.set_visible(false);
+        crow.append(&no_target);
+        g.add(&tr("backup.restore.target"), &tr("backup.restore.targetHelp"), &crow);
+        let ok_files: Vec<&Value> = api::arr(&run, "files").iter().filter(|f| api::s(f, "status") == "ok").collect();
+        let mut sopts = vec![(String::new(), tr("backup.restore.auto"))];
+        sopts.extend(ok_files.iter().map(|f| {
+            let id = api::s(f, "target_id");
+            let name = targets.iter().find(|t| api::s(t, "id") == id).map(|t| api::s(t, "name").to_string()).unwrap_or_else(|| id.to_string());
+            (id.to_string(), name)
+        }));
+        let source = Choice::new(sopts, "");
+        let source_row = util::hbox(0);
+        source_row.append(&source.dd);
+        source.dd.set_hexpand(true);
+        g.add(&tr("backup.restore.source"), "", &source_row);
+        let methods = method_options(api::s(&run, "method"));
+        let mopts: Vec<(String, String)> = methods.iter().map(|m| (m.to_string(), restore_method_label(m))).collect();
+        let method = Choice::new(mopts, methods[0]);
+        method.dd.set_sensitive(methods.len() > 1);
+        g.add(&tr("backup.restore.method"), "", &method.dd);
+        s1.append(&g.grid);
+        // 只有一个可读的存储目标时不用选
+        if ok_files.len() <= 1 {
+            source_row.set_visible(false);
+            if let Some(l) = g.grid.child_at(0, 1) {
+                l.set_visible(false);
+            }
+        }
+        let map_box = util::vbox(6);
+        s1.append(&map_box);
+        stack.add_named(&s1, Some("1"));
+
+        // 第二步：预检结果
+        let check_box = util::vbox(8);
+        stack.add_named(&check_box, Some("2"));
+
+        // 第三步：执行与结果
+        let result_box = util::vbox(10);
+        stack.add_named(&result_box, Some("3"));
+
+        let err = util::message_box("error", "");
+        err.set_visible(false);
+        d.content.append(&err);
+
+        let back = gtk::Button::with_label(&tr("backup.restore.back"));
+        back.add_css_class("flat");
+        d.footer_start.append(&back);
+        let cancel = gtk::Button::with_label(&tr("common.cancel"));
+        let next = util::primary(&tr("backup.restore.precheck"));
+        let start = gtk::Button::with_label(&tr("backup.restore.start"));
+        start.add_css_class("destructive-action");
+        let stop = util::button(Some("stop"), &tr("backup.cancel"));
+        let done = util::primary(&tr("common.done"));
+        for b in [&cancel, &next, &start, &stop, &done] {
+            d.footer.append(b);
+        }
+        let wz = Rc::new(Wizard {
+            scope,
+            run,
+            on_done,
+            d,
+            steps,
+            stack,
+            step: Cell::new(1),
+            conns: RefCell::new(Vec::new()),
+            conn,
+            no_target,
+            source,
+            method,
+            map_box,
+            mapping: RefCell::new(Vec::new()),
+            check_box,
+            items: RefCell::new(Vec::new()),
+            confirms: RefCell::new(HashMap::new()),
+            prod_entry: RefCell::new(None),
+            result_box,
+            err,
+            back,
+            cancel,
+            next,
+            start,
+            stop,
+            done,
+            rec: RefCell::new(Value::Null),
+            prog: RefCell::new(None),
+            live_sub: Cell::new(0),
+            closed: Cell::new(false),
+        });
+        wz.wire();
+        wz.set_step(1);
+        wz
+    }
+
+    fn wire(self: &Rc<Self>) {
+        {
+            let w = self.d.window.downgrade();
+            self.cancel.connect_clicked(move |_| {
+                if let Some(w) = w.upgrade() {
+                    w.close();
+                }
+            });
+        }
+        {
+            let w = self.d.window.downgrade();
+            self.done.connect_clicked(move |_| {
+                if let Some(w) = w.upgrade() {
+                    w.close();
+                }
+            });
+        }
+        {
+            let w = Rc::downgrade(self);
+            self.back.connect_clicked(move |_| {
+                if let Some(wz) = w.upgrade() {
+                    wz.err.set_visible(false);
+                    wz.set_step(1);
+                }
+            });
+        }
+        {
+            let w = Rc::downgrade(self);
+            self.next.connect_clicked(move |_| {
+                let Some(wz) = w.upgrade() else { return };
+                glib::spawn_future_local(async move {
+                    wz.precheck().await;
+                });
+            });
+        }
+        {
+            let w = Rc::downgrade(self);
+            self.start.connect_clicked(move |_| {
+                let Some(wz) = w.upgrade() else { return };
+                glib::spawn_future_local(async move {
+                    wz.start().await;
+                });
+            });
+        }
+        {
+            let w = Rc::downgrade(self);
+            self.stop.connect_clicked(move |b| {
+                let Some(wz) = w.upgrade() else { return };
+                b.set_sensitive(false);
+                glib::spawn_future_local(async move {
+                    let id = api::s(&wz.rec.borrow(), "id").to_string();
+                    if let Err(e) = api::post(&wz.scope.server, &wz.scope.path(&format!("/tasks/{}/cancel", api::enc(&id))), json!({})).await {
+                        wz.show_err(&e.text());
+                    }
+                });
+            });
+        }
+        {
+            let w = Rc::downgrade(self);
+            self.conn.connect_changed(move |_| {
+                if let Some(wz) = w.upgrade() {
+                    wz.next.set_sensitive(!wz.conn.value().is_empty());
+                }
+            });
+        }
+        {
+            let w = Rc::downgrade(self);
+            self.method.connect_changed(move |_| {
+                if let Some(wz) = w.upgrade() {
+                    wz.render_mapping();
+                }
+            });
+        }
+        {
+            let w = Rc::downgrade(self);
+            let sub = live::on(move |server, p| {
+                let Some(wz) = w.upgrade() else { return };
+                if server != wz.scope.server {
+                    return;
+                }
+                wz.on_progress(p);
+            });
+            self.live_sub.set(sub);
+        }
+    }
+
+    /// 可选的目标连接：同类型、非只读、有写权限（同网页版）。默认原连接。
+    async fn init(self: &Rc<Self>) {
+        let driver = api::s(&self.run, "driver").to_string();
+        let list: Vec<Conn> = self.scope.conns().await.into_iter().filter(|c| c.driver == driver && !c.read_only && (c.access == "write" || c.access == "manage")).collect();
+        let opts: Vec<(String, String)> = list.iter().map(|c| (c.id.clone(), if c.is_prod() { format!("{} · PROD", c.name) } else { c.name.clone() })).collect();
+        let def = api::s(&self.run, "connection_id").to_string();
+        let sel = if list.iter().any(|c| c.id == def) { def } else { list.first().map(|c| c.id.clone()).unwrap_or_default() };
+        self.conn.set_options(opts, &sel);
+        self.no_target.set_visible(list.is_empty());
+        self.conn.dd.set_visible(!list.is_empty());
+        *self.conns.borrow_mut() = list;
+        self.next.set_sensitive(!sel.is_empty());
+        self.render_mapping();
+    }
+
+    fn is_mysql(&self) -> bool {
+        api::s(&self.run, "driver") == "mysql"
+    }
+
+    fn is_pg(&self) -> bool {
+        api::s(&self.run, "driver") == "postgres"
+    }
+
+    /// 能改库名（MySQL）/ 模式名（PostgreSQL 的自研导入）还原。
+    fn can_map(&self) -> bool {
+        self.is_mysql() || (self.is_pg() && self.method.value() == "lemi")
+    }
+
+    fn render_mapping(&self) {
+        util::clear_box(&self.map_box);
+        self.mapping.borrow_mut().clear();
+        if !self.can_map() {
+            let l = util::muted(&tr("backup.restore.sqliteReplace"));
+            l.set_max_width_chars(70);
+            l.add_css_class("lemi-small");
+            self.map_box.append(&l);
+            return;
+        }
+        let (title, tip) = if self.is_pg() {
+            (tr("backup.restore.mappingPg"), tr("backup.restore.mappingHelpPg"))
+        } else {
+            (tr("backup.restore.mapping"), tr("backup.restore.mappingHelp"))
+        };
+        self.map_box.append(&util::label_with_tip(&title, &tip));
+        let g = gtk::Grid::new();
+        g.set_row_spacing(6);
+        g.set_column_spacing(10);
+        for (i, db) in api::arr(&self.run, "databases").iter().filter_map(Value::as_str).enumerate() {
+            let r = i as i32;
+            let l = util::label(db);
+            l.add_css_class("lemi-mono");
+            util::ellipsize(&l);
+            l.set_hexpand(true);
+            g.attach(&l, 0, r, 1, 1);
+            let ar = icons::image("arrow-right", 14);
+            ar.add_css_class("lemi-muted");
+            g.attach(&ar, 1, r, 1, 1);
+            let e = util::entry(db, "");
+            e.add_css_class("lemi-mono");
+            e.set_hexpand(true);
+            g.attach(&e, 2, r, 1, 1);
+            self.mapping.borrow_mut().push((db.to_string(), e));
+        }
+        self.map_box.append(&g);
+    }
+
+    fn set_step(&self, n: u8) {
+        self.step.set(n);
+        self.stack.set_visible_child_name(&n.to_string());
+        util::clear_box(&self.steps);
+        for i in 1..=3u8 {
+            let bx = util::hbox(6);
+            let num = util::badge(&i.to_string(), if i == n { "accent" } else if i < n { "success" } else { "" });
+            bx.append(&num);
+            let l = util::label(&tr(&format!("backup.restore.step.{i}")));
+            if i == n {
+                l.add_css_class("lemi-bold");
+            } else {
+                l.add_css_class("lemi-muted");
+            }
+            bx.append(&l);
+            self.steps.append(&bx);
+        }
+        self.back.set_visible(n == 2);
+        self.cancel.set_visible(n < 3);
+        self.next.set_visible(n == 1);
+        self.start.set_visible(n == 2);
+        let finished = n == 3 && self.finished();
+        self.stop.set_visible(n == 3 && !finished);
+        self.done.set_visible(n == 3 && finished);
+        // 焦点放在这一步要操作的地方（也免得可选中的文字被整段选中）
+        match n {
+            1 => {
+                self.d.set_default(&self.next);
+                self.next.grab_focus();
+            }
+            2 => {
+                let first = self.confirms.borrow().values().next().cloned().or_else(|| self.prod_entry.borrow().as_ref().map(|(_, e)| e.clone()));
+                match first {
+                    Some(e) => {
+                        e.grab_focus();
+                    }
+                    None => {
+                        self.back.grab_focus();
+                    }
+                }
+            }
+            _ => {
+                if finished {
+                    self.d.set_default(&self.done);
+                    self.done.grab_focus();
+                } else {
+                    self.stop.grab_focus();
+                }
+            }
+        }
+    }
+
+    fn finished(&self) -> bool {
+        let r = self.rec.borrow();
+        !r.is_null() && api::s(&r, "status") != "running"
+    }
+
+    fn show_err(&self, t: &str) {
+        self.err.set_text(t);
+        self.err.set_visible(!t.is_empty());
+    }
+
+    fn body(&self) -> Value {
+        let mut map = Map::new();
+        if self.can_map() {
+            for (db, e) in self.mapping.borrow().iter() {
+                map.insert(db.clone(), json!(e.text().trim()));
+            }
+        }
+        let mut confirm = Map::new();
+        for (k, e) in self.confirms.borrow().iter() {
+            confirm.insert(k.clone(), json!(e.text().trim()));
+        }
+        json!({"connection_id": self.conn.value(), "database_map": map, "method": self.method.value(), "target_id": self.source.value(), "confirm": confirm})
+    }
+
+    fn target_conn(&self) -> Option<Conn> {
+        let id = self.conn.value();
+        self.conns.borrow().iter().find(|c| c.id == id).cloned()
+    }
+
+    /// 预检：目标是否存在、是否为空（非空要输入库名 / 连接名确认）。
+    pub async fn precheck(self: &Rc<Self>) -> bool {
+        self.show_err("");
+        self.next.set_sensitive(false);
+        self.confirms.borrow_mut().clear();
+        let path = self.scope.path(&format!("/runs/{}/restore/precheck", api::enc(api::s(&self.run, "id"))));
+        let r = api::post(&self.scope.server, &path, self.body()).await;
+        self.next.set_sensitive(true);
+        match r {
+            Ok(v) => {
+                *self.items.borrow_mut() = api::arr(&v, "items").to_vec();
+                self.render_check();
+                self.set_step(2);
+                let me = api::s(&v, "method_error");
+                if !me.is_empty() {
+                    self.show_err(me);
+                }
+                true
+            }
+            Err(e) => {
+                self.show_err(&e.text());
+                false
+            }
+        }
+    }
+
+    fn render_check(self: &Rc<Self>) {
+        util::clear_box(&self.check_box);
+        self.confirms.borrow_mut().clear();
+        *self.prod_entry.borrow_mut() = None;
+        let conn = self.target_conn();
+        let cname = conn.as_ref().map(|c| c.name.clone()).unwrap_or_default();
+        let named = self.is_mysql() || self.is_pg();
+        for it in self.items.borrow().iter() {
+            let need = api::b(it, "need_confirm");
+            let card = util::vbox(8);
+            card.add_css_class("lemi-card");
+            let h = util::hbox(8);
+            let img = icons::image(if need { "warning" } else { "success" }, 15);
+            img.add_css_class(if need { "lemi-warning" } else { "lemi-success" });
+            h.append(&img);
+            let t = util::label(if named { api::s(it, "target") } else { &cname });
+            t.add_css_class("lemi-mono");
+            h.append(&t);
+            let state = if !api::b(it, "exists") {
+                tr("backup.restore.notExists")
+            } else if api::i(it, "tables") > 0 {
+                trf!("backup.restore.tables", n = api::i(it, "tables"))
+            } else {
+                tr("backup.restore.empty")
+            };
+            h.append(&util::muted_line(&state));
+            card.append(&h);
+            if need {
+                let text = api::s(it, "confirm_text").to_string();
+                let msg = if named { trf!("backup.restore.needConfirm", name = text) } else { trf!("backup.restore.sqliteConfirm", name = text) };
+                let m = util::label(&msg);
+                m.set_wrap(true);
+                m.set_max_width_chars(70);
+                m.add_css_class("lemi-small");
+                card.append(&m);
+                let e = util::entry("", &trf!("backup.restore.confirmPh", name = text));
+                e.add_css_class("lemi-mono");
+                let w = Rc::downgrade(self);
+                e.connect_changed(move |_| {
+                    if let Some(wz) = w.upgrade() {
+                        wz.sync_start();
+                    }
+                });
+                card.append(&e);
+                self.confirms.borrow_mut().insert(api::s(it, "target").to_string(), e);
+            }
+            self.check_box.append(&card);
+        }
+        // 生产环境连接：不管目标是否为空，都要再输入连接名确认
+        if let Some(c) = conn.filter(|c| c.is_prod()) {
+            let card = util::vbox(8);
+            card.add_css_class("lemi-card");
+            card.add_css_class("prod");
+            let h = util::hbox(8);
+            let img = icons::image("shield", 15);
+            img.add_css_class("lemi-danger");
+            h.append(&img);
+            h.append(&util::badge("PROD", "danger"));
+            let t = util::label(&c.name);
+            t.add_css_class("lemi-bold");
+            h.append(&t);
+            card.append(&h);
+            let m = util::label(&trf!("linux.backup.restore.prodConfirm", name = c.name));
+            m.set_wrap(true);
+            m.set_max_width_chars(70);
+            m.add_css_class("lemi-small");
+            card.append(&m);
+            let e = util::entry("", &trf!("backup.restore.confirmPh", name = c.name));
+            let w = Rc::downgrade(self);
+            e.connect_changed(move |_| {
+                if let Some(wz) = w.upgrade() {
+                    wz.sync_start();
+                }
+            });
+            card.append(&e);
+            self.check_box.append(&card);
+            *self.prod_entry.borrow_mut() = Some((c.name.clone(), e));
+        }
+        self.sync_start();
+    }
+
+    /// 「开始还原」：需要确认的都输对了才能点。
+    fn sync_start(&self) {
+        let items = self.items.borrow();
+        let confirms = self.confirms.borrow();
+        let mut ok = items.iter().all(|it| {
+            !api::b(it, "need_confirm") || confirms.get(api::s(it, "target")).map(|e| e.text().trim() == api::s(it, "confirm_text")).unwrap_or(false)
+        });
+        if let Some((name, e)) = self.prod_entry.borrow().as_ref() {
+            ok = ok && e.text().trim() == name.as_str();
+        }
+        self.start.set_sensitive(ok);
+    }
+
+    /// 开始还原（异步执行，结果看实时进度与还原记录）。
+    pub async fn start(self: &Rc<Self>) -> bool {
+        self.show_err("");
+        self.start.set_sensitive(false);
+        let path = self.scope.path(&format!("/runs/{}/restore", api::enc(api::s(&self.run, "id"))));
+        match api::post(&self.scope.server, &path, self.body()).await {
+            Ok(rec) => {
+                live::seed(&self.scope.server, &rec);
+                let id = api::s(&rec, "id").to_string();
+                *self.rec.borrow_mut() = rec;
+                self.render_result();
+                self.set_step(3);
+                // 结束的消息可能在接口返回之前就到了
+                if live::get(&self.scope.server, &id).map(|p| api::b(&p, "done")).unwrap_or(false) {
+                    self.finish(id);
+                }
+                true
+            }
+            Err(e) => {
+                if e.code == "restore_confirm_required" {
+                    if let Some(a) = e.extra.as_array() {
+                        *self.items.borrow_mut() = a.clone();
+                        self.render_check();
+                    }
+                }
+                self.sync_start();
+                self.show_err(&e.text());
+                false
+            }
+        }
+    }
+
+    fn render_result(&self) {
+        util::clear_box(&self.result_box);
+        *self.prog.borrow_mut() = None;
+        let rec = self.rec.borrow().clone();
+        if api::s(&rec, "status") == "running" {
+            let id = api::s(&rec, "id");
+            let pv = ProgressView::new(false);
+            match live::get(&self.scope.server, id) {
+                Some(p) => pv.set(&p),
+                None => pv.waiting(),
+            }
+            self.result_box.append(&pv.root);
+            let l = util::muted_line(&tr("backup.restore.running"));
+            self.result_box.append(&l);
+            *self.prog.borrow_mut() = Some(pv);
+            return;
+        }
+        let ok = api::s(&rec, "status") == "success";
+        let mut lines: Vec<String> = Vec::new();
+        lines.push(if ok { tr("backup.restore.done") } else { tr("backup.restore.failed") });
+        if let Some(imp) = rec.get("result").and_then(|r| r.get("import")) {
+            let n = imp.get("Statements").or_else(|| imp.get("statements")).and_then(Value::as_i64).unwrap_or(0);
+            let errs = imp.get("Errors").or_else(|| imp.get("errors")).and_then(Value::as_i64).unwrap_or(0);
+            let mut t = trf!("backup.restore.statements", n = fmt_count(n));
+            if errs > 0 {
+                t = format!("{t} · {}", trf!("backup.restore.errors", n = errs));
+            }
+            lines.push(t);
+        }
+        let prev = rec.get("result").map(|r| api::s(r, "previous_file").to_string()).unwrap_or_default();
+        if !prev.is_empty() {
+            lines.push(trf!("backup.restore.previous", f = prev));
+        }
+        if ok {
+            self.result_box.append(&notice("success", "success", &lines.join("\n")));
+        } else {
+            let mut t = lines.join("\n");
+            let e = api::s(&rec, "error");
+            if !e.is_empty() {
+                t = format!("{t}\n{e}");
+            }
+            self.result_box.append(&notice("danger", "error", &t));
+        }
+    }
+
+    fn on_progress(self: &Rc<Self>, p: &Value) {
+        let id = api::s(&self.rec.borrow(), "id").to_string();
+        if id.is_empty() || api::s(p, "id") != id {
+            return;
+        }
+        if !api::b(p, "done") {
+            if let Some(pv) = self.prog.borrow().as_ref() {
+                pv.set(p);
+            }
+            return;
+        }
+        self.finish(id);
+    }
+
+    /// 还原结束：读还原记录，显示结果。
+    fn finish(self: &Rc<Self>, id: String) {
+        let me = self.clone();
+        glib::spawn_future_local(async move {
+            let path = me.scope.path(&format!("/restores/{}", api::enc(&id)));
+            match api::get(&me.scope.server, &path).await {
+                Ok(v) => *me.rec.borrow_mut() = v,
+                Err(_) => {
+                    // 读不到记录时用进度里的最终状态
+                    let mut r = me.rec.borrow().clone();
+                    r["status"] = json!(api::s(&live::get(&me.scope.server, &id).unwrap_or(Value::Null), "status"));
+                    *me.rec.borrow_mut() = r;
+                }
+            }
+            me.render_result();
+            me.set_step(3);
+            if let Some(f) = &me.on_done {
+                f();
+            }
+        });
+    }
+
+    /// 还原是否已经结束（自测用）。
+    pub fn is_finished(&self) -> bool {
+        self.finished()
+    }
+
+    /// 把需要输入的确认文字都填上（自测用）。
+    pub fn fill_confirmations(&self) {
+        let items = self.items.borrow().clone();
+        for it in &items {
+            if let Some(e) = self.confirms.borrow().get(api::s(it, "target")) {
+                e.set_text(api::s(it, "confirm_text"));
+            }
+        }
+        if let Some((name, e)) = self.prod_entry.borrow().as_ref() {
+            e.set_text(name);
+        }
+        self.sync_start();
+    }
+
+    /// 回到第一步（同「上一步」按钮）。
+    pub fn back_to_target(&self) {
+        self.show_err("");
+        self.set_step(1);
+    }
+
+    fn close(&self) {
+        if self.closed.replace(true) {
+            return;
+        }
+        live::off(self.live_sub.replace(0));
+        self.d.close();
+    }
+}
+
+/// 这种备份可用的还原方式（第一个为默认）。
+fn method_options(m: &str) -> Vec<&'static str> {
+    match m {
+        "mysqldump" => vec!["mysql", "lemi"],
+        "pg_dump" => vec!["psql", "lemi"],
+        "sqlite_file" => vec!["sqlite_file"],
+        _ => vec!["lemi"],
+    }
+}
+
+// ---------- 还原记录 ----------
+
+pub struct RestoresPane {
+    pub root: gtk::Box,
+    scope: Scope,
+    list: gtk::ListBox,
+    frame: gtk::Frame,
+    empty: gtk::Label,
+    more: gtk::Button,
+    recs: RefCell<Vec<Value>>,
+    cursor: RefCell<String>,
+    pub loaded: Cell<bool>,
+    progress: RefCell<HashMap<String, Rc<ProgressView>>>,
+    open_run: Rc<dyn Fn(String)>,
+    timer: RefCell<Option<glib::SourceId>>,
+}
+
+impl RestoresPane {
+    pub fn new(scope: Scope, open_run: Rc<dyn Fn(String)>) -> Rc<Self> {
+        let root = util::vbox(10);
+        let frame = gtk::Frame::new(None);
+        let list = gtk::ListBox::new();
+        list.add_css_class("rich-list");
+        list.set_selection_mode(gtk::SelectionMode::None);
+        frame.set_child(Some(&list));
+        frame.set_visible(false);
+        root.append(&frame);
+        let empty = util::label(&tr("backup.restores.empty"));
+        empty.add_css_class("lemi-muted");
+        empty.set_halign(gtk::Align::Center);
+        empty.set_margin_top(40);
+        empty.set_visible(false);
+        root.append(&empty);
+        let more = gtk::Button::with_label(&tr("backup.runs.loadMore"));
+        more.add_css_class("flat");
+        more.set_halign(gtk::Align::Center);
+        more.set_visible(false);
+        root.append(&more);
+        let me = Rc::new(RestoresPane {
+            root,
+            scope,
+            list,
+            frame,
+            empty,
+            more,
+            recs: RefCell::new(Vec::new()),
+            cursor: RefCell::new(String::new()),
+            loaded: Cell::new(false),
+            progress: RefCell::new(HashMap::new()),
+            open_run,
+            timer: RefCell::new(None),
+        });
+        let w = Rc::downgrade(&me);
+        me.more.connect_clicked(move |_| {
+            if let Some(me) = w.upgrade() {
+                me.load(false);
+            }
+        });
+        me
+    }
+
+    pub fn load(self: &Rc<Self>, reset: bool) {
+        let me = self.clone();
+        glib::spawn_future_local(async move {
+            let mut q = json!({"limit": 50});
+            let cur = me.cursor.borrow().clone();
+            if !reset && !cur.is_empty() {
+                q["cursor"] = json!(cur);
+            }
+            match api::get_q(&me.scope.server, &me.scope.path("/restores"), q).await {
+                Ok(v) => {
+                    let list = api::arr(&v, "restores").to_vec();
+                    for r in &list {
+                        live::seed(&me.scope.server, r);
+                    }
+                    if reset {
+                        *me.recs.borrow_mut() = list;
+                    } else {
+                        me.recs.borrow_mut().extend(list);
+                    }
+                    *me.cursor.borrow_mut() = api::s(&v, "next_cursor").to_string();
+                }
+                Err(e) => util::toast_error(&e.text()),
+            }
+            me.loaded.set(true);
+            me.render();
+        });
+    }
+
+    fn render(&self) {
+        util::clear_box_list(&self.list);
+        self.progress.borrow_mut().clear();
+        let recs = self.recs.borrow();
+        let member = self.scope.at_least("member");
+        for r in recs.iter() {
+            let row = gtk::ListBoxRow::new();
+            row.set_activatable(false);
+            let hb = util::hbox(12);
+            let st = status_badge(api::s(r, "status"));
+            st.set_valign(gtk::Align::Start);
+            st.set_margin_top(2);
+            hb.append(&st);
+            let main = util::vbox(2);
+            main.set_hexpand(true);
+            let t1 = util::hbox(4);
+            let ar = icons::image("arrow-right", 12);
+            ar.add_css_class("lemi-muted");
+            t1.append(&ar);
+            let cn = util::label(api::s(r, "connection_name"));
+            cn.add_css_class("lemi-bold");
+            t1.append(&cn);
+            let mt = map_text(r.get("database_map"));
+            if !mt.is_empty() {
+                let l = util::muted_line(&format!("· {mt}"));
+                l.add_css_class("lemi-mono");
+                t1.append(&l);
+            }
+            main.append(&t1);
+            let fin = api::i(r, "finished_at");
+            let mut t = format!("{} · {}", fmt_time(api::i(r, "started_at")), restore_method_label(api::s(r, "method")));
+            if fin > 0 {
+                t = format!("{t} · {}", fmt_duration(fin - api::i(r, "started_at")));
+            }
+            let l = util::muted_line(&t);
+            l.add_css_class("lemi-small");
+            main.append(&l);
+            let id = api::s(r, "id").to_string();
+            let running = api::s(r, "status") == "running";
+            if running {
+                let pv = ProgressView::new(true);
+                pv.root.set_size_request(320, -1);
+                pv.root.set_halign(gtk::Align::Start);
+                match live::get(&self.scope.server, &id) {
+                    Some(p) => pv.set(&p),
+                    None => pv.waiting(),
+                }
+                main.append(&pv.root);
+                self.progress.borrow_mut().insert(id.clone(), pv);
+            }
+            let e = api::s(r, "error");
+            if !e.is_empty() {
+                let l = util::label(e);
+                l.add_css_class("lemi-danger");
+                l.add_css_class("lemi-small");
+                l.set_wrap(true);
+                l.set_selectable(true);
+                main.append(&l);
+            }
+            let prev = r.get("result").map(|x| api::s(x, "previous_file").to_string()).unwrap_or_default();
+            if !prev.is_empty() {
+                let l = util::muted_line(&trf!("backup.restore.previous", f = prev));
+                l.add_css_class("lemi-small");
+                main.append(&l);
+            }
+            hb.append(&main);
+            if running && member {
+                let c = util::button(Some("stop"), &tr("backup.cancel"));
+                c.set_valign(gtk::Align::Center);
+                let (sc, id2) = (self.scope.clone(), id.clone());
+                c.connect_clicked(move |b| {
+                    b.set_sensitive(false);
+                    let (sc, id) = (sc.clone(), id2.clone());
+                    glib::spawn_future_local(async move {
+                        if let Err(e) = api::post(&sc.server, &sc.path(&format!("/tasks/{}/cancel", api::enc(&id))), json!({})).await {
+                            util::toast_error(&e.text());
+                        }
+                    });
+                });
+                hb.append(&c);
+            }
+            let from = gtk::Button::with_label(&tr("backup.restores.from"));
+            from.add_css_class("flat");
+            from.set_valign(gtk::Align::Center);
+            let open = self.open_run.clone();
+            let rid = api::s(r, "run_id").to_string();
+            from.connect_clicked(move |_| open(rid.clone()));
+            hb.append(&from);
+            row.set_child(Some(&hb));
+            self.list.append(&row);
+        }
+        self.frame.set_visible(!recs.is_empty());
+        self.empty.set_visible(recs.is_empty() && self.loaded.get());
+        self.more.set_visible(!self.cursor.borrow().is_empty());
+    }
+
+    pub fn on_progress(self: &Rc<Self>, p: &Value) {
+        if api::s(p, "kind") != "restore" {
+            return;
+        }
+        if !api::b(p, "done") {
+            if let Some(pv) = self.progress.borrow().get(api::s(p, "id")) {
+                pv.set(p);
+            }
+            let known = self.recs.borrow().iter().any(|r| api::s(r, "id") == api::s(p, "id"));
+            if known {
+                return;
+            }
+        }
+        if let Some(t) = self.timer.borrow_mut().take() {
+            t.remove();
+        }
+        let w = Rc::downgrade(self);
+        let t = glib::timeout_add_local_once(Duration::from_millis(300), move || {
+            if let Some(me) = w.upgrade() {
+                me.timer.borrow_mut().take();
+                me.load(true);
+            }
+        });
+        *self.timer.borrow_mut() = Some(t);
+    }
+
+    pub fn close(&self) {
+        if let Some(t) = self.timer.borrow_mut().take() {
+            t.remove();
+        }
+    }
+
+    /// 列表里的记录（自测用）。
+    pub fn records(&self) -> Vec<Value> {
+        self.recs.borrow().clone()
+    }
+}
+
+/// 库名映射的文字（同名的只写一次）。
+fn map_text(m: Option<&Value>) -> String {
+    let Some(o) = m.and_then(Value::as_object) else { return String::new() };
+    o.iter()
+        .map(|(a, b)| {
+            let b = b.as_str().unwrap_or("");
+            if a == b {
+                a.clone()
+            } else {
+                format!("{a} → {b}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
