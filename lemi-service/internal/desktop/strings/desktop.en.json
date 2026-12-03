@@ -262,5 +262,14 @@
   "tls.subject": "Issued to",
   "tls.trust": "Trust this certificate",
   "tls.untrusted_desc": "Your system does not trust this server's certificate (it may be self-signed or from an internal CA). Continue only after checking the fingerprint; you will be warned again if it ever changes.",
-  "tls.untrusted_title": "Cannot verify the server certificate"
+  "tls.untrusted_title": "Cannot verify the server certificate",
+  "client.mongo.json_err.array_sep": "Expected a comma or ]",
+  "client.mongo.json_err.colon": "Expected a colon after the field name",
+  "client.mongo.json_err.deep": "Nested too deeply",
+  "client.mongo.json_err.incomplete": "Unexpected end of input",
+  "client.mongo.json_err.key": "Expected a field name in double quotes",
+  "client.mongo.json_err.object_sep": "Expected a comma or }",
+  "client.mongo.json_err.string": "Invalid string",
+  "client.mongo.json_err.trailing": "Unexpected content after the value",
+  "client.mongo.json_err.value": "Expected a JSON value"
 }

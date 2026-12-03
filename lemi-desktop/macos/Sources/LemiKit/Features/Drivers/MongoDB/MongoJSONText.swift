@@ -139,7 +139,7 @@ enum MongoJSONText {
                     guard i < u.count else { throw fail("incomplete") }
                     if u[i] == 0x2C { i += 1; continue }
                     if u[i] == 0x7D { i += 1; return .object(e) }
-                    throw fail("objectSep")
+                    throw fail("object_sep")
                 }
             case 0x5B: // [
                 i += 1
@@ -152,7 +152,7 @@ enum MongoJSONText {
                     guard i < u.count else { throw fail("incomplete") }
                     if u[i] == 0x2C { i += 1; continue }
                     if u[i] == 0x5D { i += 1; return .array(v) }
-                    throw fail("arraySep")
+                    throw fail("array_sep")
                 }
             case 0x22:
                 return .scalar(try string())
@@ -170,9 +170,9 @@ enum MongoJSONText {
         }
     }
 
-    /// 出错说明：词条 mac.mongo.jsonErr.<种类>（还没有时用通用的「不是合法的 JSON」）
+    /// 出错说明：词条 client.mongo.json_err.<种类>（三端通用）（还没有时用通用的「不是合法的 JSON」）
     static func message(_ kind: String) -> String {
-        let key = "mac.mongo.jsonErr." + kind
+        let key = "client.mongo.json_err." + kind
         return L10n.has(key) ? tr(key) : tr("client.value.json_invalid")
     }
 
