@@ -81,7 +81,8 @@ final class MCPPage: PrefsPage {
                 code.maximumNumberOfLines = 0
                 code.lineBreakMode = .byCharWrapping
                 code.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-                let copy = IconButton(icon: "copy", tooltip: tr("common.copy")) { Clipboard.copy(snip[self.auth].str) }
+                let text = snip[auth].str
+                let copy = IconButton(icon: "copy", tooltip: tr("common.copy")) { Clipboard.copy(text) }
                 rows.append(hstack([code, copy], spacing: 6, align: .top))
             }
             addFull(card(rows))
