@@ -287,6 +287,41 @@ enum SelfTest {
         await sheetSnapshot(PlanEditorSheet(server: server, workspace: ws, plan: plan, connection: c.id, targets: targets) {}, size: NSSize(width: 760, height: 1000), name: "11e-backup-plan")
         if let run = try? await API.get(server, base + "/runs/\(runID)") {
             await sheetSnapshot(RestoreWizardSheet(server: server, workspace: ws, run: run, targets: targets) {}, size: NSSize(width: 640, height: 420), name: "11f-backup-restore")
+            // Elasticsearch：按对象的名称映射（索引、数据流、别名可改名，模板只列名称）与按对象的预检（构造的备份记录，不连服务端）
+            let esConn = Conn(["id": "selftest-es", "workspace_id": JSON(ws), "name": "日志集群", "driver": "elasticsearch", "access": "manage", "env": "prod"])
+            var esRun = run
+            esRun["driver"] = "elasticsearch"
+            esRun["method"] = "lemi"
+            esRun["connection_id"] = JSON(esConn.id)
+            esRun["connection_name"] = JSON(esConn.name)
+            esRun["databases"] = ["_", "_data_stream", "_alias", "_index_template", "_component_template"]
+            esRun["manifest"] = ["databases": [
+                ["Name": "_", "Tables": [["Name": "orders-2026.11", "Rows": 182340], ["Name": "orders-2026.12", "Rows": 20411], ["Name": "customers", "Rows": 9812],
+                                         ["Name": "products", "Rows": 1260], ["Name": "inventory-snapshots", "Rows": 48211]]],
+                ["Name": "_data_stream", "Tables": [["Name": "logs-app-default", "Rows": 1204331], ["Name": "metrics-api-default", "Rows": 380112]]],
+                ["Name": "_alias", "Tables": [["Name": "orders", "Rows": 0], ["Name": "orders-write", "Rows": 0]]],
+                ["Name": "_index_template", "Tables": [["Name": "orders-tpl", "Rows": 0], ["Name": "logs-app", "Rows": 0]]],
+                ["Name": "_component_template", "Tables": [["Name": "orders-mappings", "Rows": 0]]],
+            ]]
+            let esWiz = RestoreWizardSheet(server: server, workspace: ws, run: esRun, targets: targets) {}
+            await sheetSnapshot(esWiz, size: NSSize(width: 640, height: 520), name: "11i-backup-restore-es") {
+                esWiz.selfTestSetup(conn: esConn, mapping: ["orders-2026.11": "orders-2026.11-restored", "logs-app-default": "logs-app-restored"])
+            }
+            func item(_ src: String, _ target: String, exists: Bool, docs: Int = 0) -> JSON {
+                ["source": JSON(src), "target": JSON(target), "exists": JSON(exists), "tables": JSON(docs), "need_confirm": JSON(exists), "confirm_text": exists ? JSON(esConn.name) : ""]
+            }
+            let esPre = RestoreWizardSheet(server: server, workspace: ws, run: esRun, targets: targets) {}
+            await sheetSnapshot(esPre, size: NSSize(width: 640, height: 520), name: "11j-backup-restore-es-precheck") {
+                esPre.selfTestSetup(conn: esConn, mapping: ["orders-2026.11": "orders-2026.11-restored", "logs-app-default": "logs-app-restored"])
+                esPre.selfTestPrecheck([
+                    item("orders-2026.11", "orders-2026.11-restored", exists: false), item("orders-2026.12", "orders-2026.12", exists: true, docs: 20411),
+                    item("customers", "customers", exists: true, docs: 9790), item("products", "products", exists: false),
+                    item("inventory-snapshots", "inventory-snapshots", exists: false), item("logs-app-default", "logs-app-restored", exists: false),
+                    item("metrics-api-default", "metrics-api-default", exists: false), item("orders", "orders", exists: true),
+                    item("orders-write", "orders-write", exists: false), item("_component_template/orders-mappings", "_component_template/orders-mappings", exists: false),
+                    item("_index_template/orders-tpl", "_index_template/orders-tpl", exists: true), item("_index_template/logs-app", "_index_template/logs-app", exists: false),
+                ])
+            }
         }
         // 编辑一个 SFTP 目标的样子（密码已设置：占位提示保持不变 + 清除）
         let kinds = (try? await API.get(server, base + "/kinds"))?["kinds"].arrayValue ?? []
