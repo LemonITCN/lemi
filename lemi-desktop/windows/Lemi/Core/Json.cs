@@ -108,6 +108,14 @@ internal static class Json
 
     public static JArr A<T>(IEnumerable<T> items) => new(items.Cast<object?>());
 
+    // 单个字符串 / 对象 / 数组也只算一个元素：没有这三个重载时它们会走上面的 IEnumerable 重载，
+    // 字符串被拆成一个个字符、对象被拆成键值对、数组被摊平一层
+    public static JArr A(string item) => new(new object?[] { item });
+
+    public static JArr A(JObj item) => new(new object?[] { item });
+
+    public static JArr A(JArr item) => new(new object?[] { item });
+
     /// <summary>把常见 .NET 值统一成 JSON 的六种值</summary>
     public static object? Normalize(object? v)
     {

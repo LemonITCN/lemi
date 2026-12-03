@@ -13,6 +13,8 @@ namespace Lemi;
 /// 单击 / 拖动 / Shift 框选、Ctrl 多选、键盘移动、直接打字或 F2 / 双击 / 回车编辑、Esc、复制多种格式（grid.copy）、
 /// 从 Excel 粘贴（grid.parse_paste，超出时追加新行）、Delete 置空、置 NULL / 默认值、撤销、改动着色、行号栏状态、
 /// 拖动列宽、表头排序、隐藏 / 冻结列、转置（单行竖排）、右键菜单、外键跳转（由所在标签页提供菜单项）。
+/// 非关系库的结果（DataModel 不是 relational，docs/drivers.md §4）：$json / $ext / $none 的显示与编辑（特殊类型只改值、类型不变），
+/// 「删除字段」代替「置为默认值」，复制只有 TSV / CSV / JSON（还原成文档）/ Markdown，按此值筛选生成过滤器 JSON 或 query string。
 /// </summary>
 internal sealed class DataGridView : Grid
 {
@@ -24,6 +26,12 @@ internal sealed class DataGridView : Grid
 
     // ---------- 选项（所在页面设置） ----------
     public string QueryLanguage = "sql:mysql";
+    /// <summary>数据模型：relational（默认）/ document / search / keyvalue；在 SetData 之前设置</summary>
+    public string DataModel
+    {
+        get => Model.DataModel;
+        set => Model.DataModel = string.IsNullOrEmpty(value) ? "relational" : value;
+    }
     public int RowOffset;
     public string? SortColumn;
     public string SortDir = "";
@@ -405,8 +413,12 @@ internal sealed class DataGridView : Grid
         if (!Model.CanEdit(r, c)) return;
         var col = Model.Columns[c];
         var v = Model.Value(r, c);
+        var docMode = Model.DocMode;
         var longText = v is string s && (s.IndexOf('\n') >= 0 || s.Length > 200);
-        var special = v is JObj o && !o.Has("$default");
+        // 文档类结果：特殊类型、$json 标量、没有的字段在格子里直接改；对象 / 数组、二进制、截断的值进值面板
+        var special = docMode
+            ? v is JObj o && (o.Has("$trunc") || o.Has("$bin") || o.Has("$hex") || o.Has("$json") && o["$json"] is JObj or JArr)
+            : v is JObj o2 && !o2.Has("$default");
         if (initial == null && (longText || special || col.Kind is "json" or "binary" or "geometry"))
         {
             OpenValuePanel(r, c);
@@ -435,10 +447,10 @@ internal sealed class DataGridView : Grid
         }
         var tb = new TextBox
         {
-            Text = initial ?? (v is string str ? str : ""),
+            Text = initial ?? (docMode ? DocCells.EditText(v) : v is string str ? str : ""),
             FontSize = FontSize, Padding = new Thickness(Pad - 2, 0, Pad - 2, 0), MinHeight = 0, BorderThickness = new Thickness(1.5),
             VerticalContentAlignment = VerticalAlignment.Center,
-            TextAlignment = col.Numeric ? TextAlignment.Right : TextAlignment.Left,
+            TextAlignment = col.Numeric || DocCells.IsNumeric(v) ? TextAlignment.Right : TextAlignment.Left,
         };
         tb.SetResourceReference(TextBox.BorderBrushProperty, TK.Accent);
         tb.PreviewKeyDown += OnEditorKey;
@@ -529,13 +541,24 @@ internal sealed class DataGridView : Grid
         else return;
         var col = Model.Columns[c];
         var cur = Model.Value(r, c);
-        var was = cur == null || cur is JObj o && o.Has("$default") ? null : cur as string;
-        var changed = text != was && !(was == null && text.Length == 0 && enumEditor == null);
+        bool changed, viaCore;
+        if (Model.DocMode && enumEditor == null)
+        {
+            // 文档：特殊类型只改值、类型不变（核心按类型校验并规范化），$json 按 JSON 解析；没有的字段输入文字即新增该字段
+            changed = text != DocCells.EditText(cur);
+            viaCore = DocCells.IsExt(cur) || DocCells.IsJson(cur);
+        }
+        else
+        {
+            var was = cur == null || cur is JObj o && o.Has("$default") ? null : cur as string;
+            changed = text != was && !(was == null && text.Length == 0 && enumEditor == null);
+            // 需要转换的类型（JSON 校验、十六进制 → 二进制、扩展类型）交给核心；其余以文字提交，由服务端按列类型转换（spec §9.2）
+            viaCore = col.Kind is "json" or "binary" or "bit" or "geometry" || cur is JObj { } jo && !jo.Has("$default");
+        }
         if (changed)
         {
             object? value = text;
-            // 需要转换的类型（JSON 校验、十六进制 → 二进制、扩展类型）交给核心；其余以文字提交，由服务端按列类型转换（spec §9.2）
-            if (col.Kind is "json" or "binary" or "bit" or "geometry" || cur is JObj { } jo && !jo.Has("$default"))
+            if (viaCore)
             {
                 committing = true;
                 try
@@ -591,7 +614,7 @@ internal sealed class DataGridView : Grid
         var col = Model.Columns[c];
         var editable = Model.CanEdit(r, c);
         var loader = LoadFull == null || r >= Model.OrigCount ? null : new Func<Task<object?>>(() => LoadFull(r, c));
-        var p = new ValuePanel(col, Model.Value(r, c), editable, loader);
+        var p = new ValuePanel(col, Model.Value(r, c), editable, loader, Model.DocMode);
         if (p.ShowModal() && p.Result is { } res && editable) Model.SetValue(r, c, res.Value);
         surface.Focus();
     }
@@ -612,9 +635,20 @@ internal sealed class DataGridView : Grid
 
     public void SetDefault()
     {
+        if (Model.DocMode) return;
         Model.Batch(() =>
         {
             foreach (var (r, c) in SelectedCells()) if (Model.CanEdit(r, c)) Model.SetValue(r, c, Json.O("$default", true));
+        });
+    }
+
+    /// <summary>文档：删除字段（提交为 {"$none": true}）</summary>
+    public void DeleteField()
+    {
+        if (!Model.DocMode) return;
+        Model.Batch(() =>
+        {
+            foreach (var (r, c) in SelectedCells()) if (Model.CanEdit(r, c)) Model.SetValue(r, c, Json.O("$none", true));
         });
     }
 
@@ -685,6 +719,11 @@ internal sealed class DataGridView : Grid
     public async void Copy(string format = "tsv")
     {
         if (VisRows == 0) return;
+        if (format == "json" && Model.DocMode)
+        {
+            CopyDocs();
+            return;
+        }
         var p = CopyParams(format);
         try
         {
@@ -704,6 +743,24 @@ internal sealed class DataGridView : Grid
         }
     }
 
+    /// <summary>文档类结果复制为 JSON：选中的格子按字段还原成文档（$json 展开、$ext 写成 Extended JSON、没有的字段省略）</summary>
+    private void CopyDocs()
+    {
+        var cells = SelectedCells();
+        var rows = cells.Select(x => x.R).Distinct().OrderBy(x => x).ToList();
+        var cols = cells.Select(x => x.C).Distinct().OrderBy(x => x).ToList();
+        var selected = new HashSet<(int, int)>(cells);
+        var docs = new JArr();
+        foreach (var r in rows)
+        {
+            var d = new JObj();
+            foreach (var c in cols)
+                if (selected.Contains((r, c)) && DocCells.PlainJson(Model.Value(r, c), out var v)) d[Model.Columns[c].EditName] = v;
+            docs.Add(d);
+        }
+        if (Clipboard2.SetText(Json.Pretty(docs))) Toast.Success(L.T("grid.copied", "n", rows.Count));
+    }
+
     public async void Paste()
     {
         if (!Model.Editable) return;
@@ -714,22 +771,38 @@ internal sealed class DataGridView : Grid
             var r = await Core.Obj("grid.parse_paste", Json.O("text", text));
             var data = r.ArrOrEmpty("rows").Select(x => (x as JArr)?.Select(v => v).ToList() ?? new List<object?>()).Where(x => x.Count > 0).ToList();
             if (data.Count == 0) return;
-            PasteRows(data);
+            var skipped = PasteRows(data);
             Toast.Info(L.T("grid.pasted", "n", data.Count));
+            if (skipped > 0) Toast.Error(L.T("grid.pasteSkipped", "n", skipped));
         }
         catch (Exception e) { Toast.Error(e); }
     }
 
-    private void PasteRows(List<List<object?>> data)
+    /// <summary>粘贴一片值；返回类型不符而跳过的格子数（文档的特殊类型与 $json 保持类型）</summary>
+    private int PasteRows(List<List<object?>> data)
     {
         if (transposed) Transposed = false;
         var m = Main;
+        var skipped = 0;
+        void Put(int r, int c, object? v)
+        {
+            if (Model.DocMode && v is string s && Model.CanEdit(r, c))
+            {
+                if (!DocCells.PasteValue(Model.Value(r, c), s, out var pv))
+                {
+                    skipped++;
+                    return;
+                }
+                v = pv;
+            }
+            Model.SetValue(r, c, v);
+        }
         Model.Batch(() =>
         {
             // 只有一个值且选了一片：填满选区
             if (data.Count == 1 && data[0].Count == 1 && (m.R1 > m.R0 || m.C1 > m.C0 || extraRanges.Count > 0))
             {
-                foreach (var (r, c) in SelectedCells()) Model.SetValue(r, c, data[0][0]);
+                foreach (var (r, c) in SelectedCells()) Put(r, c, data[0][0]);
                 return;
             }
             for (var i = 0; i < data.Count; i++)
@@ -740,20 +813,34 @@ internal sealed class DataGridView : Grid
                 {
                     var vc = m.C0 + j;
                     if (vc >= vis.Count) break;
-                    Model.SetValue(r, vis[vc], data[i][j]);
+                    Put(r, vis[vc], data[i][j]);
                 }
             }
             anchor = (m.R0, m.C0);
             focus = (Math.Min(Model.RowCount - 1, m.R0 + data.Count - 1), Math.Min(vis.Count - 1, m.C0 + data.Max(x => x.Count) - 1));
             extraRanges.Clear();
         });
+        return skipped;
     }
 
-    /// <summary>「按此值筛选」：WHERE 片段由核心按格式 where 生成</summary>
+    /// <summary>
+    /// 「按此值筛选」：关系库的 WHERE 片段由核心按格式 where 生成；文档库为过滤器 JSON，搜索库为 query string（键值库没有）
+    /// </summary>
     private async void FilterByFocus()
     {
         var (r, c) = FocusCell;
         if (r < 0 || c < 0 || FilterRequested == null) return;
+        switch (DataModel)
+        {
+            case "document":
+                FilterRequested(DocCells.DocFilterFor(Model.Columns[c].EditName, Model.Value(r, c)));
+                return;
+            case "search":
+                FilterRequested(DocCells.SearchFilterFor(Model.Columns[c].EditName, Model.Value(r, c)));
+                return;
+            case "keyvalue":
+                return;
+        }
         var p = Json.O("format", "where", "columns", Json.A(Model.Columns[c].Raw), "rows", Json.A(Json.A(Model.Value(r, c))),
             "table", Model.Table, "db", Model.Db, "dialect", QueryLanguage.StartsWith("sql:", StringComparison.Ordinal) ? QueryLanguage.Substring(4) : QueryLanguage, "language", QueryLanguage);
         try
@@ -836,35 +923,45 @@ internal sealed class DataGridView : Grid
             var col = Model.Columns[dc];
             if (SortRequested != null)
             {
-                items.Add(new MenuSpec(L.T("win.grid.sortAsc"), () => SortRequested(col.EditName, "asc"), "arrow-up", Checked: SortColumn == col.EditName && SortDir == "asc"));
-                items.Add(new MenuSpec(L.T("win.grid.sortDesc"), () => SortRequested(col.EditName, "desc"), "arrow-down", Checked: SortColumn == col.EditName && SortDir == "desc"));
-                if (SortColumn == col.EditName) items.Add(new MenuSpec(L.T("win.grid.sortNone"), () => SortRequested(col.EditName, "")));
+                items.Add(new MenuSpec(L.T("client.grid.sort_asc"), () => SortRequested(col.EditName, "asc"), "arrow-up", Checked: SortColumn == col.EditName && SortDir == "asc"));
+                items.Add(new MenuSpec(L.T("client.grid.sort_desc"), () => SortRequested(col.EditName, "desc"), "arrow-down", Checked: SortColumn == col.EditName && SortDir == "desc"));
+                if (SortColumn == col.EditName) items.Add(new MenuSpec(L.T("client.grid.sort_none"), () => SortRequested(col.EditName, "")));
                 items.Add(MenuSpec.Sep);
             }
-            items.Add(new MenuSpec(L.T("win.grid.hideColumn"), () => HideColumn(dc), "eye-off", Enabled: vis.Count > 1));
-            items.Add(new MenuSpec(L.T("win.grid.showAll"), ShowAllColumns, "eye", Enabled: vis.Count < Model.Columns.Count));
-            items.Add(new MenuSpec(frozen == vcHeader + 1 ? L.T("win.grid.unfreeze") : L.T("win.grid.freezeTo"), () => FreezeTo(vcHeader), "pin"));
-            items.Add(new MenuSpec(L.T("win.grid.autoFit"), () => AutoFit(vcHeader), "expand"));
+            items.Add(new MenuSpec(L.T("client.grid.hide_column"), () => HideColumn(dc), "eye-off", Enabled: vis.Count > 1));
+            items.Add(new MenuSpec(L.T("client.grid.show_all_columns"), ShowAllColumns, "eye", Enabled: vis.Count < Model.Columns.Count));
+            items.Add(new MenuSpec(frozen == vcHeader + 1 ? L.T("client.grid.unfreeze") : L.T("client.grid.freeze_here"), () => FreezeTo(vcHeader), "pin"));
+            items.Add(new MenuSpec(L.T("client.grid.auto_fit"), () => AutoFit(vcHeader), "expand"));
             items.Add(MenuSpec.Sep);
-            items.Add(new MenuSpec(L.T("win.grid.copyName"), () => Clipboard2.SetText(col.Name), "copy"));
+            items.Add(new MenuSpec(L.T("client.grid.copy_column_name"), () => Clipboard2.SetText(col.Name), "copy"));
             return K.Menu(items);
         }
         var (r, c) = FocusCell;
         var hasData = VisRows > 0 && VisCols > 0 && r >= 0 && c >= 0;
+        var docMode = Model.DocMode;
         items.Add(new MenuSpec(L.T("grid.copy"), () => Copy("tsv"), "copy", "Ctrl+C", hasData));
-        items.Add(new MenuSpec(L.T("grid.copyAs"), Icon: "duplicate", Enabled: hasData, Sub: new List<MenuSpec>
-        {
-            new("CSV", () => Copy("csv")),
-            new("JSON", () => Copy("json")),
-            new("INSERT", () => Copy("insert")),
-            new("UPDATE", () => Copy("update")),
-            new("Markdown", () => Copy("markdown")),
-            new(L.T("grid.copyWhere"), () => Copy("where")),
-        }));
+        // 文档类结果没有 SQL 的 INSERT / UPDATE / WHERE
+        items.Add(new MenuSpec(L.T("grid.copyAs"), Icon: "duplicate", Enabled: hasData, Sub: docMode
+            ? new List<MenuSpec>
+            {
+                new("CSV", () => Copy("csv")),
+                new("JSON", () => Copy("json")),
+                new("Markdown", () => Copy("markdown")),
+            }
+            : new List<MenuSpec>
+            {
+                new("CSV", () => Copy("csv")),
+                new("JSON", () => Copy("json")),
+                new("INSERT", () => Copy("insert")),
+                new("UPDATE", () => Copy("update")),
+                new("Markdown", () => Copy("markdown")),
+                new(L.T("grid.copyWhere"), () => Copy("where")),
+            }));
         if (hasData)
         {
             items.Add(MenuSpec.Sep);
-            if (FilterRequested != null) items.Add(new MenuSpec(L.T("grid.filterBy"), FilterByFocus, "filter"));
+            // 键值库（Redis 键视图）没有筛选条件
+            if (FilterRequested != null && DataModel != "keyvalue") items.Add(new MenuSpec(L.T("grid.filterBy"), FilterByFocus, "filter"));
             items.Add(new MenuSpec(L.T("grid.viewValue"), () => OpenValuePanel(r, c), "eye", "Shift+Enter"));
         }
         if (Model.Editable)
@@ -874,7 +971,9 @@ internal sealed class DataGridView : Grid
             items.Add(new MenuSpec(L.T("grid.edit"), () => StartEdit(), "edit", "F2", hasData && Model.CanEdit(r, c)));
             items.Add(new MenuSpec(L.T("grid.paste"), Paste, "paste", "Ctrl+V"));
             items.Add(new MenuSpec(L.T("grid.setNull"), SetNull, "null", "Delete", hasData));
-            items.Add(new MenuSpec(L.T("grid.setDefault"), SetDefault, null, null, hasData));
+            // 关系库：置为默认值；文档：删除字段（键值库的行不是文档，没有这一项）
+            if (!docMode) items.Add(new MenuSpec(L.T("grid.setDefault"), SetDefault, null, null, hasData));
+            else if (DataModel != "keyvalue") items.Add(new MenuSpec(L.T("grid.deleteField"), DeleteField, "filter-x", null, hasData));
             items.Add(new MenuSpec(L.T("grid.revertCell"), RevertSelected, "undo", null, hasData && SelectedCells().Any(x => Model.IsEdited(x.R, x.C))));
             items.Add(MenuSpec.Sep);
             items.Add(new MenuSpec(L.T("grid.addRow"), () => AddRow(), "row-add", "Alt+Insert"));
@@ -891,7 +990,7 @@ internal sealed class DataGridView : Grid
             }
         }
         items.Add(MenuSpec.Sep);
-        items.Add(new MenuSpec(L.T("win.grid.transpose"), ToggleTranspose, "transpose", "Ctrl+Shift+T", Checked: transposed));
+        items.Add(new MenuSpec(L.T("client.grid.transpose"), ToggleTranspose, "transpose", "Ctrl+Shift+T", Checked: transposed));
         return K.Menu(items);
     }
 
@@ -1050,6 +1149,9 @@ internal sealed class DataGridView : Grid
             var faintBrush = Theme.BrushOf(Theme.Text3);
             var selBrush = Theme.BrushOf(Colors2.WithAlpha(Theme.Accent, Theme.Dark ? 0.28 : 0.2));
             var zebra = Theme.BrushOf(Colors2.WithAlpha(Theme.Text, Theme.Dark ? 0.025 : 0.018));
+            // 文档没有这个字段：淡色底、不写字（与 NULL 区分）
+            var noneBrush = Theme.BrushOf(Colors2.WithAlpha(Theme.Text, Theme.Dark ? 0.06 : 0.045));
+            var docMode = g.Model.DocMode;
             var baseOff = Math.Round((rowH - gt.LineHeight) / 2 + gt.Ascent);
 
             var VR = g.VisRows;
@@ -1095,16 +1197,19 @@ internal sealed class DataGridView : Grid
                             _ => g.Model.IsEdited(r, c) ? Theme.BrushOf(Theme.GridModified) : (!g.transposed && vr % 2 == 1 ? zebra : null),
                         };
                         if (bg != null) dc.DrawRectangle(bg, null, cell);
-                        if (g.InSel(vr, vc)) dc.DrawRectangle(selBrush, null, cell);
                         var v = g.Model.Value(r, c);
+                        var docNone = docMode && DocCells.IsNone(v);
+                        if (docNone) dc.DrawRectangle(noneBrush, null, cell);
+                        if (g.InSel(vr, vc)) dc.DrawRectangle(selBrush, null, cell);
                         var col = g.Model.Columns[c];
                         var special = GridModel.IsSpecial(v);
+                        var numCell = DocCells.IsNumeric(v);
                         var face = special ? gi : gt;
-                        var text = GridModel.Display(v, g.nullText);
+                        var text = docNone ? "" : GridModel.Display(v, g.nullText);
                         var layout = face.Measure(text);
                         var maxW = cw - Pad * 2;
-                        var tx = col.Numeric && !special ? x + cw - Pad - Math.Min(layout.Width, maxW) : x + Pad;
-                        var brush = state == RowState.Deleted ? faintBrush : special ? nullBrush : v is JObj ? Theme.BrushOf(Theme.Syntax("string")) : textBrush;
+                        var tx = (col.Numeric || numCell) && !special ? x + cw - Pad - Math.Min(layout.Width, maxW) : x + Pad;
+                        var brush = state == RowState.Deleted ? faintBrush : special ? nullBrush : v is JObj && !numCell ? Theme.BrushOf(Theme.Syntax("string")) : textBrush;
                         face.Draw(dc, layout, tx, y + baseOff, maxW, brush, ppd);
                         if (state == RowState.Deleted)
                         {
@@ -1156,7 +1261,7 @@ internal sealed class DataGridView : Grid
                     if (colSelected) dc.DrawRectangle(selBrush, null, new Rect(x, 0, cw, headH));
                     string title;
                     GridColumn? col = null;
-                    if (g.transposed) title = L.T("win.grid.record", "n", g.record + 1 + g.RowOffset);
+                    if (g.transposed) title = L.T("client.grid.record", "n", g.record + 1 + g.RowOffset);
                     else
                     {
                         col = g.Model.Columns[g.vis[vc]];

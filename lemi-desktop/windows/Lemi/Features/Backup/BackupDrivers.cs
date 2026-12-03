@@ -25,8 +25,7 @@ internal static class BackupDrivers
     public static string DbLabel(string driver, string db)
     {
         if (db.Length == 0 || DriverUi.For(driver)?.Label is not { } label) return db;
-        // path 是只含库名的数组（不能写 Json.A(db)：字符串会按 IEnumerable<char> 拆成字符）
-        var node = Json.O("key", db, "path", Json.A((object)db), "kind", "database", "name", db, "icon", "database", "expandable", true,
+        var node = Json.O("key", db, "path", Json.A(db), "kind", "database", "name", db, "icon", "database", "expandable", true,
             "actions", new JArr(), "ref", Json.O("db", db, "type", "database"));
         try { return label(node) is { Length: > 0 } s ? s : db; }
         catch (Exception e)

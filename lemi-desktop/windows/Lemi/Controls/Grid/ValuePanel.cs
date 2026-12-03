@@ -11,6 +11,8 @@ namespace Lemi;
 /// <summary>
 /// 值面板（spec §9.1）：查看与编辑单个单元格的完整值。文本 / JSON（格式化与校验）/ 十六进制 / 图片预览（BLOB 是图片时）/ 日期选择；
 /// 被截断的值自动加载完整值。编辑文本与提交值的转换交给核心（grid.cell_text / grid.parse_value）。
+/// 文档类结果（docMode，docs/drivers.md §4）：$json 按 JSON 编辑、以 {"$json": 值} 提交；特殊类型（$ext）只改文本、类型不变；
+/// 可以勾选「没有这个字段」（提交 {"$none": true} 删掉字段），在没有的字段上输入即新增该字段。
 /// </summary>
 internal sealed class ValuePanel : Dialog
 {
@@ -18,28 +20,34 @@ internal sealed class ValuePanel : Dialog
     private readonly GridColumn col;
     private object? value;
     private readonly bool editable;
+    private readonly bool docMode;
     private readonly Func<Task<object?>>? loadFull;
     private readonly TextBox text;
     private readonly CheckBox isNull;
+    private readonly CheckBox absent;
     private readonly Border content = new();
     private readonly Segmented modes;
     private string mode;
     private readonly TextBlock info;
+    private bool filling;
 
-    public ValuePanel(GridColumn col, object? value, bool editable, Func<Task<object?>>? loadFull)
+    public ValuePanel(GridColumn col, object? value, bool editable, Func<Task<object?>>? loadFull, bool docMode = false)
         : base(L.T("grid.viewValue") + " · " + col.Name, 720, 520, resizable: true)
     {
         this.col = col;
         this.value = value;
         this.editable = editable;
         this.loadFull = loadFull;
+        this.docMode = docMode;
         var binary = col.Kind == "binary" || value is JObj b && b.Has("$bin");
+        var extType = value is JObj ex && ex["$ext"] is string et ? et : "";
         var options = new List<(string, string)> { ("text", L.T("grid.text")) };
-        if (col.Kind == "json" || value is JObj j && j.Has("$json")) options.Add(("json", "JSON"));
-        if (binary) options.Add(("hex", L.T("win.value.hex")));
-        if (binary && ImageOf(value) != null) options.Add(("image", L.T("win.value.image")));
-        if (col.Kind is "date" or "datetime" or "timestamp") options.Add(("date", L.T("win.value.date")));
-        mode = binary ? "hex" : col.Kind == "json" ? "json" : "text";
+        // 文档的字段可以改成任意 JSON 值（对象、数组、数字…）
+        if (col.Kind == "json" || value is JObj j && j.Has("$json") || docMode && !binary && extType.Length == 0) options.Add(("json", "JSON"));
+        if (binary) options.Add(("hex", L.T("client.value.hex")));
+        if (binary && ImageOf(value) != null) options.Add(("image", L.T("client.value.image")));
+        if (col.Kind is "date" or "datetime" or "timestamp") options.Add(("date", L.T("client.value.date")));
+        mode = binary ? "hex" : col.Kind == "json" || DocCells.IsJson(value) ? "json" : "text";
         modes = new Segmented(options, mode);
         modes.Changed += m => { mode = m; Ui.Run(Render); };
         text = new TextBox
@@ -51,13 +59,22 @@ internal sealed class ValuePanel : Dialog
         text.SetResourceReference(TextBox.FontFamilyProperty, TK.MonoFont);
         isNull = K.Check("NULL", value == null);
         isNull.IsEnabled = editable && col.Nullable;
-        isNull.Checked += (_, _) => text.IsEnabled = false;
-        isNull.Unchecked += (_, _) => text.IsEnabled = true;
-        text.IsEnabled = value != null;
+        absent = K.Check(L.T("grid.noField"), docMode && DocCells.IsNone(value));
+        absent.IsEnabled = editable;
+        absent.Visibility = docMode && editable ? Visibility.Visible : Visibility.Collapsed;
+        isNull.Checked += (_, _) => { absent.IsChecked = false; UpdateEnabled(); };
+        isNull.Unchecked += (_, _) => UpdateEnabled();
+        absent.Checked += (_, _) => { isNull.IsChecked = false; UpdateEnabled(); };
+        absent.Unchecked += (_, _) => UpdateEnabled();
+        // 在没有的字段上输入即新增该字段
+        text.TextChanged += (_, _) => { if (!filling && absent.IsChecked == true && text.Text.Length > 0) absent.IsChecked = false; };
         info = K.Faint("");
         var copy = K.IconButton("copy", L.T("common.copy"), () => Clipboard2.SetText(text.Text), 15);
-        var pretty = K.IconButton("format", L.T("win.value.format"), FormatJson, 15);
-        var bar = K.Row(8, modes, K.Spacer(), info, pretty, copy, isNull);
+        var pretty = K.IconButton("format", L.T("client.value.format"), FormatJson, 15);
+        // 特殊类型（ObjectId、Date…）：类型不变，只编辑文本
+        UIElement left = extType.Length > 0 ? K.Badge(extType, TK.Accent, TK.AccentSoft) : modes;
+        var hint = docMode && !editable && DocCells.IsNone(value) ? K.Faint(L.T("grid.noFieldHint")) : null;
+        var bar = K.Row(8, left, hint, K.Spacer(), info, pretty, copy, absent, isNull);
         var grid = new Grid();
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -65,6 +82,7 @@ internal sealed class ValuePanel : Dialog
         Grid.SetRow(content, 1);
         content.Margin = new Thickness(0, 10, 0, 0);
         grid.Children.Add(content);
+        UpdateEnabled();
         SetBody(grid);
         if (editable) AddButton(L.T("common.cancel"), Cancel);
         AddButton(editable ? L.T("common.save") : L.T("common.close"), editable ? Save : Accept, editable ? BtnKind.Primary : BtnKind.Secondary);
@@ -72,6 +90,20 @@ internal sealed class ValuePanel : Dialog
     }
 
     private bool Truncated => value is JObj o && (o.Has("$trunc") || o.Has("$bin") && GridModel.SafeB64(o.Str("$bin"), int.MaxValue).Length < o.Long("len"));
+
+    /// <summary>NULL 时文本框不可用；「没有这个字段」时淡色显示（照样可以输入，输入即新增字段）</summary>
+    private void UpdateEnabled()
+    {
+        text.IsEnabled = isNull.IsChecked != true;
+        text.Opacity = isNull.IsChecked == true || absent.IsChecked == true ? 0.55 : 1;
+    }
+
+    private void SetText(string t)
+    {
+        filling = true;
+        try { text.Text = t; }
+        finally { filling = false; }
+    }
 
     private async Task LoadAndRender()
     {
@@ -93,27 +125,27 @@ internal sealed class ValuePanel : Dialog
         {
             case "image":
                 var img = ImageOf(value);
-                content.Child = img == null ? K.Faint(L.T("win.value.noImage")) : K.Scroll(new Image { Source = img, Stretch = Stretch.None, HorizontalAlignment = HorizontalAlignment.Left }, true);
+                content.Child = img == null ? K.Faint(L.T("client.value.no_image")) : K.Scroll(new Image { Source = img, Stretch = Stretch.None, HorizontalAlignment = HorizontalAlignment.Left }, true);
                 info.Text = img == null ? "" : $"{img.PixelWidth} × {img.PixelHeight}";
                 return;
             case "hex":
-                text.Text = HexText(value);
+                SetText(HexText(value));
                 text.TextWrapping = TextWrapping.Wrap;
                 content.Child = text;
                 info.Text = value is JObj b ? $"{b.Long("len")} B" : "";
                 return;
             case "date":
-                text.Text = await EditText();
+                SetText(await EditText());
                 content.Child = K.Col(10, MonthPicker(), K.Height(text, 32));
                 text.TextWrapping = TextWrapping.NoWrap;
                 return;
             default:
                 var t = await EditText();
                 if (mode == "json") t = PrettyJson(t);
-                text.Text = t;
+                SetText(t);
                 text.TextWrapping = TextWrapping.Wrap;
                 content.Child = text;
-                info.Text = L.T("win.value.chars", "n", t.Length);
+                info.Text = L.T("client.value.chars", "n", t.Length);
                 return;
         }
     }
@@ -125,8 +157,9 @@ internal sealed class ValuePanel : Dialog
         {
             case null: return "";
             case string s: return s;
-            case JObj o when o.Has("$default"): return "";
+            case JObj o when o.Has("$default") || o.Has("$none"): return "";
             case JObj o when o.Has("$trunc"): return o.Str("$trunc");
+            case JObj o when o["$ext"] is string: return o.Str("v");
         }
         try
         {
@@ -148,7 +181,7 @@ internal sealed class ValuePanel : Dialog
     private void FormatJson()
     {
         if (Json.TryParse(text.Text, out var v)) text.Text = Json.Pretty(v);
-        else ShowError(L.T("win.value.badJson"));
+        else ShowError(L.T("client.value.json_invalid"));
     }
 
     private static string HexText(object? v)
@@ -219,7 +252,7 @@ internal sealed class ValuePanel : Dialog
                 b.UpdateLook();
                 grid.Children.Add(b);
             }
-            var nowBtn = K.Button(col.Kind == "date" ? L.T("win.value.today") : L.T("win.value.now"), () =>
+            var nowBtn = K.Button(col.Kind == "date" ? L.T("client.value.today") : L.T("client.value.now"), () =>
             {
                 text.Text = DateTime.Now.ToString(col.Kind == "date" ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
             }, kind: BtnKind.Ghost);
@@ -231,6 +264,12 @@ internal sealed class ValuePanel : Dialog
 
     private async void Save()
     {
+        if (docMode && absent.IsChecked == true)
+        {
+            Result = (Json.O("$none", true), true);
+            Accept();
+            return;
+        }
         if (isNull.IsChecked == true)
         {
             Result = (null, true);
@@ -238,18 +277,21 @@ internal sealed class ValuePanel : Dialog
             return;
         }
         var t = text.Text;
-        var kind = mode switch { "hex" => "binary", "json" => "json", _ => col.Kind };
+        // 文档的 JSON 模式按 JSON 值提交（{"$json": …}）；关系库的 JSON 列提交紧凑的 JSON 文本
+        var kind = mode switch { "hex" => "binary", "json" => docMode ? "document" : "json", _ => col.Kind };
         if (mode == "hex")
         {
             var clean = new string(t.Where(c => !char.IsWhiteSpace(c)).ToArray());
             t = clean.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? clean : "0x" + clean;
         }
+        // 没有的字段：输入的文字作为新值（JSON 模式除外）
+        var orig = value is JObj vo && !vo.Has("$none") && !vo.Has("$default") && !vo.Has("$trunc") ? value : null;
         // 文字类的值原样提交（服务端按列类型转换）；二进制、JSON 与扩展类型由核心转换并校验
-        if (kind is "binary" or "json" or "geometry" or "bit" || value is JObj o && !o.Has("$default") && !o.Has("$trunc"))
+        if (kind is "binary" or "json" or "document" or "geometry" or "bit" || orig != null)
         {
             try
             {
-                var r = await Core.Obj("grid.parse_value", Json.O("text", t, "kind", kind, "nullable", col.Nullable, "orig", value is JObj ? value : null));
+                var r = await Core.Obj("grid.parse_value", Json.O("text", t, "kind", kind, "nullable", col.Nullable, "orig", orig));
                 Result = (r["value"], true);
                 Accept();
             }

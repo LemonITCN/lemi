@@ -185,7 +185,11 @@ internal sealed class ConnInfo
     public bool CanManage => Access == "manage";
     public DriverInfo? DriverInfo => AppState.Driver(Server.Id, Driver);
     public string Language => DriverInfo?.Language ?? (Driver == "sqlite" ? "sql:sqlite" : "sql:" + Driver);
-    public string DefaultDb => Driver == "sqlite" ? "main" : Params.Str("database");
+    /// <summary>
+    /// 打开控制台、表格时的默认库。有 catalog 层的驱动（PostgreSQL）里连接设置的 database 是 catalog（数据库）而不是第二级的库（模式），
+    /// 这时给空，由会话给出当前模式
+    /// </summary>
+    public string DefaultDb => Driver == "sqlite" ? "main" : NavRules.HasCatalogs(this) ? "" : Params.Str("database");
 
     public static ConnInfo From(ServerInfo s, string ws, JObj o) => new()
     {
