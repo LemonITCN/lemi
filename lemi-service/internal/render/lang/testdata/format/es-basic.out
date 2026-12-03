@@ -1,5 +1,5 @@
 # 搜索
-GET my-index/_search?size=5
+get   my-index/_search?size=5
 {
   "query": {
     "bool": {
@@ -26,7 +26,10 @@ GET my-index/_search?size=5
       "date": "desc"
     }
   ],
-  "_source": ["title", "date"]
+  "_source": [
+    "title",
+    "date"
+  ]
 }
 
 PUT my-index
@@ -45,10 +48,8 @@ PUT my-index
     }
   }
 }
-
 POST _bulk
 {"index":{"_index":"my-index","_id":"1"}}
 {"title":"a"}
-
 // 健康
 GET _cluster/health
