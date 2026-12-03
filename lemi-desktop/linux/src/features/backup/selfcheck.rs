@@ -227,6 +227,28 @@ pub async fn run(rep: &mut Report, env: &Env) {
     let opened_runs = page::find(&scope.server, &scope.ws).map(|p| p.section() == "runs").unwrap_or(false);
     rep.check("backup.run_now_opens_runs", if opened_runs { Ok("runs".into()) } else { Err("run_now did not open the runs section".into()) });
 
+    // 备份方式的还原方式（/methods 的 restore_methods）：SQLite 文件快照只能替换文件
+    {
+        let r = api::get_q(&scope.server, &scope.path("/methods"), json!({"connection": env.conn.id})).await;
+        rep.check(
+            "backup.restore_methods",
+            match r {
+                Ok(v) => match api::arr(&v, "methods").iter().find(|m| api::s(m, "id") == "sqlite_file") {
+                    Some(m) => {
+                        let ids: Vec<String> = api::arr(m, "restore_methods").iter().map(|x| format!("{}{}", api::s(x, "id"), if api::b(x, "available") { "" } else { "(unavailable)" })).collect();
+                        if api::s(m, "ext") == ".db" && ids.first().map(|x| x == "sqlite_file").unwrap_or(false) {
+                            Ok(format!("sqlite_file ext {} → {}", api::s(m, "ext"), ids.join(", ")))
+                        } else {
+                            Err(format!("ext {} restore_methods {:?}", api::s(m, "ext"), ids))
+                        }
+                    }
+                    None => Err(format!("no sqlite_file method: {v}")),
+                },
+                Err(e) => Err(err_text(e)),
+            },
+        );
+    }
+
     // 还原校验：在备份详情里点「校验」（SQLite 在数据目录的临时文件里还原并比对），等实时进度报告结束后详情自动刷新
     if ok_run {
         let rd = runs::open_detail(&scope, &run_id, Vec::new(), None);
@@ -306,6 +328,16 @@ pub async fn run(rep: &mut Report, env: &Env) {
         wait_until(10, move || r2.loaded.get()).await;
         settle(rd.d.window.upcast_ref(), 1200).await;
         rep.shot("backup-run-detail", &rd.d.window, None).await;
+        // 默认文件名：原文件 = 名字 + 扩展名（/methods 的 ext）+ 压缩后缀；「下载为」= 名字 + 扩展名
+        let (raw_name, plain_name) = rd.download_names();
+        rep.check(
+            "backup.download_names",
+            if raw_name == api::s(&run, "file_name") && plain_name.ends_with(".db") && !plain_name.ends_with(".zst") {
+                Ok(format!("{raw_name} / {plain_name}"))
+            } else {
+                Err(format!("raw {raw_name} (file {}), plain {plain_name}", api::s(&run, "file_name")))
+            },
+        );
         let dest = ddir.join("download.db.zst");
         let res = rd.download("raw", Some(dest.clone())).await;
         let disk = std::fs::metadata(&dest).map(|m| m.len() as i64).unwrap_or(-1);
@@ -326,8 +358,11 @@ pub async fn run(rep: &mut Report, env: &Env) {
         let run_full = api::get(&scope.server, &scope.path(&format!("/runs/{}", api::enc(&run_id)))).await.unwrap_or(run.clone());
         let wz = restore::open_wizard(&scope, run_full.clone(), tg, None);
         let w2 = wz.clone();
-        wait_until(10, move || !w2.conn.value().is_empty()).await;
+        wait_until(10, move || !w2.conn.value().is_empty() && !w2.selected_method().is_empty()).await;
         wz.conn.set_value(&env.conn.id);
+        // 第一步：目标连接、还原方式（/methods 的 restore_methods）
+        settle(wz.d.window.upcast_ref(), 500).await;
+        rep.shot("backup-restore-target", &wz.d.window, None).await;
         let checked = wz.precheck().await;
         settle(wz.d.window.upcast_ref(), 800).await;
         rep.shot("backup-restore-wizard", &wz.d.window, if checked { None } else { Some("precheck failed".into()) }).await;
@@ -404,6 +439,15 @@ pub async fn run(rep: &mut Report, env: &Env) {
         wait_until(15, tools::loaded).await;
         settle(win.upcast_ref(), 800).await;
         rep.shot("settings-dumptools", &win, None).await;
+        // 按工具族分区：PostgreSQL、MongoDB 各一张
+        for fam in ["postgres", "mongo"] {
+            if tools::select_family(fam) {
+                settle(win.upcast_ref(), 600).await;
+                rep.shot(&format!("settings-dumptools-{fam}"), &win, None).await;
+            } else {
+                rep.check(&format!("backup.tools.{fam}"), Err(format!("no tool family {fam} in /admin/dumptools")));
+            }
+        }
         win.close();
     }
 

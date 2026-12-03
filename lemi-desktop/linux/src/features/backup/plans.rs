@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use super::live::{self, ProgressView};
 use super::schedule::{self, ScheduleFields};
-use super::{backup_conns, fmt_bytes, fmt_relative, fmt_time, method_label, status_badge, status_kind, tr_or, Choice, Scope};
+use super::{backup_conns, db_label, fmt_bytes, fmt_relative, fmt_time, method_label, status_badge, status_kind, tr_or, Choice, Scope};
 use crate::core::ctx::ctx;
 use crate::core::model::Conn;
 use crate::core::{api, icons, strings, tr};
@@ -996,18 +996,39 @@ impl PlanEditor {
             }
             let loading = util::muted_line(&tr("backup.form.loadingDbs"));
             self.dbs_flow.insert(&loading, -1);
-            let r = api::get(&self.scope.server, &format!("/connections/{}/databases", api::enc(&cid))).await;
+            let driver = conn.as_ref().map(|c| c.driver.clone()).unwrap_or_default();
+            let relational = ctx().driver(&self.scope.server, &driver).map(|d| d.model.is_empty() || d.model == "relational").unwrap_or(true);
+            let r = if relational {
+                api::get(&self.scope.server, &format!("/connections/{}/databases", api::enc(&cid))).await.map(|v| {
+                    api::arr(&v, "databases").iter().filter(|d| !api::b(d, "system")).map(|d| api::s(d, "name").to_string()).collect::<Vec<String>>()
+                })
+            } else {
+                // 非关系库没有 /databases：取对象树根层的库（同网页版）
+                api::get(&self.scope.server, &format!("/connections/{}/nav", api::enc(&cid))).await.map(|v| {
+                    api::arr(&v, "nodes")
+                        .iter()
+                        .filter(|n| api::s(n, "kind") == "database" && !api::b(n, "system"))
+                        .map(|n| {
+                            let db = n.get("ref").map(|r| api::s(r, "db").to_string()).unwrap_or_default();
+                            if db.is_empty() {
+                                api::s(n, "name").to_string()
+                            } else {
+                                db
+                            }
+                        })
+                        .collect::<Vec<String>>()
+                })
+            };
             while let Some(c) = self.dbs_flow.first_child() {
                 self.dbs_flow.remove(&c);
             }
             match r {
-                Ok(v) => {
-                    let names: Vec<String> = api::arr(&v, "databases").iter().filter(|d| !api::b(d, "system")).map(|d| api::s(d, "name").to_string()).collect();
+                Ok(names) => {
                     if names.is_empty() {
                         self.dbs_flow.insert(&util::muted_line(&tr("backup.form.noDbs")), -1);
                     }
                     for n in names {
-                        let cb = gtk::CheckButton::with_label(&n);
+                        let cb = gtk::CheckButton::with_label(&db_label(&driver, &n));
                         cb.set_active(self.dbs.borrow().contains(&n));
                         let w = Rc::downgrade(self);
                         cb.connect_toggled(move |b| {
@@ -1049,7 +1070,12 @@ impl PlanEditor {
             opts.extend(all.iter().filter(|c| c.driver == driver && !c.read_only).map(|c| (c.id.clone(), c.name.clone())));
             self.vconn.set_options(opts, &cur);
             util::clear_box(&self.vconn_tip);
-            let tip = if mysql { tr("backup.form.verifyConnHelp") } else { tr("backup.form.verifyConnHelpPg") };
+            let tip = match driver.as_str() {
+                "mysql" => tr("backup.form.verifyConnHelp"),
+                "mongodb" => tr("backup.form.verifyConnHelpMongo"),
+                "redis" => tr("backup.form.verifyConnHelpRedis"),
+                _ => tr("backup.form.verifyConnHelpPg"),
+            };
             self.vconn_tip.append(&util::label_with_tip(&tr("backup.form.verifyConn"), &tip));
         }
     }
@@ -1057,6 +1083,8 @@ impl PlanEditor {
     /// 方式：单选，不可用的置灰并写明原因，警告逐条列出。
     fn render_methods(self: &Rc<Self>) {
         util::clear_box(&self.method_box);
+        let cid = self.conn.value();
+        let driver = self.conns.iter().find(|c| c.id == cid).map(|c| c.driver.clone()).unwrap_or_default();
         let methods = self.methods.borrow().clone();
         let cur = self.method.borrow().clone();
         let mut first: Option<gtk::CheckButton> = None;
@@ -1073,7 +1101,8 @@ impl PlanEditor {
             cb.set_sensitive(m.available);
             row.append(&cb);
             if m.available {
-                let help = tr_or(&format!("backup.methodHelp.{}", m.id), "");
+                let special = format!("backup.methodHelp.{}_{}", m.id, driver);
+                let help = if strings::has(&special) { tr(&special) } else { tr_or(&format!("backup.methodHelp.{}", m.id), "") };
                 if !help.is_empty() {
                     row.append(&util::info_tip(&help));
                 }
@@ -1210,25 +1239,15 @@ impl PlanEditor {
     async fn do_save(&self) -> Result<Value, crate::core::rpc::RpcError> {
         let sc = &self.scope;
         let cid = self.conn.value();
-        // 校验连接（空间管理员才能改）
+        // 校验连接（空间管理员才能改）：设置是部分更新，只发这个驱动的这一项（空串表示清除），返回保存后的完整设置
         if self.need_verify_conn.get() && sc.at_least("admin") {
             let v = self.vconn.value();
             if v != *self.vconn_orig.borrow() {
                 let driver = self.conns.iter().find(|c| c.id == cid).map(|c| c.driver.clone()).unwrap_or_default();
-                if driver == "mysql" {
-                    api::put(&sc.server, &sc.path("/settings"), json!({"verify_connection_id": v})).await?;
-                } else {
-                    let mut vc = self.settings.borrow().get("verify_connections").cloned().unwrap_or_else(|| json!({}));
-                    if !vc.is_object() {
-                        vc = json!({});
-                    }
-                    if v.is_empty() {
-                        vc.as_object_mut().map(|o| o.remove(&driver));
-                    } else {
-                        vc[driver.as_str()] = json!(v);
-                    }
-                    api::put(&sc.server, &sc.path("/settings"), json!({"verify_connections": vc.clone()})).await?;
-                    self.settings.borrow_mut()["verify_connections"] = vc;
+                let body = if driver == "mysql" { json!({"verify_connection_id": v}) } else { json!({"verify_connections": {driver.as_str(): v}}) };
+                let saved = api::put(&sc.server, &sc.path("/settings"), body).await?;
+                if saved.is_object() {
+                    *self.settings.borrow_mut() = saved;
                 }
                 *self.vconn_orig.borrow_mut() = v;
             }

@@ -404,6 +404,8 @@ pub struct RunDetail {
     dl_bar: gtk::ProgressBar,
     dl_cancel: gtk::Button,
     dl_req: Cell<u64>,
+    /// 这种备份方式产出文件的扩展名（/backups/methods 的 ext；读不到时从文件名推断）
+    ext: RefCell<String>,
     pub loaded: Cell<bool>,
     closed: Cell<bool>,
 }
@@ -472,6 +474,7 @@ impl RunDetail {
             dl_bar,
             dl_cancel,
             dl_req: Cell::new(0),
+            ext: RefCell::new(String::new()),
             loaded: Cell::new(false),
             closed: Cell::new(false),
         });
@@ -547,6 +550,10 @@ impl RunDetail {
         match api::get(&self.scope.server, &self.base()).await {
             Ok(v) => {
                 live::seed(&self.scope.server, &v);
+                if self.ext.borrow().is_empty() {
+                    let ext = method_ext(&self.scope, &v).await;
+                    *self.ext.borrow_mut() = ext;
+                }
                 *self.run.borrow_mut() = v;
                 self.render();
             }
@@ -799,7 +806,15 @@ impl RunDetail {
         self.dl_raw.set_visible(success);
         self.dl_sql.set_visible(success);
         if let Some(l) = self.dl_sql.child().and_then(|c| c.last_child()).and_downcast::<gtk::Label>() {
-            l.set_text(&if api::s(&run, "method") == "sqlite_file" { tr("backup.run.downloadDb") } else { tr("backup.run.downloadSql") });
+            // 「下载为原始格式」：SQLite 文件快照为 .db 文件，其他按方式的扩展名（.sql、.archive、.lemimongo…）
+            let ext = self.ext.borrow().clone();
+            l.set_text(&if api::s(&run, "method") == "sqlite_file" {
+                tr("backup.run.downloadDb")
+            } else if ext.is_empty() {
+                tr("backup.run.downloadSql")
+            } else {
+                trf!("backup.run.downloadPlain", ext = ext)
+            });
         }
         self.verify_btn.set_visible(success && member);
         self.verify_btn.set_sensitive(api::s(&run, "verify_status") != "running" && self.verify_task.borrow().is_empty());
@@ -866,6 +881,16 @@ impl RunDetail {
     /// 下载（`format`：raw 原文件 / sql 解密解压后的 .sql 或 .db）。`dest` 为空时让用户选保存位置。
     /// 经核心 `file.download` 写到本机，底部显示进度，可取消。返回 `file.download` 的结果。
     pub async fn download(self: &Rc<Self>, format: &str, dest: Option<PathBuf>) -> Result<Value, RpcError> {
+        // 先选保存位置再要一次性链接（链接 5 分钟有效，不能在保存对话框里耗掉）
+        let (raw, plain) = self.download_names();
+        let suggested = if format == "raw" { raw } else { plain };
+        let dest = match dest {
+            Some(p) => p,
+            None => match dialogs::save_file(Some(&self.d.window), &tr("common.download"), &suggested, &[]).await {
+                Some(p) => p,
+                None => return Err(RpcError::canceled()),
+            },
+        };
         let body = json!({"format": format, "target_id": self.src.value()});
         let r = match api::post(&self.scope.server, &format!("{}/download", self.base()), body).await {
             Ok(v) => v,
@@ -875,14 +900,7 @@ impl RunDetail {
             }
         };
         let url = api::s(&r, "url").to_string();
-        let filename = api::s(&r, "filename").to_string();
-        let dest = match dest {
-            Some(p) => p,
-            None => match dialogs::save_file(Some(&self.d.window), &tr("common.download"), &filename, &[]).await {
-                Some(p) => p,
-                None => return Err(RpcError::canceled()),
-            },
-        };
+        let filename = dest.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(suggested);
         let op = format!("backup-dl-{}-{}", self.run_id, glib::monotonic_time());
         self.dl_bar.set_fraction(0.0);
         self.dl_bar.set_text(Some(&trf!("client.file.downloading", name = filename)));
@@ -919,6 +937,11 @@ impl RunDetail {
             Err(e) => util::toast_error(&e.text()),
         }
         res
+    }
+
+    /// 下载的默认文件名：原文件 = 名字 + 扩展名 + 压缩后缀（.zst / .gz）+ 加密后缀（.lemienc）；「下载为」= 名字 + 扩展名。
+    pub fn download_names(&self) -> (String, String) {
+        download_names(&self.run.borrow(), &self.ext.borrow())
     }
 
     fn open_restore(self: &Rc<Self>) {
@@ -959,6 +982,58 @@ impl RunDetail {
         }
         self.d.close();
     }
+}
+
+/// 备份方式产出文件的扩展名：GET /backups/methods（按备份的连接）里这种方式的 ext；连接已删除或读不到时从文件名推断。
+async fn method_ext(scope: &Scope, run: &Value) -> String {
+    let conn = api::s(run, "connection_id");
+    let method = api::s(run, "method");
+    if !conn.is_empty() {
+        if let Ok(v) = api::get_q(&scope.server, &scope.path("/methods"), json!({"connection": conn})).await {
+            if let Some(m) = api::arr(&v, "methods").iter().find(|m| api::s(m, "id") == method) {
+                let ext = api::s(m, "ext");
+                if !ext.is_empty() {
+                    return ext.to_string();
+                }
+            }
+        }
+    }
+    let (stem, _, _) = strip_suffixes(run);
+    match stem.rfind('.') {
+        Some(i) if stem[i + 1..].chars().all(|c| c.is_ascii_alphanumeric()) && i + 1 < stem.len() => stem[i..].to_string(),
+        _ => String::new(),
+    }
+}
+
+/// 文件名去掉加密与压缩后缀：返回（剩下的部分，压缩后缀，加密后缀）。后缀按记录的压缩方式与是否加密给出。
+fn strip_suffixes(run: &Value) -> (String, &'static str, &'static str) {
+    let comp = match api::s(run, "compression") {
+        "zstd" => ".zst",
+        "gzip" => ".gz",
+        _ => "",
+    };
+    let enc = if api::b(run, "encrypted") { ".lemienc" } else { "" };
+    let mut stem = api::s(run, "file_name").to_string();
+    for sfx in [".lemienc", ".zst", ".gz"] {
+        if let Some(x) = stem.strip_suffix(sfx) {
+            stem = x.to_string();
+        }
+    }
+    (stem, comp, enc)
+}
+
+/// 下载的默认文件名（原文件，「下载为」）。
+fn download_names(run: &Value, ext: &str) -> (String, String) {
+    let (mut stem, comp, enc) = strip_suffixes(run);
+    if !ext.is_empty() {
+        if let Some(x) = stem.strip_suffix(ext) {
+            stem = x.to_string();
+        }
+    }
+    if stem.is_empty() {
+        stem = format!("{}-{}", api::s(run, "connection_name"), api::s(run, "id"));
+    }
+    (format!("{stem}{ext}{comp}{enc}"), format!("{stem}{ext}"))
 }
 
 /// 还原校验结果：比对了多少表与行、是否比对内容哈希、完整性检查、临时库、错误与不一致的表。

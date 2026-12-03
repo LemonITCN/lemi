@@ -14,9 +14,9 @@ use gtk::prelude::*;
 use serde_json::{json, Map, Value};
 
 use super::live::{self, ProgressView};
-use super::{fmt_count, fmt_duration, fmt_time, notice, restore_method_label, status_badge, Choice, Scope};
+use super::{db_label, fmt_count, fmt_duration, fmt_time, notice, restore_method_label, status_badge, Choice, Scope};
 use crate::core::model::Conn;
-use crate::core::{api, icons, tr};
+use crate::core::{api, icons, strings, tr};
 use crate::trf;
 use crate::widgets::dialogs::Dialog;
 use crate::widgets::util;
@@ -46,7 +46,10 @@ pub struct Wizard {
     pub conn: Rc<Choice>,
     no_target: gtk::Label,
     source: Rc<Choice>,
-    method: Rc<Choice>,
+    /// 还原方式：/backups/methods 里这种备份的 restore_methods（按优先顺序，不可用的置灰并写明原因）
+    method: RefCell<String>,
+    method_box: gtk::Box,
+    rmethods: RefCell<Vec<Value>>,
     map_box: gtk::Box,
     mapping: RefCell<Vec<(String, gtk::Entry)>>,
     check_box: gtk::Box,
@@ -104,13 +107,10 @@ impl Wizard {
         source_row.append(&source.dd);
         source.dd.set_hexpand(true);
         g.add(&tr("backup.restore.source"), "", &source_row);
-        let methods = method_options(api::s(&run, "method"));
-        let mopts: Vec<(String, String)> = methods.iter().map(|m| (m.to_string(), restore_method_label(m))).collect();
-        let method = Choice::new(mopts, methods[0]);
-        method.dd.set_sensitive(methods.len() > 1);
+        let method_box = util::vbox(4);
         // SQLite 文件快照怎么还原（替换整个文件、原文件保留）放进方式的说明气泡
         let mtip = if api::s(&run, "driver") == "sqlite" { tr("backup.restore.sqliteReplace") } else { String::new() };
-        g.add(&tr("backup.restore.method"), &mtip, &method.dd);
+        g.add(&tr("backup.restore.method"), &mtip, &method_box);
         s1.append(&g.grid);
         // 只有一个可读的存储目标时不用选
         if ok_files.len() <= 1 {
@@ -159,7 +159,9 @@ impl Wizard {
             conn,
             no_target,
             source,
-            method,
+            method: RefCell::new(String::new()),
+            method_box,
+            rmethods: RefCell::new(Vec::new()),
             map_box,
             mapping: RefCell::new(Vec::new()),
             check_box,
@@ -244,17 +246,10 @@ impl Wizard {
         {
             let w = Rc::downgrade(self);
             self.conn.connect_changed(move |_| {
-                if let Some(wz) = w.upgrade() {
-                    wz.next.set_sensitive(!wz.conn.value().is_empty());
-                }
-            });
-        }
-        {
-            let w = Rc::downgrade(self);
-            self.method.connect_changed(move |_| {
-                if let Some(wz) = w.upgrade() {
-                    wz.render_mapping();
-                }
+                let Some(wz) = w.upgrade() else { return };
+                wz.next.set_sensitive(!wz.conn.value().is_empty());
+                // 还原方式能否用按目标连接算：换了连接重新读
+                glib::spawn_future_local(async move { wz.load_restore_methods().await });
             });
         }
         {
@@ -282,20 +277,126 @@ impl Wizard {
         self.conn.dd.set_visible(!list.is_empty());
         *self.conns.borrow_mut() = list;
         self.next.set_sensitive(!sel.is_empty());
+        self.load_restore_methods().await;
+    }
+
+    /// 这种备份能用的还原方式：GET /backups/methods（按目标连接，没有目标连接时按备份的源连接）里与备份方式相同的那一项的
+    /// restore_methods；读不到时按备份方式给出默认的还原方式（与旧版一致）。
+    async fn load_restore_methods(self: &Rc<Self>) {
+        let mut conn = self.conn.value();
+        if conn.is_empty() {
+            conn = api::s(&self.run, "connection_id").to_string();
+        }
+        let bm = api::s(&self.run, "method").to_string();
+        let mut list: Vec<Value> = Vec::new();
+        if !conn.is_empty() {
+            if let Ok(v) = api::get_q(&self.scope.server, &self.scope.path("/methods"), json!({"connection": conn})).await {
+                if let Some(m) = api::arr(&v, "methods").iter().find(|m| api::s(m, "id") == bm) {
+                    list = api::arr(m, "restore_methods").to_vec();
+                }
+            }
+        }
+        if list.is_empty() {
+            list = method_options(&bm).into_iter().map(|id| json!({"id": id, "available": true})).collect();
+        }
+        *self.rmethods.borrow_mut() = list;
+        self.render_methods();
         self.render_mapping();
     }
 
-    fn is_mysql(&self) -> bool {
-        api::s(&self.run, "driver") == "mysql"
+    /// 还原方式的名称：服务端给的 name / name_en，没有时用词条。
+    fn rmethod_name(m: &Value) -> String {
+        let (zh, en) = (api::s(m, "name"), api::s(m, "name_en"));
+        if !strings::is_zh() && !en.is_empty() {
+            en.to_string()
+        } else if !zh.is_empty() {
+            zh.to_string()
+        } else {
+            restore_method_label(api::s(m, "id"))
+        }
+    }
+
+    /// 还原方式单选：不可用的置灰并写明原因；默认（或原来选的不能用时）选第一个可用的。
+    fn render_methods(self: &Rc<Self>) {
+        util::clear_box(&self.method_box);
+        let list = self.rmethods.borrow().clone();
+        let cur = self.method.borrow().clone();
+        let keep = list.iter().any(|m| api::s(m, "id") == cur && api::b(m, "available"));
+        let sel = if keep { cur } else { list.iter().find(|m| api::b(m, "available")).map(|m| api::s(m, "id").to_string()).unwrap_or_default() };
+        *self.method.borrow_mut() = sel.clone();
+        // 只有一种还原方式时没得选：直接写出来（不可用时连同原因）
+        if list.len() == 1 {
+            let m = &list[0];
+            let l = util::label(&Self::rmethod_name(m));
+            l.set_valign(gtk::Align::Center);
+            if !api::b(m, "available") {
+                l.add_css_class("lemi-muted");
+            }
+            self.method_box.append(&l);
+            let reason = api::s(m, "reason");
+            if !api::b(m, "available") && !reason.is_empty() {
+                let r = util::label(reason);
+                r.add_css_class("lemi-muted");
+                r.add_css_class("lemi-small");
+                r.set_wrap(true);
+                r.set_max_width_chars(60);
+                self.method_box.append(&r);
+            }
+            self.next.set_sensitive(!self.conn.value().is_empty() && !sel.is_empty());
+            return;
+        }
+        let mut first: Option<gtk::CheckButton> = None;
+        for m in &list {
+            let id = api::s(m, "id").to_string();
+            let ok = api::b(m, "available");
+            let cb = gtk::CheckButton::with_label(&Self::rmethod_name(m));
+            if let Some(f) = &first {
+                cb.set_group(Some(f));
+            } else {
+                first = Some(cb.clone());
+            }
+            cb.set_active(id == sel);
+            cb.set_sensitive(ok);
+            let w = Rc::downgrade(self);
+            let id2 = id.clone();
+            cb.connect_toggled(move |b| {
+                let Some(wz) = w.upgrade() else { return };
+                if b.is_active() {
+                    *wz.method.borrow_mut() = id2.clone();
+                    wz.render_mapping();
+                }
+            });
+            self.method_box.append(&cb);
+            let reason = api::s(m, "reason");
+            if !ok && !reason.is_empty() {
+                let l = util::label(reason);
+                l.add_css_class("lemi-muted");
+                l.add_css_class("lemi-small");
+                l.set_wrap(true);
+                l.set_max_width_chars(60);
+                l.set_margin_start(26);
+                self.method_box.append(&l);
+            }
+        }
+        self.next.set_sensitive(!self.conn.value().is_empty() && !sel.is_empty());
     }
 
     fn is_pg(&self) -> bool {
         api::s(&self.run, "driver") == "postgres"
     }
 
-    /// 能改库名（MySQL）/ 模式名（PostgreSQL 的自研导入）还原。
+    fn driver(&self) -> String {
+        api::s(&self.run, "driver").to_string()
+    }
+
+    /// 能改库名还原：MySQL 的库、MongoDB 的库、Redis 的逻辑库号、PostgreSQL 的模式（只有自研导入器能改名）。
     fn can_map(&self) -> bool {
-        self.is_mysql() || (self.is_pg() && self.method.value() == "lemi")
+        matches!(self.driver().as_str(), "mysql" | "mongodb" | "redis") || (self.is_pg() && self.method.borrow().as_str() == "lemi")
+    }
+
+    /// 预检结果里显示库名（按库区分的驱动），其他（SQLite）显示连接名。
+    fn named(&self) -> bool {
+        matches!(self.driver().as_str(), "mysql" | "postgres" | "mongodb" | "redis")
     }
 
     fn render_mapping(&self) {
@@ -315,7 +416,7 @@ impl Wizard {
         g.set_column_spacing(10);
         for (i, db) in api::arr(&self.run, "databases").iter().filter_map(Value::as_str).enumerate() {
             let r = i as i32;
-            let l = util::label(db);
+            let l = util::label(&db_label(&self.driver(), db));
             l.add_css_class("lemi-mono");
             util::ellipsize(&l);
             l.set_hexpand(true);
@@ -405,7 +506,7 @@ impl Wizard {
         for (k, e) in self.confirms.borrow().iter() {
             confirm.insert(k.clone(), json!(e.text().trim()));
         }
-        json!({"connection_id": self.conn.value(), "database_map": map, "method": self.method.value(), "target_id": self.source.value(), "confirm": confirm})
+        json!({"connection_id": self.conn.value(), "database_map": map, "method": self.method.borrow().clone(), "target_id": self.source.value(), "confirm": confirm})
     }
 
     fn target_conn(&self) -> Option<Conn> {
@@ -445,7 +546,8 @@ impl Wizard {
         *self.prod_entry.borrow_mut() = None;
         let conn = self.target_conn();
         let cname = conn.as_ref().map(|c| c.name.clone()).unwrap_or_default();
-        let named = self.is_mysql() || self.is_pg();
+        let named = self.named();
+        let driver = self.driver();
         for it in self.items.borrow().iter() {
             let need = api::b(it, "need_confirm");
             let card = util::vbox(8);
@@ -454,7 +556,7 @@ impl Wizard {
             let img = icons::image(if need { "warning" } else { "success" }, 15);
             img.add_css_class(if need { "lemi-warning" } else { "lemi-success" });
             h.append(&img);
-            let t = util::label(if named { api::s(it, "target") } else { &cname });
+            let t = util::label(&if named { db_label(&driver, api::s(it, "target")) } else { cname.clone() });
             t.add_css_class("lemi-mono");
             h.append(&t);
             let state = if !api::b(it, "exists") {
@@ -646,6 +748,11 @@ impl Wizard {
         });
     }
 
+    /// 选中的还原方式（还原方式读到之前为空；自测用）。
+    pub fn selected_method(&self) -> String {
+        self.method.borrow().clone()
+    }
+
     /// 还原是否已经结束（自测用）。
     pub fn is_finished(&self) -> bool {
         self.finished()
@@ -685,6 +792,8 @@ fn method_options(m: &str) -> Vec<&'static str> {
     match m {
         "mysqldump" => vec!["mysql", "lemi"],
         "pg_dump" => vec!["psql", "lemi"],
+        "mongodump" => vec!["mongorestore", "lemi"],
+        "commands" => vec!["commands"],
         "sqlite_file" => vec!["sqlite_file"],
         _ => vec!["lemi"],
     }

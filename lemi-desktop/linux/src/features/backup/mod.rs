@@ -332,13 +332,15 @@ pub(crate) fn method_label(m: &str) -> String {
     tr_or(&format!("backup.method.{m}"), m)
 }
 
-/// 还原方式的名称。
+/// 还原方式的名称（服务端没给名称时用；还原记录里也用它）。
 pub(crate) fn restore_method_label(m: &str) -> String {
     match m {
         "mysql" => tr("backup.restore.methodMysql"),
         "psql" => tr("backup.restore.methodPsql"),
+        "mongorestore" => tr("backup.restore.methodMongorestore"),
         "lemi" => tr("backup.restore.methodLemi"),
         "sqlite_file" => tr("backup.restore.methodFile"),
+        "commands" => tr("backup.restore.methodCommands"),
         other => other.to_string(),
     }
 }
@@ -364,6 +366,15 @@ pub(crate) fn kind_icon(id: &str) -> &'static str {
         "smb" => "server",
         "baidu" => "cloud",
         _ => "cloud-up",
+    }
+}
+
+/// 库的显示名：Redis 的逻辑库显示为 db0、db1…（同网页版 dbLabel / redis 的节点标签）。
+pub(crate) fn db_label(driver: &str, name: &str) -> String {
+    if driver == "redis" && !name.is_empty() {
+        format!("db{name}")
+    } else {
+        name.to_string()
     }
 }
 
