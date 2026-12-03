@@ -1,5 +1,6 @@
 //! 健康检查、通知渠道、定时任务三个页面共用的小部件：状态圆点、颜色样块、相对时间、卡片与指标块、
 //! 柔和的失败说明（运行记录、发送记录里预期之内的失败，不用页面错误框），以及当前用户在空间里的角色。
+//! 状态浅底色取核心颜色表的 success_soft / danger_soft / warning_soft（§8.3），由 `ensure_css` 装一份样式。
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -12,6 +13,51 @@ use crate::core::ctx::ctx;
 use crate::core::{icons, palette, tr};
 use crate::trf;
 use crate::widgets::util;
+
+thread_local! {
+    static CSS: RefCell<Option<gtk::CssProvider>> = const { RefCell::new(None) };
+}
+
+/// 状态浅底色：颜色表有这个键就用它，旧核心没有时按状态色加透明度兜底。
+fn soft(key: &str, base: &str, alpha: f32) -> String {
+    match palette::try_color(key) {
+        Some(c) => palette::to_css(&c),
+        None => palette::to_css(&palette::with_alpha(&palette::color(base), alpha)),
+    }
+}
+
+fn reload_css() {
+    let Some(p) = CSS.with(|c| c.borrow().clone()) else { return };
+    let css = format!(
+        ".lemi-b-note {{ border-radius: 6px; padding: 8px 10px; }}\n\
+         .lemi-b-note.success {{ background: {}; color: {}; }}\n\
+         .lemi-b-note.danger {{ background: {}; color: {}; }}\n\
+         .lemi-b-note.warning {{ background: {}; color: {}; }}\n",
+        soft("success_soft", "success", 0.12),
+        palette::css("success"),
+        soft("danger_soft", "danger", 0.10),
+        palette::css("danger"),
+        soft("warning_soft", "warning", 0.13),
+        palette::css("warning"),
+    );
+    p.load_from_data(&css);
+}
+
+/// 装一次本模块的样式（状态浅底色的提示块 `.lemi-b-note.success/.danger/.warning`），深浅色或颜色表变化时重新生成。
+pub fn ensure_css() {
+    if CSS.with(|c| c.borrow().is_some()) {
+        return;
+    }
+    let Some(display) = gdk::Display::default() else { return };
+    let p = gtk::CssProvider::new();
+    gtk::style_context_add_provider_for_display(&display, &p, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    CSS.with(|c| *c.borrow_mut() = Some(p));
+    reload_css();
+    theme::on_change(|| {
+        reload_css();
+        true
+    });
+}
 
 /// 状态对应的颜色：成功 / 在线为健康绿，失败 / 下线为红，部分失败为黄，已停止为警告色，运行中为强调色，
 /// 没有检查为极淡的底色，其余（未知、已关闭、等待中）为次要文字色。
@@ -105,11 +151,6 @@ pub fn swatch(key: &str, size: i32) -> gtk::DrawingArea {
     });
     redraw_on_theme(&area);
     area
-}
-
-/// `#rrggbb`（给图表 option 用）。
-pub fn hex(c: &gdk::RGBA) -> String {
-    format!("#{:02x}{:02x}{:02x}", (c.red() * 255.0).round() as u8, (c.green() * 255.0).round() as u8, (c.blue() * 255.0).round() as u8)
 }
 
 /// 当前时间（Unix 毫秒）。
@@ -225,9 +266,10 @@ pub fn stat_tile(label: &str) -> (gtk::Box, gtk::Label) {
 /// 柔和的失败说明：危险色文字 + 极淡的底色。用于运行记录、发送记录里已经发生过的失败，
 /// 不是页面本身出错（页面出错才用 `util::message_box("error")`）。
 pub fn failure_note(text: &str) -> gtk::Box {
+    ensure_css();
     let b = util::hbox(6);
-    b.add_css_class("lemi-hintbox");
-    b.add_css_class("lemi-danger");
+    b.add_css_class("lemi-b-note");
+    b.add_css_class("danger");
     let ic = icons::image("warning", 14);
     ic.set_valign(gtk::Align::Start);
     ic.set_margin_top(2);
@@ -245,8 +287,9 @@ pub fn failure_note(text: &str) -> gtk::Box {
 
 /// 操作结果的一行提示（成功 / 失败），放在对话框里，不弹页面错误框。
 pub fn result_line() -> (gtk::Box, gtk::Image, gtk::Label) {
+    ensure_css();
     let b = util::hbox(6);
-    b.add_css_class("lemi-hintbox");
+    b.add_css_class("lemi-b-note");
     let ic = icons::image("success", 14);
     ic.set_valign(gtk::Align::Start);
     ic.set_margin_top(2);
@@ -265,8 +308,8 @@ pub fn result_line() -> (gtk::Box, gtk::Image, gtk::Label) {
 
 /// 显示一条结果（`ok` 决定颜色与图标）。
 pub fn show_result(b: &gtk::Box, ic: &gtk::Image, l: &gtk::Label, ok: bool, text: &str) {
-    b.remove_css_class(if ok { "lemi-danger" } else { "lemi-success" });
-    b.add_css_class(if ok { "lemi-success" } else { "lemi-danger" });
+    b.remove_css_class(if ok { "danger" } else { "success" });
+    b.add_css_class(if ok { "success" } else { "danger" });
     icons::set_image(ic, if ok { "success" } else { "error" });
     l.set_text(text);
     b.set_visible(!text.is_empty());

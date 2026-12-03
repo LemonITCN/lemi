@@ -1205,4 +1205,22 @@ pub async fn selftest(rep: &mut Report, env: &Env) {
         rep.shot("tasks-editor", &env.main.window, Some("task editor did not open".into())).await;
     }
     selftest::settle(&win, 600).await;
+
+    // 新建任务：计划的默认时区取 core.hello 的 timezone
+    let hello_tz = api::s(&crate::core::ctx::ctx().hello.borrow(), "timezone").to_string();
+    let def_tz = api::s(&schedule::default_spec(), "timezone").to_string();
+    rep.check("tasks.default_timezone", if !hello_tz.is_empty() && def_tz == hello_tz { Ok(def_tz.clone()) } else { Err(format!("hello {hello_tz:?}, default {def_tz:?}")) });
+    page.open_editor(true);
+    let title = tr("tasks.new");
+    let t2 = title.clone();
+    if selftest::wait_until(10, move || selftest::window_titled(&t2).is_some()).await {
+        if let Some(d) = selftest::window_titled(&title) {
+            selftest::settle(d.upcast_ref(), 1500).await;
+            rep.shot("tasks-editor-new", &d, None).await;
+            d.close();
+        }
+    } else {
+        rep.shot("tasks-editor-new", &env.main.window, Some("new task dialog did not open".into())).await;
+    }
+    selftest::settle(&win, 600).await;
 }

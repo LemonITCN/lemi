@@ -83,6 +83,7 @@
   "linux.nav.users": "Database users",
   "linux.notify.allChannels": "All channels",
   "linux.notify.noSystemSmtp": "The system mail server is not configured, so channels that use it cannot send mail.",
+  "linux.notify.systemSmtpUnset": "System mail server not configured",
   "linux.rail.no_workspace": "No workspace is available yet. Sign in to a server first.",
   "linux.reports.byId": "By ID",
   "linux.reports.byIdPh": "Overrides the selection on the left",

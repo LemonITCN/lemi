@@ -174,18 +174,15 @@ fn badge_kind(st: &str) -> &'static str {
     }
 }
 
-/// 本机时区的 IANA 名称（时间线按它切分每天、每小时）；取不到时为空，由服务器的时区决定。
+/// 本机时区：`core.hello` 返回的 `timezone`（IANA 名称；取不到时核心给 "UTC"，`timezone_guessed` 为真）。
+/// 健康检查时间线按它切分每天、每小时，定时任务新建时的默认时区也用它；旧核心没有这个字段时为空（服务器时区）。
 pub fn local_tz() -> String {
-    let id = glib::TimeZone::local().identifier().to_string();
-    let ok = !id.is_empty() && !id.starts_with('/') && !id.starts_with(':') && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '+'));
-    if ok {
-        id
-    } else {
-        String::new()
-    }
+    api::s(&ctx().hello.borrow(), "timezone").trim().to_string()
 }
 
-/// 延迟曲线（ECharts 式的折线图，交给核心的 render.chart 排版）：平均与 P95，只统计成功的检查。
+/// 延迟曲线（ECharts 式的折线图，交给核心的 render.chart 排版，§8.5）：平均与 P95，只统计成功的检查。
+/// 横轴用类目轴，标签是本机时区的「时:00」（今天）或「月-日」（7 / 30 天）；值轴与提示按毫秒格式化（lemi_format = duration_ms），
+/// 按坐标轴提示（核心输出 axis_tips，外壳画指示线）；两条线的颜色取颜色表的 chart.monitor。
 fn latency_chart(tl: &Value) -> (Value, bool) {
     let hourly = api::s(tl, "step") != "day";
     let buckets = api::arr(tl, "buckets");
@@ -203,23 +200,24 @@ fn latency_chart(tl: &Value) -> (Value, bool) {
         avg.push(a);
         p95.push(b.get("p95_latency_ms").cloned().unwrap_or(Value::Null));
     }
-    let c1 = kit::hex(&palette::color("info"));
-    let c2 = kit::hex(&palette::color("warning"));
+    let mut colors: Vec<Value> = palette::list("chart.monitor").into_iter().map(Value::from).collect();
+    if colors.len() < 2 {
+        colors = vec![json!(palette::hex("info")), json!(palette::hex("warning"))];
+    }
     let chart = json!({
         "kind": "echarts",
         "option": {
-            "animation": false,
-            "color": [c1, c2],
-            "grid": {"left": 8, "right": 16, "top": 34, "bottom": 6, "containLabel": true},
-            "legend": {"top": 0, "right": 0, "itemWidth": 14, "itemHeight": 3},
-            "tooltip": {"trigger": "axis"},
-            "xAxis": {"type": "category", "boundaryGap": false, "data": cats, "axisTick": {"show": false}},
-            "yAxis": {"type": "value", "min": 0, "splitNumber": 3, "axisLabel": {"formatter": "{value} ms"}},
+            "color": colors,
+            "grid": {"left": 4, "right": 12, "top": 28, "bottom": 4, "containLabel": true},
+            "legend": {"top": 0, "right": 0, "itemWidth": 12, "itemHeight": 2, "icon": "rect", "textStyle": {"fontSize": 11.5}},
+            "tooltip": {"trigger": "axis", "lemi_format": "duration_ms", "axisPointer": {"type": "line", "lineStyle": {"width": 1}}},
+            "xAxis": {"type": "category", "boundaryGap": false, "data": cats, "axisTick": {"show": false}, "axisLabel": {"fontSize": 11}},
+            "yAxis": {"type": "value", "min": 0, "splitNumber": 3, "lemi_format": "duration_ms", "axisLabel": {"fontSize": 11}},
             "series": [
-                {"name": tr("health.avgLatency"), "type": "line", "showSymbol": true, "symbol": "circle", "symbolSize": 5, "connectNulls": false,
-                    "lineStyle": {"width": 2, "color": c1}, "itemStyle": {"color": c1}, "data": avg},
-                {"name": tr("health.p95"), "type": "line", "showSymbol": true, "symbol": "circle", "symbolSize": 4, "connectNulls": false,
-                    "lineStyle": {"width": 1.5, "type": "dashed", "color": c2}, "itemStyle": {"color": c2}, "data": p95}
+                {"name": tr("health.avgLatency"), "type": "line", "showSymbol": true, "symbol": "circle", "symbolSize": 4, "connectNulls": false,
+                    "lineStyle": {"width": 2}, "data": avg},
+                {"name": tr("health.p95"), "type": "line", "showSymbol": true, "symbol": "circle", "symbolSize": 3, "connectNulls": false,
+                    "lineStyle": {"width": 1.5, "type": "dashed"}, "data": p95}
             ]
         }
     });
@@ -1143,9 +1141,9 @@ impl HealthPage {
                             self.cfg_custom.set(true);
                             self.cfg.replace(v.get("config").cloned().unwrap_or(Value::Null));
                             util::toast_ok(&tr("common.saved"));
-                            // 关闭检查后对象树上的状态点显示「已关闭」，打开后等下一次检查的结果
+                            // 关闭检查后对象树不再显示状态点（同网页版）；打开后等下一次检查的结果
                             if !enabled.is_active() {
-                                ctx().set_health(&self.server, id, json!({"connection_id": id, "status": "disabled"}));
+                                ctx().remove_health(&self.server, id);
                             }
                             self.load_list();
                             break;
@@ -1335,6 +1333,11 @@ pub async fn selftest(rep: &mut Report, env: &Env) {
     let tip = page.timeline.first_tip().unwrap_or_default();
     rep.check("health.timeline_tip", if tip.contains("100.00%") && tip.contains(&tr("health.avgLatency")) { Ok(tip.replace('\n', " / ")) } else { Err(format!("unexpected tooltip: {tip:?}")) });
 
+    // 时间线按本机时区（core.hello 的 timezone）切分：服务端回显的 tz 应与它相同
+    let hello_tz = local_tz();
+    let tl_tz = api::s(&page.tl.borrow(), "tz").to_string();
+    rep.check("health.timezone", if !hello_tz.is_empty() && tl_tz == hello_tz { Ok(tl_tz.clone()) } else { Err(format!("hello {hello_tz:?}, timeline {tl_tz:?}")) });
+
     // 实时消息：再检查一次，页面应收到 health 消息并更新
     let before = page.events.get();
     let _ = api::post(&server, &format!("{base}/check"), json!({})).await;
@@ -1373,6 +1376,28 @@ pub async fn selftest(rep: &mut Report, env: &Env) {
         rep.shot("health-settings", &env.main.window, Some("settings dialog did not open".into())).await;
     }
     selftest::settle(&win, 300).await;
+
+    // 延迟曲线的悬停：停在有数据的时段（核心按坐标轴给提示分段 axis_tips，外壳画指示线与提示），值按毫秒格式化
+    let p2 = page.clone();
+    selftest::wait_until(5, move || p2.chart.view.scene().map(|s| !s.axis_tips.is_empty()).unwrap_or(false)).await;
+    let idx = page.tl.borrow().get("buckets").and_then(Value::as_array).and_then(|b| b.iter().position(|x| x.get("avg_latency_ms").map(|v| !v.is_null()).unwrap_or(false)));
+    let hover = match (idx, page.chart.view.scene()) {
+        (Some(i), Some(sc)) if i < sc.axis_tips.len() => {
+            page.chart.view.hover_axis_segment(i);
+            let tip = sc.tips.get(sc.axis_tips[i].tip).cloned().unwrap_or(Value::Null);
+            let rows: Vec<String> = api::arr(&tip, "rows").iter().map(|r| format!("{} {}", api::s(r, "label"), api::s(r, "value"))).collect();
+            if rows.len() == 2 && rows.iter().all(|r| r.ends_with(" ms") || r.ends_with(" s")) {
+                Ok(format!("{} · {}", api::s(&tip, "title"), rows.join(" · ")))
+            } else {
+                Err(format!("unexpected tooltip: {tip}"))
+            }
+        }
+        (i, sc) => Err(format!("no axis tips (bucket {i:?}, segments {})", sc.map(|s| s.axis_tips.len()).unwrap_or(0))),
+    };
+    let hover_ok = hover.is_ok();
+    rep.check("health.latency_tip", hover);
+    selftest::settle(&win, 500).await;
+    rep.shot("health-latency-hover", &env.main.window, if hover_ok { None } else { Some("latency chart has no axis tooltip".into()) }).await;
 
     // 清理：删掉会失败的连接（不影响后面各模块的截图）
     if let Some(oid) = offline {

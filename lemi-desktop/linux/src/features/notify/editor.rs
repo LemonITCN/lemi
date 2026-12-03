@@ -77,14 +77,16 @@ fn build_form(holder: &gtk::Box, meta: &Value, kind: &str, channel: Option<&Valu
     form.root.attach(&nl, 0, 0, 1, 1);
     form.root.attach(&name, 1, 0, 1, 1);
     holder.append(&form.root);
+    // 系统邮件服务器没配置：一行状态，影响放进说明气泡
     if kind == "email" && !api::b(meta, "system_smtp") {
         let warn = util::hbox(6);
         let ic = icons::image("warning", 14);
         ic.add_css_class("lemi-warning");
         warn.append(&ic);
-        let l = util::muted_line(&tr("linux.notify.noSystemSmtp"));
-        l.set_tooltip_text(Some(&tr("linux.notify.noSystemSmtp")));
+        let l = util::label(&tr("linux.notify.systemSmtpUnset"));
+        l.add_css_class("lemi-warning");
         warn.append(&l);
+        warn.append(&util::info_tip(&tr("linux.notify.noSystemSmtp")));
         holder.append(&warn);
     }
     // 订阅的事件（测试消息总是接收，不列出来）
@@ -147,7 +149,7 @@ pub async fn run(parent: Option<&gtk::Window>, server: &str, ws: &str, meta: &Va
     stack.set_hhomogeneous(false);
     // 第一步：选择类型
     let kinds_page = util::vbox(10);
-    kinds_page.append(&util::muted_line(&tr("notify.chooseKind")));
+    kinds_page.append(&util::heading(&tr("notify.chooseKind")));
     let flow = gtk::FlowBox::new();
     flow.set_selection_mode(gtk::SelectionMode::None);
     flow.set_homogeneous(true);

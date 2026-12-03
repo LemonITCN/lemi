@@ -688,6 +688,20 @@ pub async fn selftest(rep: &mut Report, env: &Env) {
             }
             None => rep.shot("notify-channel-editor", &win, Some("webhook channel not listed".into())).await,
         }
+        // 新建渠道：第一步选择类型（等上一个编辑器收尾，同一种对话框同时只开一个）
+        selftest::settle(win.upcast_ref(), 400).await;
+        p.edit(None);
+        let title = tr("notify.new");
+        let t2 = title.clone();
+        if selftest::wait_until(8, move || selftest::window_titled(&t2).is_some()).await {
+            if let Some(d) = selftest::window_titled(&title) {
+                selftest::settle(d.upcast_ref(), 800).await;
+                rep.shot("notify-channel-new", &d, None).await;
+                d.close();
+            }
+        } else {
+            rep.shot("notify-channel-new", &win, Some("new channel dialog did not open".into())).await;
+        }
     }
 
     // 系统邮件服务器

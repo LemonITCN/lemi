@@ -83,6 +83,7 @@
   "linux.nav.users": "数据库账号",
   "linux.notify.allChannels": "全部渠道",
   "linux.notify.noSystemSmtp": "系统邮件服务器还没有配置，选择「使用系统邮件服务器」时邮件发不出去。",
+  "linux.notify.systemSmtpUnset": "系统邮件服务器未配置",
   "linux.rail.no_workspace": "还没有可用的工作空间，请先登录服务器",
   "linux.reports.byId": "按 ID 引用",
   "linux.reports.byIdPh": "填写后按这个 ID 引用，不用左侧的选择",
