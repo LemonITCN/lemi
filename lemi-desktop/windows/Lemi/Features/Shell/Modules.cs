@@ -27,6 +27,8 @@ internal static class Modules
     {
         if (registered) return;
         registered = true;
+        // 驱动专属界面（四种新库的结构页、键视图、行菜单、动作字段…）先登记，功能模块取用时已就绪
+        DriverUi.RegisterAll();
         foreach (var register in new Action[]
                  {
                      // 连接右键菜单按登记顺序追加，与网页版的顺序值一致：监控 50、数据库账号 55、备份 60、健康 61
