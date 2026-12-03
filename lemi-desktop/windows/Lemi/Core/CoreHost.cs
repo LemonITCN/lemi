@@ -76,7 +76,7 @@ internal static class Core
         var exe = ExePath();
         if (!File.Exists(exe))
         {
-            Fail(L.T("win.boot.notFound", "path", exe));
+            Fail(L.T("client.core.not_found_path", "path", exe));
             return false;
         }
         try

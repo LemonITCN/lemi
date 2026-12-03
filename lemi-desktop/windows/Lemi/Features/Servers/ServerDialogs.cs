@@ -18,7 +18,7 @@ internal static class ServerDialogs
     private static void AddOrEdit(ServerInfo? existing)
     {
         var d = new Dialog(existing == null ? L.T("server.add") : L.T("server.edit"), 500);
-        var name = new Field(existing?.Name ?? "", L.T("win.servers.namePh"));
+        var name = new Field(existing?.Name ?? "", L.T("client.server.name_ph"));
         var url = new Field(existing?.Url ?? "", "https://lemi.example.com");
         var colors = new[] { "", "#d44c47", "#d9730d", "#cb912f", "#448361", "#337ea9", "#9065b0", "#c14c8a" };
         var color = existing?.Color ?? "";
@@ -41,7 +41,7 @@ internal static class ServerDialogs
         var trustBox = new Border();
         d.SetBody(K.Col(0,
             K.FormRow(L.T("common.name"), name, null, 90),
-            K.FormRow(L.T("server.url"), url, L.T("win.servers.urlHelp"), 90),
+            K.FormRow(L.T("server.url"), url, L.T("client.server.url_help"), 90),
             existing != null ? K.FormRow(L.T("conn.color"), swatches, null, 90) : null,
             trustBox));
         d.AddButton(L.T("common.cancel"), d.Cancel);
@@ -74,7 +74,7 @@ internal static class ServerDialogs
             catch (CoreError e) when (e.Code.StartsWith("http_3", StringComparison.Ordinal) && e.Extra?.Str("location") is { Length: > 0 } loc)
             {
                 // 服务器跳转（例如 http 跳到 https）：核心不跟随，界面给出跳转地址让用户改用
-                d.ShowError(L.T("win.servers.redirect", "url", loc));
+                d.ShowError(L.T("client.server.redirected", "url", loc));
                 if (Uri.TryCreate(loc, UriKind.Absolute, out var u)) url.Text = u.GetLeftPart(UriPartial.Authority);
             }
             catch (Exception e) { d.ShowError(e); }
