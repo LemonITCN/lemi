@@ -1,6 +1,7 @@
 //! 备份模块的自测（ONLY=backup）：经真接口建本地目录存储目标、为示例库建计划，走对象树「立即备份」的同一入口运行一次，
 //! 校验、下载（大小与记录一致）、还原到一个新建的空 SQLite 文件并核对行数；逐页截图（概览、计划、计划编辑、运行记录、
-//! 备份详情、还原向导、还原记录、存储目标、存储目标编辑、设置里的存储目标与 mysqldump 工具）。
+//! 备份详情、还原向导、还原记录、存储目标、存储目标编辑、设置里的存储目标与数据库工具）。
+//! Elasticsearch 的还原向导用写死的备份清单与预检结果出样例页（不连 ES）。
 //! 只用容器里的临时目录，不连外网；结束时删掉建的目录。
 
 use std::time::{Duration, Instant};
@@ -13,6 +14,7 @@ use super::{page, plans, restore, runs, targets, tools, Scope};
 use crate::app::selftest::{err_text, find_all, settle, wait_until, window_titled, Env, Report};
 use crate::core::api;
 use crate::core::ctx::ctx;
+use crate::core::model::Conn;
 use crate::core::rpc::call;
 use crate::core::tr;
 
@@ -108,6 +110,107 @@ async fn sftp_check(rep: &mut Report, scope: &Scope) {
     if !allowed && sys.is_object() {
         let _ = api::put(&scope.server, "/admin/settings", sys).await;
     }
+}
+
+/// Elasticsearch 还原向导的样例页（写死的备份清单与预检结果，不调接口、不连 ES）：
+/// 名称映射按索引、数据流、别名逐行填写，模板只列名称、不进映射；预检按对象列出，要确认的排在前面，统一输入一次连接名。
+async fn es_restore_sample(rep: &mut Report, scope: &Scope) {
+    let tables = |rows: &[(&str, i64)]| -> Value { rows.iter().map(|(n, r)| json!({"Name": n, "Rows": r})).collect() };
+    let manifest = json!({"databases": [
+        {"Name": "_", "Tables": tables(&[("orders", 120394), ("products", 5820), ("customers", 48213), ("logs-2026.11", 1840233), ("logs-2026.12", 220945)])},
+        {"Name": "_data_stream", "Tables": tables(&[("metrics-app", 920114)])},
+        {"Name": "_alias", "Tables": tables(&[("orders-read", 0), ("logs-current", 0)])},
+        {"Name": "_component_template", "Tables": tables(&[("base-settings", 0)])},
+        {"Name": "_index_template", "Tables": tables(&[("logs", 0), ("metrics-app", 0)])},
+        {"Name": "_template", "Tables": []},
+    ]});
+    let run = json!({
+        "id": "es-sample", "driver": "elasticsearch", "method": "lemi", "connection_id": "es-sample-conn",
+        "databases": ["_"], "files": [], "manifest": manifest,
+    });
+    let conn = Conn { id: "es-sample-conn".into(), name: "es-staging".into(), driver: "elasticsearch".into(), env: "test".into(), access: "manage".into(), ..Default::default() };
+    let wz = restore::open_sample(scope, run, vec![conn], vec![json!({"id": "lemi", "available": true, "rename": true})]);
+    // 映射：索引 orders、数据流 metrics-app 改名（同名的索引模板 metrics-app 不跟着改）
+    let renamed = wz.set_mapping("orders", "orders_restored") && wz.set_mapping("metrics-app", "metrics-app-restored");
+    settle(wz.d.window.upcast_ref(), 800).await;
+    rep.shot("backup-restore-es-map", &wz.d.window, None).await;
+    let rows = wz.mapping_rows();
+    let kinds: Vec<&str> = rows.iter().map(|(k, _, _)| *k).collect();
+    let editable: Vec<&str> = rows.iter().filter(|(_, _, e)| *e).map(|(_, n, _)| n.as_str()).collect();
+    let body = wz.request_body();
+    let map = body.get("database_map").and_then(Value::as_object).cloned().unwrap_or_default();
+    let want_kinds = ["index", "index", "index", "index", "index", "data_stream", "alias", "alias", "component_template", "index_template", "index_template"];
+    let want_keys = ["orders", "products", "customers", "logs-2026.11", "logs-2026.12", "metrics-app", "orders-read", "logs-current"];
+    rep.check(
+        "backup.es_mapping",
+        if !renamed {
+            Err("mapping rows for orders / metrics-app not found".into())
+        } else if kinds != want_kinds || editable != want_keys {
+            Err(format!("rows {kinds:?}, editable {editable:?}"))
+        } else if map.len() != want_keys.len() || !want_keys.iter().all(|k| map.contains_key(*k)) {
+            Err(format!("database_map keys {:?}", map.keys().collect::<Vec<_>>()))
+        } else if map["orders"] != "orders_restored" || map["metrics-app"] != "metrics-app-restored" || map["products"] != "products" {
+            Err(format!("database_map {}", Value::Object(map.clone())))
+        } else {
+            Ok(format!("{} rows ({} renameable, templates read-only) · orders → orders_restored, metrics-app → metrics-app-restored", rows.len(), editable.len()))
+        },
+    );
+    // 下半部分：别名与模板（模板按原名、不能改）
+    wz.scroll_mapping_to_end();
+    settle(wz.d.window.upcast_ref(), 400).await;
+    rep.shot("backup-restore-es-map-lower", &wz.d.window, None).await;
+
+    // 预检：服务端按索引、数据流、别名、组件模板、索引模板的顺序给出；已有的同名对象要输入连接名
+    let need = |src: &str, tgt: &str, docs: i64| json!({"source": src, "target": tgt, "exists": true, "tables": docs, "need_confirm": true, "confirm_text": "es-staging"});
+    let free = |src: &str, tgt: &str| json!({"source": src, "target": tgt, "exists": false, "tables": 0, "need_confirm": false});
+    let items = vec![
+        free("orders", "orders_restored"),
+        need("products", "products", 5820),
+        free("customers", "customers"),
+        need("logs-2026.11", "logs-2026.11", 1840233),
+        free("logs-2026.12", "logs-2026.12"),
+        free("metrics-app", "metrics-app-restored"),
+        need("orders-read", "orders-read", 120394),
+        free("logs-current", "logs-current"),
+        need("_component_template/base-settings", "_component_template/base-settings", 0),
+        need("_index_template/logs", "_index_template/logs", 0),
+        free("_index_template/metrics-app", "_index_template/metrics-app"),
+    ];
+    wz.show_precheck(items);
+    settle(wz.d.window.upcast_ref(), 800).await;
+    rep.shot("backup-restore-es-precheck", &wz.d.window, None).await;
+    let order = wz.precheck_rows();
+    let want_order = [
+        "products",
+        "logs-2026.11",
+        "orders-read",
+        "_component_template/base-settings",
+        "_index_template/logs",
+        "orders_restored",
+        "customers",
+        "logs-2026.12",
+        "metrics-app-restored",
+        "logs-current",
+        "_index_template/metrics-app",
+    ];
+    let before = wz.can_start();
+    wz.fill_confirmations();
+    let after = wz.can_start();
+    let confirm = wz.request_body().get("confirm").and_then(Value::as_object).cloned().unwrap_or_default();
+    let pending = ["products", "logs-2026.11", "orders-read", "_component_template/base-settings", "_index_template/logs"];
+    rep.check(
+        "backup.es_precheck",
+        if order != want_order {
+            Err(format!("order {order:?}"))
+        } else if before || !after {
+            Err(format!("start enabled before typing: {before}, after: {after}"))
+        } else if confirm.len() != pending.len() || !pending.iter().all(|k| confirm.get(*k).and_then(Value::as_str) == Some("es-staging")) {
+            Err(format!("confirm {}", Value::Object(confirm.clone())))
+        } else {
+            Ok(format!("{} objects, {} to confirm first · one connection name for all", order.len(), pending.len()))
+        },
+    );
+    wz.d.window.close();
 }
 
 pub async fn run(rep: &mut Report, env: &Env) {
@@ -405,6 +508,10 @@ pub async fn run(rep: &mut Report, env: &Env) {
         settle(&main, 500).await;
         rep.shot("backup-restores", &env.main.window, None).await;
     }
+
+    // Elasticsearch 的还原向导：按对象改名与按对象预检（写死的数据）
+    es_restore_sample(rep, &scope).await;
+    settle(&main, 300).await;
 
     // 存储目标
     pg.set_section("targets");
