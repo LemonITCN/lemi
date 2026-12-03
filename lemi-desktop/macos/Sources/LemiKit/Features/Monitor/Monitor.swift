@@ -334,7 +334,7 @@ final class MonitorTab: TabController, NSTableViewDataSource, NSTableViewDelegat
             setHelp("")
             updated.stringValue = ""
             body.arrangedSubviews.forEach { $0.removeFromSuperview() }
-            let p = make(MonitorPanelContext(server: tab.server, conn: c, section: s.raw, window: view.window))
+            let p = make(MonitorPanelContext(server: tab.server, ws: tab.workspace, conn: c, section: s.raw, window: view.window))
             body.addArrangedSubview(p)
             p.translatesAutoresizingMaskIntoConstraints = false
             p.widthAnchor.constraint(equalTo: body.widthAnchor).isActive = true

@@ -40,6 +40,8 @@ struct RowContext {
 /// 通用监控页里换成驱动面板的分区
 struct MonitorPanelContext {
     let server: String
+    /// 监控标签所在的工作空间（面板里打开别的标签用）
+    let ws: String
     let conn: Conn
     /// 分区元数据（id、label、kind、actions…）
     let section: JSON
@@ -175,7 +177,9 @@ final class NavActionSheet: ScrollSheet {
     }
 
     override func loadView() {
-        labelWidth = 130
+        // 标签列按最长的标签定宽（130～220），长标签不被截断
+        let widest = fields.map { ((label($0) + ($0["required"].boolValue ? " *" : "") + "：") as NSString).size(withAttributes: [.font: Theme.font]).width }.max() ?? 0
+        labelWidth = min(220, max(130, ceil(widest) + 6))
         let cancel = Button(title: tr("common.cancel")) { [weak self] in self?.dismiss() }
         cancel.keyEquivalent = "\u{1b}"
         buttons.orientation = .horizontal
@@ -252,7 +256,8 @@ final class NavActionSheet: ScrollSheet {
     }
 
     private func codeArea(_ value: String, placeholder: String) -> NSScrollView {
-        let tv = NSTextView()
+        let tv = PlaceholderTextView()
+        tv.placeholder = placeholder
         tv.isRichText = false
         tv.font = Theme.mono(12)
         tv.string = value
