@@ -1,6 +1,9 @@
 package driver
 
-import "context"
+import (
+	"context"
+	"encoding/json"
+)
 
 // 非关系库的表格浏览与编辑（docs/drivers.md §5）。关系库继续由主干拼 SQL（spec §9），不实现这些接口。
 //
@@ -68,6 +71,9 @@ type DataChange struct {
 	Values map[string]any `json:"values,omitempty"`
 	// Args Redis 扩展操作的参数（value、score、ttl、new_name、count…）。
 	Args map[string]any `json:"args,omitempty"`
+	// Raw 前端提交的这处修改的原始 JSON（主干原样转交，可能为空：导入等内部调用没有）。上面几个 map 是解码后的值，
+	// 嵌套对象的字段顺序已经丢了；要按提交时的字段顺序写入的驱动（Redis 的 JSON 文档与 Stream 消息字段）从这里保序解析。
+	Raw json.RawMessage `json:"-"`
 }
 
 // DataApply 是一次提交。

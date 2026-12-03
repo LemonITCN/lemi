@@ -274,7 +274,7 @@ Redis 键、哈希字段、集合成员都是二进制安全的字节串，接�
 | list | `{value}` → RPUSH | `set.value` → LSET（`old.value` 与当前 LINDEX 比对） | 占位删除：LSET 为唯一占位值再 `LREM k 1 占位值`（同一次提交的多处删除共用一个占位值、一次 LREM） |
 | set | `{member}` → SADD | 改成员 → SREM 旧 + SADD 新 | SREM |
 | zset | `{member, score}` → ZADD | 改分数 → `ZADD k XX`；改成员 → ZREM 旧 + ZADD 新 | ZREM |
-| stream | `{id?, fields: {$json: {…}}}`（或其他列当字段）→ XADD（id 空为 `*`） | 不支持（Stream 条目不能修改） | XDEL |
+| stream | `{id?, fields}`（`fields` 的写法同下表 `xadd`；没有 `fields` 时其余列当字段）→ XADD（id 空为 `*`） | 不支持（Stream 条目不能修改） | XDEL |
 | ReJSON-RL | — | `set.json` → `JSON.SET k $ <文档>` | — |
 
 Redis 专用操作（`args` 为参数，值按 §5 的单元格写法）：
@@ -288,7 +288,7 @@ Redis 专用操作（`args` 为参数，值按 §5 的单元格写法）：
 | `lrem` | `index`（占位删除这个位置，可带 `old.value` 校验）或 `value` + `count`（按值删除） | LSET + LREM / LREM |
 | `sadd` / `srem` | `member` | SADD / SREM |
 | `zadd` / `zrem` | `member`、`score` / `member` | ZADD / ZREM |
-| `xadd` / `xdel` | `id?`、`fields`（对象） / `id` | XADD / XDEL |
+| `xadd` / `xdel` | `id?`、`fields`（JSON 对象、`[[字段, 值], …]`（同一字段可以出现多次）或这两种写法的 JSON 文本） / `id` | XADD / XDEL |
 | `expire` / `persist` | `ttl`（秒，-1 = 永不过期） / — | EXPIRE / PERSIST |
 | `rename` | `new_name`，`replace?`（默认 false 用 RENAMENX） | RENAMENX / RENAME |
 | `json_set` | `path`（默认 `$`）、`value`（`$json`） | JSON.SET |
@@ -298,6 +298,7 @@ Redis 专用操作（`args` 为参数，值按 §5 的单元格写法）：
 | `xgroup_setid`（扩展） | `group`、`id` | XGROUP SETID |
 | `xgroup_delconsumer`（扩展） | `group`、`consumer` | XGROUP DELCONSUMER |
 
+- 字段顺序（约定）：主干解出来的 `set`、`args`… 是 map，嵌套对象的字段顺序已经丢了；驱动从这处修改的原始 JSON（`DataChange.Raw`）里取 JSON 值的原文，JSON 文档（ReJSON 的 `update`、`json_set`、新建键）与 Stream 消息字段（`xadd`、`insert`、新建键）都按提交时的顺序写入，数字写法与字符串内容也原样（不做 `<` `>` `&` 转义）。没有原文时（导入等内部调用）JSON 文档按解码后的值写、Stream 字段按名称排序。
 - 原子性：单机、哨兵与集群（一次提交只涉及一个键，在同一个槽）都在 `WATCH k` 之后先核对类型与全部 `old`，再 `MULTI … EXEC` 一次执行，`atomic=true`；核对不符返回 `failed_at` 为那一处、`applied=0`、「该行已被别人修改或删除，请刷新后重试」；EXEC 因 WATCH 失败返回同样的错误。只有集群里的跨槽改名（`rename` 到另一个槽）不在同一事务里（`DUMP` + `RESTORE` + `DEL`，`atomic=false`）。
 - `dry_run` 只返回命令文本，不连服务器写任何东西。命令文本是能直接在控制台执行的写法（参数按需加引号），超过 512 字节的值截断显示为 `"前 512 字节…"(共 N 字节)`。
 - 键不存在时：Redis 专用操作 `set` / `hset` / `lpush` / `rpush` / `sadd` / `zadd` / `xadd` / `json_set` / `xgroup_create` 按自己的类型创建键（一次提交里第一处这样的修改决定类型）；通用的 insert / update / delete（按键现有的类型解释）与其余操作报「键不存在」。类型不符报「键的类型是 X，不能执行这处修改」。
@@ -315,7 +316,7 @@ Redis 专用操作（`args` 为参数，值按 §5 的单元格写法）：
 
 | 动作 | 节点 | 参数 | 预览的命令 / 说明 |
 |---|---|---|---|
-| `new_key` | 库、文件夹 | `name`、`type`（string / hash / list / set / zset / stream / ReJSON-RL）、`value`、`ttl`（秒，空或 -1 = 不过期） | 按类型：`SET k v NX`；`HSET k f v …`；`RPUSH k …`；`SADD k …`；`ZADD k s m …`；`XADD k * f v …`；`JSON.SET k $ v NX`；有 ttl 再 `EXPIRE k ttl`。`value`：string 为原文；hash、stream 为 JSON 对象；list、set 为 JSON 数组或每行一个；zset 为 JSON 对象 `{成员: 分数}` 或每行 `分数 成员`；ReJSON 为 JSON。键已存在报错 |
+| `new_key` | 库、文件夹 | `name`、`type`（string / hash / list / set / zset / stream / ReJSON-RL）、`value`、`ttl`（秒，空或 -1 = 不过期） | 按类型：`SET k v NX`；`HSET k f v …`；`RPUSH k …`；`SADD k …`；`ZADD k s m …`；`XADD k * f v …`；`JSON.SET k $ v NX`；有 ttl 再 `EXPIRE k ttl`。`value`：string 为原文；hash、stream 为 JSON 对象（或 `[[字段, 值], …]`）或每行 `字段 值`，字段按写的顺序；list、set 为 JSON 数组或每行一个；zset 为 JSON 对象 `{成员: 分数}` 或每行 `分数 成员`；ReJSON 为 JSON（原文写入）。键已存在报错 |
 | `rename` | 键 | `new_name` | `RENAMENX`（集群跨槽：`DUMP` + `RESTORE` + `DEL`，三步、不在同一事务里） |
 | `ttl` | 键 | `ttl`（秒，-1 = 永不过期） | `EXPIRE` / `PERSIST` |
 | `drop` | 键 | — | `UNLINK k`（危险动作，输入键名确认） |
@@ -501,11 +502,12 @@ RESTORE mod:1 0 "<模块类型的 DUMP，\x 转义>" REPLACE
 14. 只读账号不给整个 `@connection` 类，只放行握手、连接池与集群拓扑需要的子命令（§7）。
 15. 命令文本对目标服务器版本不支持的选项与命令按 §13.6 去掉或跳过，并记入还原提醒；空的流按 §13.6 重建，最后 ID 与原来一致。
 16. DUMP 解码要求整个负载解析完（§13.4），解码不了的键按失败处理而不是猜测格式。
+17. JSON 文档与 Stream 消息字段按提交时的字段顺序写入（§8.2）：驱动从 `DataChange.Raw` 保序解析；Stream 字段另接受 `[[字段, 值], …]`（网页版新增消息用它，JS 对象会把整数样的字段名排到前面）。
 
 ## 17. 测试
 
 - 不连服务器的单元测试随 `go test ./...` 运行：切分与参数解析（与前端共用 `testdata/split_cases.json`）、命令表与分类、只读矩阵、键名编码、DUMP 解码的边界（LZF、listpack、ziplist、intset、模块名、截断与未知类型）、内容哈希的顺序无关性、备份方式与驱动描述一致。
-- 集成测试连真实服务器，没有设置环境变量时跳过。本机用 `internal/driver/redis/testdata/docker-redis.sh up` 起容器（单机 Redis 6 / 7 / 8 与 Valkey 8 带口令、一个容器里的 3 主集群、主节点 + 哨兵，容器名 `lemi-redis-*`），它最后打印 `LEMI_TEST_REDIS`、`LEMI_TEST_REDIS_PASSWORD`、`LEMI_TEST_REDIS_CLUSTER`、`LEMI_TEST_REDIS_SENTINEL`；测完 `docker-redis.sh down` 删除容器与匿名卷。CI 的 `redis-test` 任务同样用这个脚本。
+- 集成测试连真实服务器，没有设置环境变量时跳过。本机用 `internal/driver/redis/testdata/docker-redis.sh up` 起容器（单机 Redis 6 / 7 / 8、Valkey 8 与加载了 RedisJSON 的 Redis 7.4（redis-stack-server）都带口令、一个容器里的 3 主集群、主节点 + 哨兵，容器名 `lemi-redis-*`），它最后打印 `LEMI_TEST_REDIS`、`LEMI_TEST_REDIS_PASSWORD`、`LEMI_TEST_REDIS_CLUSTER`、`LEMI_TEST_REDIS_SENTINEL`；测完 `docker-redis.sh down` 删除容器与匿名卷。CI 的 `redis-test` 任务同样用这个脚本。
 
 ```
 go test -count=1 -p 1 ./internal/driver/redis/... ./internal/datadump/redis/...
@@ -516,5 +518,6 @@ go test -count=1 -p 1 ./internal/driver/redis/... ./internal/datadump/redis/...
 | `internal/driver/redis` `TestStandalone` | 每台单机服务器：对象树（分组、分页、过滤）、控制台（编码、事务、SCAN 续取、取消、只读会话）、键视图各类型的浏览与编辑（乐观并发、整体原子、预览）、对象动作、结构与补全、监控、ACL 与只读账号 |
 | `TestCluster` / `TestSentinel` | 集群的槽路由、无键命令分发、跨槽改名、SCAN 游标；哨兵发现主节点 |
 | `TestRedisHTTP` | 完整 HTTP 栈：驱动描述、连接、对象树过滤与分页、控制台（KEYS / 脚本被拒、SELECT）、查看者只读、键视图编辑与取完整值、导出导入、对象动作、监控、ACL、备份 → 还原校验 → 还原（确认覆盖）、命令文本下载 |
+| `TestRedisHTTPFieldOrder` | 每台服务器经 HTTP 提交：Stream 字段（对象含整数样的字段名、`$json`、字段对、通用 insert、新建键、预览）与 JSON 文档（有 JSON 模块时：update、`json_set`、新建键、读回）都按提交时的顺序 |
 | `TestRedisAITools` / `TestRedisAIConfirm` | 智能体工具：白名单（库号.键模式）、只读查询、禁止与必须确认的命令、MCP 拒绝 |
 | `internal/datadump/redis` | 真实 DUMP 逐类型逐编码解码比对（含字段过期、流的消费组与 8.8+ 的类型 27）、两种格式往返（TTL、大键、二进制键、覆盖还原、截断与篡改的文件）、Redis 8 的备份还原到 6 / 7 / Valkey 8（按类型重建）、还原校验与清理 |

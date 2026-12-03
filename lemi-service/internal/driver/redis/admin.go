@@ -75,20 +75,15 @@ func newKeyArgs(t string, key []byte, value string) ([]any, error) {
 		}
 		return []any{"JSON.SET", key, "$", v, "NX"}, nil
 	case "hash", "stream":
-		var obj map[string]any
 		var pairs [][2]string
-		if err := json.Unmarshal([]byte(v), &obj); err == nil {
-			names := make([]string, 0, len(obj))
-			for k := range obj {
-				names = append(names, k)
-			}
-			sort.Strings(names)
-			for _, k := range names {
-				s, err := jsonText(obj[k])
+		// JSON 对象（或 [[字段, 值], …]）：字段按写的顺序，不重排
+		if ps, err := streamPairs([]byte(v)); err == nil {
+			for _, p := range ps {
+				s, err := fieldText(p.v)
 				if err != nil {
 					return nil, err
 				}
-				pairs = append(pairs, [2]string{k, s})
+				pairs = append(pairs, [2]string{p.k, s})
 			}
 		} else {
 			for _, l := range lines(value) {
