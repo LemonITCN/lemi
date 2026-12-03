@@ -67,8 +67,8 @@ RUN set -eux; \
     apt-get install -y --no-install-recommends ca-certificates curl jq; \
     rm -rf /var/lib/apt/lists/*
 COPY lemi-service/go.mod lemi-service/internal/dumptool[s]/manifest.json /tmp/tools/
-COPY docker/fetch-mysql-tools.sh /usr/local/bin/fetch-mysql-tools.sh
-RUN sh /usr/local/bin/fetch-mysql-tools.sh /tmp/tools/manifest.json "linux-$TARGETARCH" /opt/lemi/tools "$TOOLS_BASE_URL"
+COPY docker/fetch-tools.sh /usr/local/bin/fetch-tools.sh
+RUN sh /usr/local/bin/fetch-tools.sh /tmp/tools/manifest.json "linux-$TARGETARCH" /opt/lemi/tools "$TOOLS_BASE_URL"
 
 # ---------- 运行 ----------
 FROM ${RUNTIME_IMAGE}

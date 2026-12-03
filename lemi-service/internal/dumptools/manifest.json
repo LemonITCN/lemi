@@ -107,7 +107,166 @@
       ]
     },
     "postgres": {
-      "versions": []
+      "versions": [
+        {
+          "version": "13.23",
+          "series": "13",
+          "tag": "tools-postgres-13",
+          "files": {
+            "linux-amd64": {
+              "name": "postgres-client-13.23-linux-amd64.tar.gz",
+              "sha256": "08f136be6721ebabb94a707812a898cab163d403c8251c724f6feca330e6ce5a"
+            },
+            "linux-arm64": {
+              "name": "postgres-client-13.23-linux-arm64.tar.gz",
+              "sha256": "8bc55564fee70261131087626c61b8c347a7008d7056a35a6361645f55f738e5"
+            },
+            "darwin-amd64": {
+              "name": "postgres-client-13.23-darwin-amd64.tar.gz",
+              "sha256": "c1b76a690bb99bee3e4224bdbf22a8e8c93ead3547b571be26378d1ea34c2d66"
+            },
+            "windows-amd64": {
+              "name": "postgres-client-13.23-windows-amd64.zip",
+              "sha256": "dfa8c87ce40c2d15ca6984892c2346c352338fa9f01b0cfb8ede780b74dd8aa9"
+            }
+          }
+        },
+        {
+          "version": "14.25",
+          "series": "14",
+          "tag": "tools-postgres-14",
+          "files": {
+            "linux-amd64": {
+              "name": "postgres-client-14.25-linux-amd64.tar.gz",
+              "sha256": "e3f7d21959dc508d89e4028657bd103c7c3f615416b31a9a57c662cb6f7eed35"
+            },
+            "linux-arm64": {
+              "name": "postgres-client-14.25-linux-arm64.tar.gz",
+              "sha256": "7270f1803e21b94f2f61e3c51c928f460e2bb50263ce26d001be6ba7059feb3c"
+            },
+            "darwin-arm64": {
+              "name": "postgres-client-14.25-darwin-arm64.tar.gz",
+              "sha256": "497567dc57708c071125ef975d28c01dee8be7c3bd185255b87c747f39b664bc"
+            },
+            "darwin-amd64": {
+              "name": "postgres-client-14.25-darwin-amd64.tar.gz",
+              "sha256": "5e8a376a97ef5de174981a1e91f096ee5374355dacd4f7437f66756c5850ebec"
+            },
+            "windows-amd64": {
+              "name": "postgres-client-14.25-windows-amd64.zip",
+              "sha256": "be2339a530efa3a1c927ff07398be2daf6edd1758987a9e205245156845f23a0"
+            }
+          }
+        },
+        {
+          "version": "15.20",
+          "series": "15",
+          "tag": "tools-postgres-15",
+          "files": {
+            "linux-amd64": {
+              "name": "postgres-client-15.20-linux-amd64.tar.gz",
+              "sha256": "113701a6b68da86bf952acf66a7ba39a6d8b14c63e40d365f058a3d4c24836d0"
+            },
+            "linux-arm64": {
+              "name": "postgres-client-15.20-linux-arm64.tar.gz",
+              "sha256": "fd700ed5843f2d75e7d43cdd9c2a9b8b0a12f6270d017e7ab2dd60061c296144"
+            },
+            "darwin-arm64": {
+              "name": "postgres-client-15.20-darwin-arm64.tar.gz",
+              "sha256": "a640bd71c646d619751be5a52cbb9350c91d8300b3867055d58ad1438c64d12d"
+            },
+            "darwin-amd64": {
+              "name": "postgres-client-15.20-darwin-amd64.tar.gz",
+              "sha256": "f5cc1c30817487b7f6d41007e505f10945d10c9846d57424eb068b180dcc4648"
+            },
+            "windows-amd64": {
+              "name": "postgres-client-15.20-windows-amd64.zip",
+              "sha256": "5e76d0dcbcfce42a9d8c90af33c4f522ed0ce1f4caae0962239d307c6cb76887"
+            }
+          }
+        },
+        {
+          "version": "16.16",
+          "series": "16",
+          "tag": "tools-postgres-16",
+          "files": {
+            "linux-amd64": {
+              "name": "postgres-client-16.16-linux-amd64.tar.gz",
+              "sha256": "895be95bb559a344aa5695858df9df97b4b5a6e299a17c48affe84d824fab497"
+            },
+            "linux-arm64": {
+              "name": "postgres-client-16.16-linux-arm64.tar.gz",
+              "sha256": "f2d34946a152d6e278a993465e3c9cedca5ee14abe340e3a510810df60093681"
+            },
+            "darwin-arm64": {
+              "name": "postgres-client-16.16-darwin-arm64.tar.gz",
+              "sha256": "1797cf26e7298175e380a381bcf0e2946efa00daf29099d528493141d75d2925"
+            },
+            "darwin-amd64": {
+              "name": "postgres-client-16.16-darwin-amd64.tar.gz",
+              "sha256": "f84f0002b3557726862872b8e978364f2ef63d35bd01c52c68b2fd38e0c5fdec"
+            },
+            "windows-amd64": {
+              "name": "postgres-client-16.16-windows-amd64.zip",
+              "sha256": "5e783af06b23109ed5640be243cfb237d4beb3c56e26d70c1bdfc896bc714bc3"
+            }
+          }
+        },
+        {
+          "version": "17.12",
+          "series": "17",
+          "tag": "tools-postgres-17",
+          "files": {
+            "linux-amd64": {
+              "name": "postgres-client-17.12-linux-amd64.tar.gz",
+              "sha256": "6312d2596c41dc4eed9af6a40608b8deab2b6db05b462254a2f13c25045264ab"
+            },
+            "linux-arm64": {
+              "name": "postgres-client-17.12-linux-arm64.tar.gz",
+              "sha256": "fa62f2a5910fc1fedbde65944f74edff2d2668c274610d0412f3756e2f20f201"
+            },
+            "darwin-arm64": {
+              "name": "postgres-client-17.12-darwin-arm64.tar.gz",
+              "sha256": "4eb794d1262525fbc877cd9881ba8d3673f33baddd1fc953d765f9b09652a513"
+            },
+            "darwin-amd64": {
+              "name": "postgres-client-17.12-darwin-amd64.tar.gz",
+              "sha256": "238099f4a134f00023697871d82971d106fe61d2da87d9c304b1252b026bd72c"
+            },
+            "windows-amd64": {
+              "name": "postgres-client-17.12-windows-amd64.zip",
+              "sha256": "60e7506f1b633907af0baa782a50b3021248ca155adc675548c157e7df4a8615"
+            }
+          }
+        },
+        {
+          "version": "18.7",
+          "series": "18",
+          "tag": "tools-postgres-18",
+          "files": {
+            "linux-amd64": {
+              "name": "postgres-client-18.7-linux-amd64.tar.gz",
+              "sha256": "2b5470902f11da6895fb2cf689f1f458dc9bb102b4d34ccd04af9c3ca65aecac"
+            },
+            "linux-arm64": {
+              "name": "postgres-client-18.7-linux-arm64.tar.gz",
+              "sha256": "b0aef23b34378b94944671a9d2816b0c5b5b3146b12f203879d60ffae4226f01"
+            },
+            "darwin-arm64": {
+              "name": "postgres-client-18.7-darwin-arm64.tar.gz",
+              "sha256": "202496e85a385948124d828352831311accc5192e5c279190a4ae3550dda779a"
+            },
+            "darwin-amd64": {
+              "name": "postgres-client-18.7-darwin-amd64.tar.gz",
+              "sha256": "e8dfe599df7fe36ebfdfd50766fb98a3c6343b7e23759fd364c11653b160f9e3"
+            },
+            "windows-amd64": {
+              "name": "postgres-client-18.7-windows-amd64.zip",
+              "sha256": "ad9a77c722fcf6f1cf840c14edb396dadd0161fbebba18120f1d40c65ea44ee0"
+            }
+          }
+        }
+      ]
     }
   }
 }

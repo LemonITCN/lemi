@@ -2,7 +2,13 @@ import Foundation
 
 /// 极简的观察者：订阅方以自身为 owner，owner 释放后自动失效（主线程使用）。
 public final class Signal<T> {
-    private struct Sub { weak var owner: AnyObject?; let fn: (T) -> Void }
+    // 订阅项用类而不是结构体：Xcode 26.6（Swift 6.3.3）在 -O 下给「泛型类里含 weak 引用的嵌套结构体数组」
+    // 生成析构时，EarlyPerfInliner 会崩溃（signal 11）；换成类后析构只是释放引用，不再触发
+    private final class Sub {
+        weak var owner: AnyObject?
+        let fn: (T) -> Void
+        init(owner: AnyObject, fn: @escaping (T) -> Void) { self.owner = owner; self.fn = fn }
+    }
     private var subs: [Sub] = []
 
     public init() {}
