@@ -444,7 +444,7 @@ struct PlanEditor {
     vconn_row: gtk::Box,
     vconn: Rc<Choice>,
     vconn_tip: gtk::Box,
-    sqlite_verify: gtk::Label,
+    verify_tip: gtk::Box,
     settings: RefCell<Value>,
     vconn_orig: RefCell<String>,
     notify_ok: Rc<ChannelPicker>,
@@ -604,7 +604,7 @@ impl PlanEditor {
         let (sec, sbox) = section(&tr("backup.form.schedule"), "");
         let mut spec = p.get("schedule").cloned().unwrap_or(Value::Null);
         if spec.is_null() {
-            spec = json!({"kind": "daily", "time": "03:00", "timezone": schedule::local_timezone()});
+            spec = json!({"kind": "daily", "time": "03:00", "timezone": schedule::default_timezone()});
         }
         let sched = ScheduleFields::new(&spec, &[], None);
         sbox.append(&sched.root);
@@ -648,6 +648,11 @@ impl PlanEditor {
 
         // 还原校验
         let (sec, vbox) = section(&tr("backup.form.verify"), "");
+        // 标题后的说明气泡随驱动变：不需要校验连接的驱动（SQLite）说明怎么校验
+        let verify_tip = util::hbox(0);
+        if let Some(h) = sec.first_child().and_downcast::<gtk::Box>() {
+            h.append(&verify_tip);
+        }
         let vr = p.get("verify").cloned().unwrap_or(Value::Null);
         let arow = util::hbox(8);
         let after = gtk::Switch::new();
@@ -675,11 +680,6 @@ impl PlanEditor {
         vconn_row.append(&vconn.dd);
         vconn_row.set_visible(false);
         vbox.append(&vconn_row);
-        let sqlite_verify = util::muted(&tr("backup.form.sqliteVerify"));
-        sqlite_verify.set_max_width_chars(80);
-        sqlite_verify.add_css_class("lemi-small");
-        sqlite_verify.set_visible(false);
-        vbox.append(&sqlite_verify);
         body.append(&sec);
 
         // 通知
@@ -746,7 +746,7 @@ impl PlanEditor {
             vconn_row,
             vconn,
             vconn_tip,
-            sqlite_verify,
+            verify_tip,
             settings: RefCell::new(json!({})),
             vconn_orig: RefCell::new(String::new()),
             notify_ok,
@@ -1030,7 +1030,10 @@ impl PlanEditor {
         // 校验连接（MySQL 用旧字段 verify_connection_id，其他驱动按驱动取）
         let need = self.need_verify_conn.get();
         self.vconn_row.set_visible(need);
-        self.sqlite_verify.set_visible(!need);
+        util::clear_box(&self.verify_tip);
+        if !need {
+            self.verify_tip.append(&util::info_tip(&tr("backup.form.sqliteVerify")));
+        }
         if need {
             let driver = conn.as_ref().map(|c| c.driver.clone()).unwrap_or_default();
             let mysql = driver == "mysql";

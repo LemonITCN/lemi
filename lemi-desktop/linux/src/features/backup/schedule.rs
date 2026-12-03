@@ -8,6 +8,7 @@ use gtk::prelude::*;
 use serde_json::{json, Value};
 
 use super::tz;
+use crate::core::ctx::ctx;
 use crate::core::{api, strings, tr};
 use crate::trf;
 use crate::widgets::util;
@@ -66,40 +67,13 @@ pub fn describe(s: &Value) -> String {
     }
 }
 
-/// 本机时区的 IANA 名称（新建计划的默认时区，同网页版取浏览器时区）；取不到时为空（= 服务器时区）。
-pub fn local_timezone() -> String {
-    let valid = |z: &str| -> Option<String> {
-        let z = z.trim().trim_start_matches(':');
-        if z == "UTC" || tz::ZONES.contains(&z) {
-            Some(z.to_string())
-        } else if z == "Etc/UTC" || z == "Etc/UCT" || z == "UCT" || z == "Zulu" || z == "Etc/Zulu" {
-            Some("UTC".to_string())
-        } else {
-            None
-        }
-    };
-    if let Ok(t) = std::env::var("TZ") {
-        if let Some(z) = valid(&t) {
-            return z;
-        }
-    }
-    if let Ok(t) = std::fs::read_to_string("/etc/timezone") {
-        if let Some(z) = valid(&t) {
-            return z;
-        }
-    }
-    if let Ok(p) = std::fs::read_link("/etc/localtime") {
-        let p = p.to_string_lossy().to_string();
-        if let Some(i) = p.find("zoneinfo/") {
-            if let Some(z) = valid(&p[i + "zoneinfo/".len()..]) {
-                return z;
-            }
-        }
-    }
-    String::new()
+/// 新建计划的默认时区（同网页版取浏览器时区）：核心 `core.hello` 给的本机 IANA 时区名（docs/desktop.md §4.3；
+/// 取不到时核心给 "UTC" 并标 `timezone_guessed`）。没有握手结果时为空（= 服务器时区）。
+pub fn default_timezone() -> String {
+    ctx().hello.borrow().get("timezone").and_then(Value::as_str).map(|z| z.trim().to_string()).unwrap_or_default()
 }
 
-/// 可选的时区：UTC 在最前，其余同网页版。
+/// 可选的时区：UTC 在最前，其余同网页版（不在清单里的当前值由编辑控件补在最前面）。
 pub fn timezones() -> Vec<String> {
     let mut out = vec!["UTC".to_string()];
     out.extend(tz::ZONES.iter().map(|z| z.to_string()));

@@ -13,8 +13,9 @@ use gtk::glib;
 use gtk::prelude::*;
 use serde_json::{json, Value};
 
-use super::{fmt_bytes, kind_icon, kind_name, notice, Scope};
+use super::{fmt_bytes, heading_with_tip, kind_icon, kind_name, notice, Scope};
 use crate::core::model::FormField;
+use crate::core::rpc::call;
 use crate::core::{api, icons, tr};
 use crate::trf;
 use crate::widgets::dialogs::{self, Dialog};
@@ -419,9 +420,9 @@ impl TargetEditor {
             self.back.set_visible(false);
             self.test.set_visible(false);
             self.save.set_visible(false);
-            let l = util::label(&tr("backup.targets.chooseKind"));
-            l.add_css_class("lemi-muted");
-            self.body.append(&l);
+            let admin = self.scope.instance_admin();
+            let tip = if admin { String::new() } else { tr("backup.targets.adminOnly") };
+            self.body.append(&heading_with_tip(&tr("backup.targets.chooseKind"), &tip));
             let flow = gtk::FlowBox::new();
             flow.set_selection_mode(gtk::SelectionMode::None);
             flow.set_homogeneous(true);
@@ -429,7 +430,6 @@ impl TargetEditor {
             flow.set_max_children_per_line(5);
             flow.set_row_spacing(8);
             flow.set_column_spacing(8);
-            let admin = self.scope.instance_admin();
             let kinds = self.kinds.borrow().clone();
             for k in kinds.iter().filter(|k| !api::b(k, "admin_only") || admin) {
                 let b = gtk::Button::new();
@@ -453,14 +453,6 @@ impl TargetEditor {
                 flow.insert(&b, -1);
             }
             self.body.append(&flow);
-            if !admin {
-                let n = util::hbox(6);
-                let ic = icons::image("info", 13);
-                ic.add_css_class("lemi-muted");
-                n.append(&ic);
-                n.append(&util::muted_line(&tr("backup.targets.adminOnly")));
-                self.body.append(&n);
-            }
             return;
         }
         self.back.set_visible(!has_saved);
@@ -573,15 +565,17 @@ impl TargetEditor {
         let ic = icons::image(if hk.mismatch { "warning" } else { "shield" }, 15);
         ic.add_css_class(if hk.mismatch { "lemi-danger" } else { "lemi-accent" });
         h.append(&ic);
-        let t = util::label(&tr("backup.targets.hostKeyTitle"));
-        t.add_css_class("lemi-heading");
-        h.append(&t);
+        // 首次连接：怎么核对指纹放进说明气泡；指纹变了是警告，直接写在卡片上
+        let tip = if hk.mismatch { String::new() } else { tr("backup.targets.hostKeyUnknown") };
+        h.append(&heading_with_tip(&tr("backup.targets.hostKeyTitle"), &tip));
         card.append(&h);
-        let p = util::label(&if hk.mismatch { tr("backup.targets.hostKeyMismatch") } else { tr("backup.targets.hostKeyUnknown") });
-        p.set_wrap(true);
-        p.set_max_width_chars(70);
-        p.add_css_class("lemi-small");
-        card.append(&p);
+        if hk.mismatch {
+            let p = util::label(&tr("backup.targets.hostKeyMismatch"));
+            p.set_wrap(true);
+            p.set_max_width_chars(70);
+            p.add_css_class("lemi-danger");
+            card.append(&p);
+        }
         let fp = util::label(&if hk.key_type.is_empty() { hk.fingerprint.clone() } else { format!("{} · {}", hk.fingerprint, hk.key_type) });
         fp.add_css_class("lemi-mono");
         fp.add_css_class("lemi-hintbox");
@@ -715,22 +709,17 @@ impl TargetEditor {
         if self.kind.borrow().as_str() != "baidu" {
             return;
         }
-        match self.saved.borrow().clone() {
+        let saved = self.saved.borrow().clone();
+        let ba = match &saved {
             Some(t) => {
-                let authorized = api::arr(&t, "secrets_set").iter().any(|x| x.as_str() == Some("access_token"));
-                let ba = BaiduAuth::new(self.scope.clone(), api::s(&t, "id"), authorized);
-                self.baidu_box.append(&ba.root);
-                *self.baidu.borrow_mut() = Some(ba);
+                let authorized = api::arr(t, "secrets_set").iter().any(|x| x.as_str() == Some("access_token"));
+                BaiduAuth::new(self.scope.clone(), Some(api::s(t, "id")), authorized)
             }
-            None => {
-                let n = util::hbox(6);
-                let ic = icons::image("info", 13);
-                ic.add_css_class("lemi-muted");
-                n.append(&ic);
-                n.append(&util::muted_line(&tr("backup.targets.saveFirst")));
-                self.baidu_box.append(&n);
-            }
-        }
+            None => BaiduAuth::new(self.scope.clone(), None, false),
+        };
+        self.baidu_box.append(&ba.root);
+        *self.baidu.borrow_mut() = Some(ba);
+        self.fit();
     }
 
     fn close(&self) {
@@ -746,7 +735,8 @@ impl TargetEditor {
 
 // ---------- 百度网盘扫码授权 ----------
 
-/// 设备码授权：取设备码 → 显示二维码（授权页地址）与用户码 → 按间隔轮询，授权后令牌加密写回目标配置。
+/// 设备码授权：取设备码 → 显示二维码（授权页地址，核心 `qr.encode` 生成）与用户码 → 按间隔轮询，
+/// 授权后令牌加密写回目标配置。目标还没保存时只显示不可点的授权按钮（说明在「i」气泡里）。
 pub struct BaiduAuth {
     pub root: gtk::Box,
     scope: Scope,
@@ -757,21 +747,23 @@ pub struct BaiduAuth {
     err: gtk::Label,
     btn: gtk::Button,
     device: RefCell<Value>,
+    qr: RefCell<Value>,
     interval: Cell<u64>,
     deadline: Cell<i64>,
     timer: RefCell<Option<glib::SourceId>>,
 }
 
 impl BaiduAuth {
-    fn new(scope: Scope, target_id: &str, authorized: bool) -> Rc<Self> {
+    /// `target_id` 为 None 表示目标还没保存（先保存才能授权）。
+    fn new(scope: Scope, target_id: Option<&str>, authorized: bool) -> Rc<Self> {
         let root = util::vbox(10);
         root.add_css_class("lemi-card");
         root.set_margin_top(4);
         let h = util::hbox(6);
         h.append(&icons::image("cloud", 15));
-        let t = util::label(&tr("backup.targets.baidu"));
-        t.add_css_class("lemi-heading");
-        h.append(&t);
+        // 「用百度网盘 App 扫码，或打开下面的地址输入用户码：」放进气泡时去掉结尾的冒号
+        let tip = if target_id.is_some() { tr("backup.targets.baiduScan").trim_end_matches(['：', ':']).to_string() } else { tr("backup.targets.saveFirst") };
+        h.append(&heading_with_tip(&tr("backup.targets.baidu"), &tip));
         let badge = util::badge(&tr("backup.targets.baiduAuthorized"), "success");
         h.append(&badge);
         root.append(&h);
@@ -785,17 +777,19 @@ impl BaiduAuth {
         root.append(&err);
         let btn = util::button(Some("key"), "");
         btn.set_halign(gtk::Align::Start);
+        btn.set_sensitive(target_id.is_some());
         root.append(&btn);
         let me = Rc::new(BaiduAuth {
             root,
             scope,
-            target_id: target_id.to_string(),
+            target_id: target_id.unwrap_or("").to_string(),
             state: RefCell::new(if authorized { "done".into() } else { "idle".into() }),
             content,
             badge,
             err,
             btn,
             device: RefCell::new(Value::Null),
+            qr: RefCell::new(Value::Null),
             interval: Cell::new(5),
             deadline: Cell::new(0),
             timer: RefCell::new(None),
@@ -826,18 +820,14 @@ impl BaiduAuth {
                 let d = self.device.borrow().clone();
                 let url = api::s(&d, "verification_url").to_string();
                 let row = util::hbox(16);
-                if let Some((size, bits)) = super::qr::encode(&url) {
-                    let q = json!({"size": size, "bits": glib::base64_encode(&bits).to_string()});
+                let q = self.qr.borrow().clone();
+                if api::i(&q, "size") > 0 {
                     let area = crate::widgets::qr::widget(&q, 168);
                     area.set_valign(gtk::Align::Start);
                     row.append(&area);
                 }
                 let info = util::vbox(8);
                 info.set_hexpand(true);
-                let p = util::label(&tr("backup.targets.baiduScan"));
-                p.set_wrap(true);
-                p.set_max_width_chars(40);
-                info.append(&p);
                 let link = gtk::LinkButton::with_label(&url, &url);
                 link.set_halign(gtk::Align::Start);
                 if let Some(l) = link.child().and_downcast::<gtk::Label>() {
@@ -887,6 +877,9 @@ impl BaiduAuth {
     }
 
     async fn begin(self: &Rc<Self>) {
+        if self.target_id.is_empty() {
+            return;
+        }
         self.btn.set_sensitive(false);
         self.err.set_visible(false);
         let r = api::post(&self.scope.server, &format!("{}/device", self.base()), json!({})).await;
@@ -896,6 +889,9 @@ impl BaiduAuth {
                 self.interval.set(api::i(&d, "interval").max(5) as u64);
                 let exp = api::i(&d, "expires_in");
                 self.deadline.set(glib::real_time() / 1000 + if exp > 0 { exp } else { 300 } * 1000);
+                // 二维码：授权页地址（同网页版），核心生成位图；生成不了时仍可点链接输入用户码
+                let url = api::s(&d, "verification_url").to_string();
+                *self.qr.borrow_mut() = if url.is_empty() { Value::Null } else { call("qr.encode", json!({"text": url})).await.unwrap_or(Value::Null) };
                 *self.device.borrow_mut() = d;
                 *self.state.borrow_mut() = "waiting".into();
                 self.render();

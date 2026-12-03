@@ -5,13 +5,13 @@
 //! - `plans`：按连接分组的计划列表、新建 / 编辑计划对话框（`schedule` 是执行时间的编辑控件）；
 //! - `runs`：运行记录、备份详情（下载经核心 `file.download`、校验、删除）；`restore`：还原向导与还原记录；
 //! - `targets`：存储目标卡片、编辑对话框（SFTP 主机指纹确认、百度网盘扫码授权）与设置窗口里的同名页；
-//! - `tools`：设置 → 实例管理 → mysqldump 工具；`live`：`backup_progress` 实时进度与进度条；
-//! - `qr`：百度网盘授权二维码的编码（核心没有通用的二维码方法）；`tz`：计划可选的时区清单。
+//! - `tools`：设置 → 实例管理 → mysqldump 工具；`live`：`backup_progress` 实时进度与进度条；`tz`：计划可选的时区清单。
+//!
+//! 界面不铺解释性文字：说明一律放进「i」气泡（`util::info_tip`），界面上只留状态、空状态、错误与结果。
 
 mod live;
 mod page;
 mod plans;
-mod qr;
 mod restore;
 mod runs;
 mod schedule;
@@ -365,6 +365,18 @@ pub(crate) fn kind_icon(id: &str) -> &'static str {
         "baidu" => "cloud",
         _ => "cloud-up",
     }
+}
+
+/// 小节标题（加粗），有说明时后面跟「i」气泡。
+pub(crate) fn heading_with_tip(text: &str, tip: &str) -> gtk::Box {
+    let bx = util::hbox(2);
+    let l = util::label(text);
+    l.add_css_class("lemi-heading");
+    bx.append(&l);
+    if !tip.is_empty() {
+        bx.append(&util::info_tip(tip));
+    }
+    bx
 }
 
 /// 一行「键 值」里的键（小号次要文字）。

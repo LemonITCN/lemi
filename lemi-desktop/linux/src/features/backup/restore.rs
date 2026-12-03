@@ -108,7 +108,9 @@ impl Wizard {
         let mopts: Vec<(String, String)> = methods.iter().map(|m| (m.to_string(), restore_method_label(m))).collect();
         let method = Choice::new(mopts, methods[0]);
         method.dd.set_sensitive(methods.len() > 1);
-        g.add(&tr("backup.restore.method"), "", &method.dd);
+        // SQLite 文件快照怎么还原（替换整个文件、原文件保留）放进方式的说明气泡
+        let mtip = if api::s(&run, "driver") == "sqlite" { tr("backup.restore.sqliteReplace") } else { String::new() };
+        g.add(&tr("backup.restore.method"), &mtip, &method.dd);
         s1.append(&g.grid);
         // 只有一个可读的存储目标时不用选
         if ok_files.len() <= 1 {
@@ -300,10 +302,6 @@ impl Wizard {
         util::clear_box(&self.map_box);
         self.mapping.borrow_mut().clear();
         if !self.can_map() {
-            let l = util::muted(&tr("backup.restore.sqliteReplace"));
-            l.set_max_width_chars(70);
-            l.add_css_class("lemi-small");
-            self.map_box.append(&l);
             return;
         }
         let (title, tip) = if self.is_pg() {

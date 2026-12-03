@@ -9,7 +9,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use serde_json::{json, Value};
 
-use super::{page, plans, qr, restore, runs, targets, tools, Scope};
+use super::{page, plans, restore, runs, targets, tools, Scope};
 use crate::app::selftest::{err_text, find_all, settle, wait_until, window_titled, Env, Report};
 use crate::core::api;
 use crate::core::ctx::ctx;
@@ -122,14 +122,23 @@ pub async fn run(rep: &mut Report, env: &Env) {
         let _ = std::fs::create_dir_all(d);
     }
 
-    // 二维码编码器（百度网盘授权用）：固定掩码 0 时与核心的 rsc.io/qr 逐格一致
+    // 百度网盘授权的二维码：核心 qr.encode 生成位图（边长 > 0，位图字节数 = ⌈边长² / 8⌉）
     {
-        let m = qr::matrix("https://openapi.baidu.com/device", Some(0));
-        let first: String = m.as_ref().and_then(|m| m.first()).map(|r| r.iter().map(|c| if *c { '1' } else { '0' }).collect()).unwrap_or_default();
-        let auto = qr::encode("https://openapi.baidu.com/device").map(|(n, _)| n).unwrap_or(0);
+        let r = call("qr.encode", json!({"text": "https://openapi.baidu.com/device"})).await;
         rep.check(
             "backup.qr",
-            if first == "11111110010111001011001111111" && auto == 29 { Ok(format!("version 3, {auto}×{auto}")) } else { Err(format!("row0={first} size={auto}")) },
+            match r {
+                Ok(q) => {
+                    let size = api::i(&q, "size");
+                    let bytes = glib::base64_decode(api::s(&q, "bits")).len() as i64;
+                    if size > 0 && bytes == (size * size + 7) / 8 {
+                        Ok(format!("{size}×{size}, {bytes} bytes"))
+                    } else {
+                        Err(format!("size {size}, bits {bytes} bytes"))
+                    }
+                }
+                Err(e) => Err(err_text(e)),
+            },
         );
     }
 
@@ -161,7 +170,7 @@ pub async fn run(rep: &mut Report, env: &Env) {
     env.main.sidebar.explorer.reload_workspace(&scope.server, &scope.ws);
 
     // 计划：示例库每天文件快照；演练库每周加密的 SQL 导出（不运行，列表里展示不同的配置）
-    let tz = super::schedule::local_timezone();
+    let tz = super::schedule::default_timezone();
     let plan_body = json!({
         "connection_id": env.conn.id, "name": "示例库每日快照", "enabled": true, "method": "sqlite_file", "databases": [],
         "compression": "zstd", "compression_level": 5, "encrypt": false, "targets": [tid],
