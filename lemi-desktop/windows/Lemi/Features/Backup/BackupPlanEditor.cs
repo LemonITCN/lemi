@@ -65,9 +65,10 @@ internal sealed class BackupPlanEditor : Dialog
         level = plan != null && plan.Int("compression_level") > 0 ? plan.Int("compression_level") : 5;
         encrypt = plan?.Bool("encrypt") ?? false;
         targets = plan != null ? plan.Strs("targets") : data.Targets.Count == 1 ? new List<string> { data.Targets[0].Str("id") } : new List<string>();
+        // 新建计划默认用本机时区：core.hello 的 timezone（核心按系统设置换成 IANA 名，取不到时为 UTC，docs/desktop.md §4.3）
         spec = plan != null
             ? Merge(Json.O("minute", 0, "weekdays", Json.A(1), "day", 1, "cron", "0 3 * * *", "time", "03:00", "timezone", ""), plan.ObjOrEmpty("schedule"))
-            : Json.O("kind", "daily", "time", "03:00", "minute", 0, "weekdays", Json.A(1), "day", 1, "cron", "0 3 * * *", "timezone", BackupTimeZones.Local());
+            : Json.O("kind", "daily", "time", "03:00", "minute", 0, "weekdays", Json.A(1), "day", 1, "cron", "0 3 * * *", "timezone", Core.Hello.Str("timezone"));
         retention = Merge(Json.O("count", 7, "days", 30, "hourly", 0, "daily", 7, "weekly", 4, "monthly", 6, "yearly", 1), plan?.Obj("retention") ?? Json.O("mode", "count"));
         if (plan == null) retention["mode"] = "count";
         afterBackup = plan?.ObjOrEmpty("verify").Bool("after_backup") ?? false;
@@ -634,6 +635,9 @@ internal sealed class BackupScheduleEditor : Border
             Pair(L.T("tasks.cron"), f, L.T("tasks.cronHint"));
         }
         var zones = new List<(string, string)> { ("", L.T("tasks.serverTz")) };
+        // 当前值不在清单里时（例如核心给的本机时区用 IANA 现行写法 Asia/Kolkata，浏览器清单里是 Asia/Calcutta）排在「服务器时区」之后
+        var current = spec.Str("timezone");
+        if (current.Length > 0 && !BackupTimeZones.All.Contains(current)) zones.Add((current, current));
         zones.AddRange(BackupTimeZones.All.Select(z => (z, z)));
         var tz = K.Combo(zones, spec.Str("timezone"), v =>
         {

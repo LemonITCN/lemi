@@ -19,7 +19,7 @@ internal static class Theme
             Text = "lm.text", Text2 = "lm.text2", Text3 = "lm.text3", Border = "lm.border", BorderStrong = "lm.borderStrong",
             Hover = "lm.hover", Pressed = "lm.pressed", Selection = "lm.selection", SelectionText = "lm.selectionText",
             Accent = "lm.accent", AccentText = "lm.accentText", AccentSoft = "lm.accentSoft", Focus = "lm.focus",
-            Danger = "lm.danger", DangerSoft = "lm.dangerSoft", Warning = "lm.warning", WarningSoft = "lm.warningSoft", Success = "lm.success", Info = "lm.info",
+            Danger = "lm.danger", DangerSoft = "lm.dangerSoft", Warning = "lm.warning", WarningSoft = "lm.warningSoft", Success = "lm.success", SuccessSoft = "lm.successSoft", Info = "lm.info",
             Prod = "lm.prod", CodeBg = "lm.codeBg", Scrim = "lm.scrim", ScrollThumb = "lm.scrollThumb", ScrollThumbHover = "lm.scrollThumbHover",
             UiFont = "lm.uiFont", MonoFont = "lm.monoFont", ZoomTransform = "lm.zoom";
     }
@@ -226,6 +226,7 @@ internal static class Theme
         S(K.DangerSoft, DangerSoft);
         S(K.Warning, Warning);
         S(K.WarningSoft, WarningSoft);
+        S(K.SuccessSoft, SuccessSoft);
         S(K.Success, Success);
         S(K.Info, Info);
         S(K.Prod, ProdBorder);
