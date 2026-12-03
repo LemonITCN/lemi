@@ -573,6 +573,9 @@ func seedConversation(ctx context.Context, k *localKernel, s SeedResult, statusS
 		return "", err
 	}
 	type part map[string]any
+	// 工具卡片的标题（界面显示 call.title）：按界面语言
+	planTitle, queryTitle := t("计划清单", "Plan"), t("执行查询", "Run query")
+	chartTitle, diagramTitle := t("生成图表", "Create chart"), t("生成图", "Create diagram")
 	sample := make([][]any, 0, len(rows))
 	sample = append(sample, rows...)
 	call := func(id, name string, args map[string]any, title string) part {
@@ -593,18 +596,18 @@ func seedConversation(ctx context.Context, k *localKernel, s SeedResult, statusS
 		{"assistant", []part{
 			{"type": "reasoning", "text": t("先按状态分组统计，再用 monthly_revenue 视图画图。", "Group by status first, then chart the monthly_revenue view.")},
 			{"type": "text", "text": t("我先列个计划。", "Let me plan this first.")},
-			call("call_1", "todo_write", map[string]any{"todos": todos}, "计划清单"),
+			call("call_1", "todo_write", map[string]any{"todos": todos}, planTitle),
 		}, meta(1)},
-		{"tool", []part{result("call_1", "todo_write", "ok", "计划清单", map[string]any{"todos": todos}, 3)}, nil},
-		{"assistant", []part{call("call_2", "run_query", map[string]any{"connection_id": s.ConnectionID, "db": "main", "sql": statusSQL, "title": t("各状态订单", "Orders by status")}, "执行查询")}, meta(2)},
-		{"tool", []part{result("call_2", "run_query", results.TextTable(cols, rows, 100), "执行查询", map[string]any{
+		{"tool", []part{result("call_1", "todo_write", "ok", planTitle, map[string]any{"todos": todos}, 3)}, nil},
+		{"assistant", []part{call("call_2", "run_query", map[string]any{"connection_id": s.ConnectionID, "db": "main", "sql": statusSQL, "title": t("各状态订单", "Orders by status")}, queryTitle)}, meta(2)},
+		{"tool", []part{result("call_2", "run_query", results.TextTable(cols, rows, 100), queryTitle, map[string]any{
 			"result_id": s.ResultID, "connection_id": s.ConnectionID, "db": "main", "sql": statusSQL, "title": t("各状态订单", "Orders by status"),
 			"columns": cols, "rows": sample, "row_count": len(rows), "truncated": false, "duration_ms": 12}, 15)}, nil},
 		{"assistant", []part{call("call_3", "create_chart", map[string]any{"sql": "SELECT month, orders, revenue FROM monthly_revenue", "connection_id": s.ConnectionID,
-			"title": t("月度收入", "Monthly revenue")}, "生成图表")}, meta(3)},
-		{"tool", []part{result("call_3", "create_chart", t("已生成图表 ", "Chart created: ")+s.ChartID, "生成图表", map[string]any{"chart_id": s.ChartID, "title": t("月度收入", "Monthly revenue"), "rows": chartRows}, 21)}, nil},
-		{"assistant", []part{call("call_4", "create_diagram", map[string]any{"code": "erDiagram ...", "title": t("示例库 ER 图", "Sample ER diagram")}, "生成图")}, meta(4)},
-		{"tool", []part{result("call_4", "create_diagram", t("已生成图 ", "Diagram created: ")+s.DiagramID, "生成图", map[string]any{"diagram_id": s.DiagramID, "title": t("示例库 ER 图", "Sample ER diagram")}, 4)}, nil},
+			"title": t("月度收入", "Monthly revenue")}, chartTitle)}, meta(3)},
+		{"tool", []part{result("call_3", "create_chart", t("已生成图表 ", "Chart created: ")+s.ChartID, chartTitle, map[string]any{"chart_id": s.ChartID, "title": t("月度收入", "Monthly revenue"), "rows": chartRows}, 21)}, nil},
+		{"assistant", []part{call("call_4", "create_diagram", map[string]any{"code": "erDiagram ...", "title": t("示例库 ER 图", "Sample ER diagram")}, diagramTitle)}, meta(4)},
+		{"tool", []part{result("call_4", "create_diagram", t("已生成图 ", "Diagram created: ")+s.DiagramID, diagramTitle, map[string]any{"diagram_id": s.DiagramID, "title": t("示例库 ER 图", "Sample ER diagram")}, 4)}, nil},
 		{"assistant", []part{{"type": "text", "text": t(
 			"**结论**\n\n- 已完成的订单最多，取消与退款合计约占四分之一。\n- 收入按月波动不大，可以对照下图看趋势。\n\n",
 			"**Findings**\n\n- Completed orders dominate; cancelled and refunded make up about a quarter.\n- Monthly revenue is fairly steady; see the trend below.\n\n") +

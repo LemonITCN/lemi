@@ -245,25 +245,31 @@ func updatePackageName(kind, ver, goarch string) string {
 		if a = pick("x64", "arm64"); a != "" {
 			return "Lemi-" + ver + "-windows-" + a + "-setup.exe"
 		}
+	// 解压版带 -portable：同一个 Release 里服务器版的 lemi-<版本>-windows-arm64.zip、lemi-<版本>-linux-arm64.tar.gz
+	// 与它们只差大小写，不区分大小写的文件系统上会互相覆盖
 	case installPortable:
 		if a = pick("x64", "arm64"); a != "" {
-			return "Lemi-" + ver + "-windows-" + a + ".zip"
+			return "Lemi-" + ver + "-windows-" + a + "-portable.zip"
 		}
 	case installTarball:
 		if a = pick("x64", "arm64"); a != "" {
-			return "Lemi-" + ver + "-linux-" + a + ".tar.gz"
+			return "Lemi-" + ver + "-linux-" + a + "-portable.tar.gz"
 		}
 	case installDeb:
 		if a = pick("amd64", "arm64"); a != "" {
-			return "lemi_" + ver + "_" + a + ".deb"
+			return "lemi_" + pkgFileVersion(ver) + "_" + a + ".deb"
 		}
 	case installRPM:
 		if a = pick("x86_64", "aarch64"); a != "" {
-			return "lemi-" + ver + "." + a + ".rpm"
+			return "lemi-" + pkgFileVersion(ver) + "." + a + ".rpm"
 		}
 	}
 	return ""
 }
+
+// pkgFileVersion 发布出去的 deb / rpm 文件名里的版本：包里的版本把预发布的「-」写成「~」（排在正式版之前），GitHub 会改写
+// 文件名里的「~」，所以发布时文件名一律改用「.」（0.3.0-beta.1 → lemi_0.3.0.beta.1_amd64.deb），正式版不受影响。
+func pkgFileVersion(ver string) string { return strings.ReplaceAll(ver, "-", ".") }
 
 // installPlan 这台电脑怎么在线安装。
 type installPlan struct {

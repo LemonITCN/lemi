@@ -22,7 +22,8 @@
 #   GOPROXY / npm_config_registry  同 scripts/build.sh
 #
 # 产物（<输出目录>/）：
-#   Lemi-<版本>-linux-<x64|arm64>.tar.gz   解压即用：lemi/Lemi、lemi/lemi-core、LICENSE、share/（图标、.desktop、AppStream）
+#   Lemi-<版本>-linux-<x64|arm64>-portable.tar.gz   解压即用：lemi/Lemi、lemi/lemi-core、LICENSE、share/（图标、.desktop、AppStream）；
+#                                          文件名带 -portable，免得与服务器版的 lemi-<版本>-linux-arm64.tar.gz 只差大小写
 #   lemi_<版本>_<amd64|arm64>.deb          装到 /opt/lemi，/usr/bin/lemi、菜单项、图标；依赖 libgtk-4-1 (>= 4.6)、libgtksourceview-5-0
 #   lemi-<版本>.<x86_64|aarch64>.rpm       同上；依赖 gtk4 >= 4.6、gtksourceview5
 #   SHA256SUMS-linux
@@ -134,7 +135,7 @@ inside() {
   chmod -R u+rwX,go+rX,go-w "$root"
 
   if want tar; then
-    local name="Lemi-$V-linux-$arch"
+    local name="Lemi-$V-linux-$arch-portable"
     echo "  ${name}.tar.gz"
     mkdir -p "$work/tar"
     cp -a "$app" "$work/tar/lemi"

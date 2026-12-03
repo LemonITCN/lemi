@@ -310,7 +310,7 @@ func TestUpdateTarball(t *testing.T) {
 	app := filepath.Join(root, "opt", "Lemi")
 	writeFile(t, filepath.Join(app, "Lemi"), uiScript("old"), 0o755)
 	writeFile(t, filepath.Join(app, "lemi-core"), []byte("old core"), 0o755)
-	name := "Lemi-0.2.0-linux-" + arch + ".tar.gz"
+	name := "Lemi-0.2.0-linux-" + arch + "-portable.tar.gz"
 	top := "Lemi-0.2.0-linux-" + arch + "/"
 	self := selfBinary(t)
 	k.publish(g, "0.2.0", map[string][]byte{
@@ -428,7 +428,7 @@ func TestUpdatePortableFailureKeepsOld(t *testing.T) {
 	app := filepath.Join(root, "Lemi")
 	writeFile(t, filepath.Join(app, "Lemi.exe"), uiScript("old"), 0o755)
 	writeFile(t, filepath.Join(app, "lemi-core.exe"), []byte("old core"), 0o755)
-	name := "Lemi-0.2.0-windows-" + arch + ".zip"
+	name := "Lemi-0.2.0-windows-" + arch + "-portable.zip"
 	top := "Lemi-0.2.0-windows-" + arch + "/"
 	k.publish(g, "0.2.0", map[string][]byte{name: zipOf(t, []archiveEntry{{top + "Lemi.exe", uiScript("new"), 0o755}, {top + "lemi-core.exe", selfBinary(t), 0o755}})})
 	data := filepath.Join(root, "data")
@@ -471,7 +471,7 @@ func TestUpdatePortableFailureKeepsOld(t *testing.T) {
 // TestUpdateVerification 签名与哈希校验、降级与同版本拒绝、检查的联网规则、deb 给出包管理器命令。
 func TestUpdateVerification(t *testing.T) {
 	arch := archName(t)
-	name := "Lemi-0.2.0-linux-" + arch + ".tar.gz"
+	name := "Lemi-0.2.0-linux-" + arch + "-portable.tar.gz"
 	pkg := tarGzOf(t, []archiveEntry{{"Lemi", []byte("ui"), 0o755}, {"lemi-core", []byte("core"), 0o755}})
 	setup := func(t *testing.T, current, kind string) (*fakeGitHub, *releaseKit, *rpctest.Client, string) {
 		g, k := newFakeGitHub(t), newReleaseKit(t)
@@ -541,7 +541,7 @@ func TestUpdateVerification(t *testing.T) {
 	t.Run("降级与同版本", func(t *testing.T) {
 		for _, tc := range []struct{ current, release string }{{"", "0.0.9"}, {"0.2.0", "0.2.0"}} {
 			g, k, c, data := setup(t, tc.current, "tarball")
-			k.publish(g, tc.release, map[string][]byte{"Lemi-" + tc.release + "-linux-" + arch + ".tar.gz": pkg})
+			k.publish(g, tc.release, map[string][]byte{"Lemi-" + tc.release + "-linux-" + arch + "-portable.tar.gz": pkg})
 			chk := mustCall(t, c, "update.check", map[string]any{"refresh": true})
 			if chk["latest"] != tc.release || chk["newer"] != false || chk["can_install"] != false || chk["reason"] != "已是最新版本" {
 				t.Fatalf("%v：%v", tc, chk)

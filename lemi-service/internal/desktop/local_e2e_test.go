@@ -232,6 +232,28 @@ func TestServiceAndNetworkSecurity(t *testing.T) {
 	mustCall(t, c2, "service.set", map[string]any{"enabled": false})
 }
 
+// TestSelftestSeedEnglish 英文界面：回放对话里的文字与工具卡片标题都是英文。
+func TestSelftestSeedEnglish(t *testing.T) {
+	c, _ := startCore(t, t.TempDir(), nil)
+	mustCall(t, c, "core.hello", map[string]any{"ui": "linux", "lang": "en", "theme": "light"})
+	var seed desktop.SeedResult
+	if err := c.CallInto(ctxT(t), "selftest.seed", nil, &seed); err != nil {
+		t.Fatal(err)
+	}
+	conv := api(t, c, "local", "GET", "/api/v1/agent/conversations/"+seed.ConversationID, nil)
+	b, _ := json.Marshal(conv["messages"])
+	for _, title := range []string{"Plan", "Run query", "Create chart", "Create diagram"} {
+		if !bytes.Contains(b, []byte(`"title":"`+title+`"`)) {
+			t.Errorf("缺少英文工具卡片标题 %q", title)
+		}
+	}
+	for _, zh := range []string{"计划清单", "执行查询", "生成图表", "生成图"} {
+		if bytes.Contains(b, []byte(zh)) {
+			t.Errorf("英文界面里不应出现 %q", zh)
+		}
+	}
+}
+
 // TestSelftestSeedAndComplete selftest.seed 的示例数据可用；lang.complete 缓存结构快照，lang.invalidate 清除。
 func TestSelftestSeedAndComplete(t *testing.T) {
 	var mu sync.Mutex
@@ -306,6 +328,9 @@ func TestSelftestSeedAndComplete(t *testing.T) {
 	conv := api(t, c, "local", "GET", "/api/v1/agent/conversations/"+seed.ConversationID, nil)
 	if msgs := conv["messages"].([]any); len(msgs) < 8 {
 		t.Fatalf("对话消息：%d", len(msgs))
+	}
+	if b, _ := json.Marshal(conv["messages"]); !bytes.Contains(b, []byte(`"title":"执行查询"`)) || !bytes.Contains(b, []byte(`"title":"生成图"`)) {
+		t.Fatalf("中文界面的工具卡片标题：%.300s", b)
 	}
 	if len(conv["todos"].([]any)) != 3 {
 		t.Fatalf("计划清单：%v", conv["todos"])

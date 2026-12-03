@@ -723,9 +723,11 @@ lemi/
 
 - 推送 `v*` 标签时与服务器版一起发布：
   - `Lemi-<版本>-macos-universal.dmg`（Lemi 专用自签名证书签名，同服务器版 macOS 包）；
-  - `Lemi-<版本>-windows-x64-setup.exe`、`Lemi-<版本>-windows-arm64-setup.exe`（Inno Setup，按用户安装、不需要管理员）与同名 `.zip` 免安装版；
-  - `lemi_<版本>_amd64.deb`、`lemi_<版本>_arm64.deb`、`lemi-<版本>.x86_64.rpm`、`lemi-<版本>.aarch64.rpm`、`Lemi-<版本>-linux-x64.tar.gz`、`Lemi-<版本>-linux-arm64.tar.gz`。
-- 这些文件都进 `SHA256SUMS` 并由 `SHA256SUMS.sig` 签名。客户端在线升级（设置 → 关于）：检查 GitHub 最新正式版，下载本平台安装包，校验签名与 SHA-256 后安装（macOS 替换 .app 后重启；Windows 运行安装程序静默升级；Linux 提示用包管理器或自动替换解压版），协议与流程见 §11.4。
+  - `Lemi-<版本>-windows-x64-setup.exe`、`Lemi-<版本>-windows-arm64-setup.exe`（Inno Setup，按用户安装、不需要管理员）与免安装版 `Lemi-<版本>-windows-x64-portable.zip`、`Lemi-<版本>-windows-arm64-portable.zip`；
+  - `lemi_<版本>_amd64.deb`、`lemi_<版本>_arm64.deb`、`lemi-<版本>.x86_64.rpm`、`lemi-<版本>.aarch64.rpm`、`Lemi-<版本>-linux-x64-portable.tar.gz`、`Lemi-<版本>-linux-arm64-portable.tar.gz`。
+  - 解压版带 `-portable`：同一个 Release 里服务器版的 `lemi-<版本>-windows-arm64.zip`、`lemi-<版本>-linux-arm64.tar.gz` 与它们只差大小写，在不区分大小写的文件系统（macOS、Windows）上会互相覆盖；服务器版的名字不能改（已安装的服务器在线升级按它找包）。
+  - 预发布版本（`0.3.0-beta.1`）的 deb / rpm：包里的版本写成 `0.3.0~beta.1`（排在正式版之前），GitHub 会改写文件名里的 `~`，所以发布的文件名用 `.`：`lemi_0.3.0.beta.1_amd64.deb`、`lemi-0.3.0.beta.1.x86_64.rpm`（发布任务改名；`build-linux.sh` 本机出的仍是 `~`）。
+- 这些文件都进 `SHA256SUMS`（与服务器版的包同一份清单）并由 `SHA256SUMS.sig` 签名。CI（`.github/workflows/build.yml` 的 `client-macos`、`client-windows`、`client-linux` 任务）在推 main、PR 时同样构建三端并跑自测，自测截图与 `report.json` 上传为构建产物，`report.json` 有失败项即失败（`lemi-desktop/scripts/check-selftest.sh`）；安装包的文件名与布局由 `lemi-desktop/scripts/check-client-packages.sh` 核对。客户端在线升级（设置 → 关于）：检查 GitHub 最新正式版，下载本平台安装包，校验签名与 SHA-256 后安装（macOS 替换 .app 后重启；Windows 运行安装程序静默升级；Linux 提示用包管理器或自动替换解压版），协议与流程见 §11.4。
 - 安装包的布局（在线升级依赖）：DMG 卷里是 `Lemi.app`（另有「应用程序」的链接）；`.zip` 与 `.tar.gz` 里是一层同名目录（也可以没有），其中有界面程序（`Lemi.exe` / `Lemi`）与核心（`lemi-core.exe` / `lemi-core`），只放普通文件与目录（不放链接）。
 
 ### 11.4 客户端在线升级
@@ -746,8 +748,8 @@ lemi/
 |---|---|---|
 | `app_bundle` | `Lemi-<版本>-macos-universal.dmg` | 替换 Lemi.app 后重新打开 |
 | `installer` | `Lemi-<版本>-windows-<x64\|arm64>-setup.exe` | 静默运行安装程序后重新打开 |
-| `portable` | `Lemi-<版本>-windows-<x64\|arm64>.zip` | 整个程序目录换成新版本后重新打开 |
-| `tarball` | `Lemi-<版本>-linux-<x64\|arm64>.tar.gz` | 整个程序目录换成新版本后重新打开 |
+| `portable` | `Lemi-<版本>-windows-<x64\|arm64>-portable.zip` | 整个程序目录换成新版本后重新打开 |
+| `tarball` | `Lemi-<版本>-linux-<x64\|arm64>-portable.tar.gz` | 整个程序目录换成新版本后重新打开 |
 | `deb` / `rpm` | `lemi_<版本>_<amd64\|arm64>.deb` / `lemi-<版本>.<x86_64\|aarch64>.rpm` | 下载校验后给出包管理器命令（`action: manual`） |
 
 - `update.download`：先下载 `SHA256SUMS` 与 `SHA256SUMS.sig` 验签，清单里必须有这个安装包；再下载安装包到 `<数据目录>/update/`、边下边算 SHA-256，与清单一致才保留（写 `verified.json` 记下版本与哈希）。签名无效、清单里没有、哈希不一致都回 `update_bad_signature` 并删掉文件；取消、网络失败不留半截文件。同一个包已经下载并校验过时直接返回。只接受 HTTPS 下载地址。
