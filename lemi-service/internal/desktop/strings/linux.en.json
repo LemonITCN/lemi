@@ -38,7 +38,6 @@
   "linux.backup.time.minutes": "{n}m ago",
   "linux.chart.exportPng": "Export PNG",
   "linux.conn.aiLevel": "AI access",
-  "linux.conn.sqliteLocal": "Local file",
   "linux.console.database": "Current database",
   "linux.console.history": "History",
   "linux.console.saveCurrent": "Save current query",

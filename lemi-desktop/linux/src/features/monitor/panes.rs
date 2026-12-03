@@ -34,6 +34,10 @@ pub trait Pane {
     fn samples(&self) -> usize {
         0
     }
+    /// 自测用：鼠标停在第 `card` 张曲线卡片上（没有曲线时返回 false）。
+    fn hover_chart(&self, _card: usize) -> bool {
+        false
+    }
 }
 
 /// 分区共用的连接信息。

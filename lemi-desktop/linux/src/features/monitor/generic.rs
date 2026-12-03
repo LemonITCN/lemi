@@ -9,9 +9,8 @@ use gtk::glib;
 use gtk::prelude::*;
 use serde_json::{json, Map, Value};
 
-use super::chart::Series;
+use super::cards::{add_card, card_grid, Fmt, MetricCard, Series};
 use super::format::{self, group_charts, metric_point, MetricDef, Point, RawSample};
-use super::mysql::{add_card, card_grid, MetricCard};
 use super::panes::{body_margins, fetch, interval_dropdown, loading_state, pane_bar, search_entry, watch_mapped, ErrorSlot, Pane, PaneCtx, Poll, Updated};
 use super::table::{count_line, row_count, text_popover, Column, DataTable, KvTable, MenuItem};
 use crate::core::api;
@@ -404,7 +403,7 @@ pub struct GenericMetricsPane {
     err: ErrorSlot,
     updated: gtk::Label,
     groups: Vec<Vec<usize>>,
-    cards: Vec<MetricCard>,
+    cards: Vec<Rc<MetricCard>>,
     all: Rc<KvTable>,
     points: RefCell<Vec<Point>>,
     prev: RefCell<Option<RawSample>>,
@@ -487,16 +486,13 @@ impl GenericMetricsPane {
         for (g, card) in self.groups.iter().zip(&self.cards) {
             let series: Vec<Series> = g
                 .iter()
-                .enumerate()
-                .map(|(n, i)| Series { name: defs[*i].label.clone(), slot: if n == 0 { 1 } else { 2 }, data: points.iter().map(|p| (p.at, p.values.get(*i).copied().flatten())).collect() })
+                .map(|i| Series { name: defs[*i].label.clone(), data: points.iter().map(|p| (p.at, p.values.get(*i).copied().flatten())).collect() })
                 .collect();
             card.set_values(&g.iter().map(|i| defs[*i].format(last(*i))).collect::<Vec<_>>());
-            let first = defs[g[0]].clone();
+            // 同一张图里的曲线按第一条的单位格式化（同 chart 名的指标单位相同）
+            let first = &defs[g[0]];
             let max = if first.unit == "percent" { Some(100.0) } else { None };
-            if matches!(first.unit.as_str(), "bytes" | "bytes_rate") {
-                card.chart.set_bytes();
-            }
-            card.chart.set(series, Rc::new(move |v| first.format(Some(v))), None, Some(0.0), max);
+            card.set_series(series, Fmt::from_unit(&first.unit, first.rate), max);
         }
     }
 
@@ -558,5 +554,8 @@ impl Pane for GenericMetricsPane {
     }
     fn samples(&self) -> usize {
         self.sample_count()
+    }
+    fn hover_chart(&self, card: usize) -> bool {
+        self.cards.get(card).map(|c| c.hover_recent()).unwrap_or(false)
     }
 }

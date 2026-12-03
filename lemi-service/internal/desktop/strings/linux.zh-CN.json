@@ -38,7 +38,6 @@
   "linux.backup.time.minutes": "{n} 分钟前",
   "linux.chart.exportPng": "导出 PNG",
   "linux.conn.aiLevel": "AI 访问权限",
-  "linux.conn.sqliteLocal": "本机文件",
   "linux.console.database": "当前库",
   "linux.console.history": "执行历史",
   "linux.console.saveCurrent": "收藏当前语句",

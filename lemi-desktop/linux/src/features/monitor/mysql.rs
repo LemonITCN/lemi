@@ -8,7 +8,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use serde_json::{json, Map, Value};
 
-use super::chart::{slot_color, Fmt, MetricChart, Series};
+use super::cards::{add_card, card_grid, Fmt, MetricCard, Series};
 use super::format::{self, field, num};
 use super::panes::{body_margins, fetch, interval_dropdown, limit_dropdown, loading_state, pane_bar, search_entry, watch_mapped, ErrorSlot, Pane, PaneCtx, Poll, Updated};
 use super::table::{count_line, text_popover, Column, DataTable, KvTable, MenuItem};
@@ -276,104 +276,7 @@ impl Pane for ProcessesPane {
     }
 }
 
-// ---------- 状态与曲线（MySQL 与通用指标分区共用的卡片） ----------
-
-/// 一张曲线卡片：标题（可带说明气泡）、单值大字或两条曲线的图例、曲线。
-pub struct MetricCard {
-    pub root: gtk::Box,
-    big: gtk::Label,
-    legend_values: Vec<gtk::Label>,
-    pub chart: Rc<MetricChart>,
-}
-
-impl MetricCard {
-    pub fn new(title: &str, tip: &str, names: &[String]) -> Self {
-        let root = util::vbox(2);
-        root.add_css_class("lemi-card");
-        root.set_size_request(280, -1);
-        let head = util::hbox(2);
-        let t = util::label(title);
-        t.add_css_class("lemi-muted");
-        t.add_css_class("lemi-small");
-        util::ellipsize(&t);
-        head.append(&t);
-        if !tip.is_empty() {
-            head.append(&util::info_tip(tip));
-        }
-        root.append(&head);
-        let big = util::label("—");
-        big.add_css_class("lemi-metric-big");
-        big.add_css_class("numeric");
-        let legend = util::hbox(16);
-        let mut legend_values = Vec::new();
-        if names.len() > 1 {
-            for (i, n) in names.iter().enumerate() {
-                let item = util::hbox(6);
-                let key = gtk::DrawingArea::new();
-                key.set_content_width(12);
-                key.set_content_height(2);
-                key.set_valign(gtk::Align::Center);
-                let slot = if i == 0 { 1 } else { 2 };
-                key.set_draw_func(move |_, cr, w, h| {
-                    let c = slot_color(slot);
-                    cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, c.alpha() as f64);
-                    cr.rectangle(0.0, 0.0, w as f64, h as f64);
-                    let _ = cr.fill();
-                });
-                super::table::redraw_on_theme(&key);
-                item.append(&key);
-                let v = util::label("—");
-                v.add_css_class("lemi-metric-mid");
-                v.add_css_class("numeric");
-                item.append(&v);
-                let nl = util::label(n);
-                nl.add_css_class("lemi-muted");
-                nl.add_css_class("lemi-small");
-                item.append(&nl);
-                legend.append(&item);
-                legend_values.push(v);
-            }
-            root.append(&legend);
-        } else {
-            root.append(&big);
-        }
-        let chart = MetricChart::new(120);
-        chart.area.set_margin_top(6);
-        root.append(&chart.area);
-        MetricCard { root, big, legend_values, chart }
-    }
-
-    pub fn set_values(&self, values: &[String]) {
-        if self.legend_values.is_empty() {
-            self.big.set_text(values.first().map(String::as_str).unwrap_or("—"));
-        } else {
-            for (l, v) in self.legend_values.iter().zip(values) {
-                l.set_text(v);
-            }
-        }
-    }
-}
-
-/// 卡片网格（自动换行，每张至少 280 宽）。
-pub fn card_grid() -> gtk::FlowBox {
-    let fb = gtk::FlowBox::new();
-    fb.set_selection_mode(gtk::SelectionMode::None);
-    fb.set_homogeneous(true);
-    fb.set_min_children_per_line(1);
-    fb.set_max_children_per_line(4);
-    fb.set_column_spacing(12);
-    fb.set_row_spacing(12);
-    fb.set_valign(gtk::Align::Start);
-    fb.add_css_class("lemi-card-grid");
-    fb
-}
-
-pub fn add_card(fb: &gtk::FlowBox, w: &impl IsA<gtk::Widget>) {
-    let child = gtk::FlowBoxChild::new();
-    child.set_child(Some(w));
-    child.set_focusable(false);
-    fb.insert(&child, -1);
-}
+// ---------- 状态与曲线 ----------
 
 const STATUS_INTERVAL: u32 = 5;
 const KEEP: usize = 60;
@@ -398,7 +301,7 @@ pub struct StatusPane {
     view_stack: gtk::Stack,
     err: ErrorSlot,
     updated: gtk::Label,
-    cards: Vec<MetricCard>,
+    cards: Vec<Rc<MetricCard>>,
     keys: gtk::Grid,
     all: Rc<KvTable>,
     samples_table: Rc<DataTable>,
@@ -409,14 +312,6 @@ pub struct StatusPane {
 
 fn fmt_rate(v: f64) -> String {
     format::format_compact(v, 1)
-}
-
-fn fmt_axis(v: f64) -> String {
-    if v.abs() < 10.0 && v.fract() != 0.0 {
-        format::js((v * 1000.0).round() / 1000.0)
-    } else {
-        format::format_compact(v, 1)
-    }
 }
 
 impl StatusPane {
@@ -563,46 +458,23 @@ impl StatusPane {
 
     fn render(&self, latest: &Map<String, Value>) {
         let samples = self.samples.borrow();
-        let series = |f: fn(&Sample) -> Option<f64>, name: &str, slot: u8| Series { name: name.to_string(), slot, data: samples.iter().map(|x| (x.at, f(x))).collect() };
+        let series = |f: fn(&Sample) -> Option<f64>, name: &str| Series { name: name.to_string(), data: samples.iter().map(|x| (x.at, f(x))).collect() };
         let last = |f: fn(&Sample) -> Option<f64>| samples.iter().rev().find_map(f);
         let show = |v: Option<f64>, f: fn(f64) -> String| v.map(f).unwrap_or_else(|| "—".into());
-        let rate: Fmt = Rc::new(fmt_rate);
-        let axis: Fmt = Rc::new(fmt_axis);
-        let int_axis: Fmt = Rc::new(|v| format::format_compact(v, 0));
-        // QPS
+        // QPS / TPS：每秒次数（卡片标题已经写了「每秒」，数值不再带 /s）
         self.cards[0].set_values(&[show(last(|x| x.qps), fmt_rate)]);
-        self.cards[0].chart.set(vec![series(|x| x.qps, "QPS", 1)], rate.clone(), Some(axis.clone()), Some(0.0), None);
-        // TPS
+        self.cards[0].set_series(vec![series(|x| x.qps, "QPS")], Fmt::Compact, None);
         self.cards[1].set_values(&[show(last(|x| x.tps), fmt_rate)]);
-        self.cards[1].chart.set(vec![series(|x| x.tps, "TPS", 1)], rate.clone(), Some(axis), Some(0.0), None);
-        // 连接
+        self.cards[1].set_series(vec![series(|x| x.tps, "TPS")], Fmt::Compact, None);
+        // 连接：已连接、运行中
         self.cards[2].set_values(&[show(last(|x| x.conn), |v| format::format_compact(v, 0)), show(last(|x| x.running), |v| format::format_compact(v, 0))]);
-        self.cards[2].chart.set(
-            vec![series(|x| x.conn, &tr("monitor.connected"), 1), series(|x| x.running, &tr("monitor.running"), 2)],
-            Rc::new(format::group_int),
-            Some(int_axis),
-            Some(0.0),
-            None,
-        );
-        // 命中率
+        self.cards[2].set_series(vec![series(|x| x.conn, &tr("monitor.connected")), series(|x| x.running, &tr("monitor.running"))], Fmt::Count, None);
+        // 缓冲池命中率
         self.cards[3].set_values(&[show(last(|x| x.hit), format::format_pct)]);
-        self.cards[3].chart.set(
-            vec![series(|x| x.hit, &tr("monitor.hitRatio"), 1)],
-            Rc::new(format::format_pct),
-            Some(Rc::new(|v| format!("{}%", format::fixed(v, if v.fract() != 0.0 { 1 } else { 0 })))),
-            None,
-            Some(100.0),
-        );
-        // 网络（刻度按 1024 取整；数据全为 0 时纵轴到 1 KB/s）
-        self.cards[4].chart.set_bytes();
+        self.cards[3].set_series(vec![series(|x| x.hit, &tr("monitor.hitRatio"))], Fmt::Percent, Some(100.0));
+        // 网络流量：接收、发送
         self.cards[4].set_values(&[show(last(|x| x.rx), format::format_rate), show(last(|x| x.tx), format::format_rate)]);
-        self.cards[4].chart.set(
-            vec![series(|x| x.rx, &tr("monitor.received"), 1), series(|x| x.tx, &tr("monitor.sent"), 2)],
-            Rc::new(format::format_rate),
-            None,
-            Some(0.0),
-            None,
-        );
+        self.cards[4].set_series(vec![series(|x| x.rx, &tr("monitor.received")), series(|x| x.tx, &tr("monitor.sent"))], Fmt::BytesRate, None);
         // 数据表
         let rows: Vec<Value> = samples
             .iter()
@@ -724,6 +596,9 @@ impl Pane for StatusPane {
     }
     fn samples(&self) -> usize {
         self.sample_count()
+    }
+    fn hover_chart(&self, card: usize) -> bool {
+        self.cards.get(card).map(|c| c.hover_recent()).unwrap_or(false)
     }
 }
 

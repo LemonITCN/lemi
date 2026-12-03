@@ -5,7 +5,7 @@
 //! generic = true 时按分区元数据通用渲染（表格 / 键值 / 指标），false 时用专门页面。各分区第一次显示时才创建，
 //! 自动刷新的分区只在显示在屏幕上时取数，标签关闭时全部停止。
 
-pub mod chart;
+pub mod cards;
 pub mod format;
 pub mod generic;
 pub mod mysql;
@@ -389,6 +389,12 @@ impl MonitorPage {
     pub fn current_samples(&self) -> usize {
         let cur = self.current.borrow().clone();
         self.panes.borrow().get(&cur).map(|p| p.samples()).unwrap_or(0)
+    }
+
+    /// 自测用：鼠标停在当前分区第 `card` 张曲线卡片上。
+    pub fn hover_chart(&self, card: usize) -> bool {
+        let cur = self.current.borrow().clone();
+        self.panes.borrow().get(&cur).map(|p| p.hover_chart(card)).unwrap_or(false)
     }
 }
 

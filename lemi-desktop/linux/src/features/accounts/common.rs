@@ -303,18 +303,37 @@ fn set_buttons_sensitive(d: &Dialog, on: bool) {
     }
 }
 
+/// 带警示色的说明气泡（与「i」气泡同一种控件，图标换成警示）。
+pub fn warn_tip(text: &str) -> gtk::MenuButton {
+    let mb = util::info_tip(text);
+    mb.set_child(Some(&icons::image("warning", 14)));
+    mb.add_css_class("lemi-warn-tip");
+    mb
+}
+
 fn render_preview(page: &gtk::Box, f: &OpFlow, p: &PreviewData, err: Option<&str>) {
     util::clear_box(page);
+    // 执行前的注意事项（删除的后果、服务端的提示、不在同一事务里）都是说明：收进标题旁的警示气泡，不铺在界面上
+    let mut notes: Vec<String> = Vec::new();
     if let Some(w) = &f.top_warning {
         if !p.statements.is_empty() {
-            page.append(&note_line("warning", w, "lemi-danger"));
+            notes.push(w.clone());
         }
     }
-    for w in &p.warnings {
-        page.append(&note_line("warning", w, "lemi-warning"));
-    }
+    notes.extend(p.warnings.iter().cloned());
     if !p.atomic && p.statements.len() > 1 {
-        page.append(&note_line("warning", &tr("table.nonAtomic"), "lemi-warning"));
+        notes.push(tr("table.nonAtomic"));
+    }
+    if !p.statements.is_empty() {
+        let head = util::hbox(2);
+        let t = util::label(&tr("dbusers.previewSql"));
+        t.add_css_class("lemi-section-title");
+        t.set_margin_top(0);
+        head.append(&t);
+        if !notes.is_empty() {
+            head.append(&warn_tip(&notes.join("\n\n")));
+        }
+        page.append(&head);
     }
     if !p.statements.is_empty() {
         let text = p.statements.join("\n");

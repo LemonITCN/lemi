@@ -17,6 +17,7 @@ fn css() -> String {
     let text2 = palette::css("text_secondary");
     let hover = palette::try_color("bg_hover").map(|c| palette::to_css(&c)).unwrap_or_else(|| "alpha(currentColor, 0.06)".into());
     let accent_soft = palette::to_css(&palette::with_alpha(&palette::color("accent"), 0.14));
+    let warning = palette::css("warning");
     format!(
         r#"
 .lemi-metric-big {{ font-size: 1.55em; font-weight: 600; }}
@@ -36,6 +37,8 @@ flowbox.lemi-card-grid > flowboxchild {{ padding: 0; background: none; }}
 .lemi-prop {{ padding: 5px 0; border-bottom: 1px solid {border}; }}
 .lemi-priv-group {{ color: {text2}; font-size: 0.88em; font-weight: 600; margin-top: 4px; }}
 button.lemi-row-more {{ min-height: 20px; min-width: 20px; padding: 0 2px; margin: 0; }}
+menubutton.lemi-warn-tip > button {{ color: {warning}; }}
+menubutton.lemi-warn-tip > button:hover {{ color: {warning}; }}
 "#
     )
 }

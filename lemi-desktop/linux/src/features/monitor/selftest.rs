@@ -211,6 +211,12 @@ async fn mysql(rep: &mut Report, env: &Env, spec: &DbSpec) {
     let ok = wait_samples(&page, 4, 30).await;
     settle(env.main.window.upcast_ref(), 600).await;
     rep.shot("monitor-mysql-status", &env.main.window, if ok { None } else { Some(format!("only {} samples", page.current_samples())) }).await;
+    // 深色（在悬停之前截：模拟的悬停没有办法撤掉，之后的截图里会一直留着提示框）
+    dark_shot(rep, env, "monitor-mysql-status-dark").await;
+    // 悬停：网络流量卡片上的竖直指示线与两条曲线的提示
+    let hovered = page.hover_chart(4);
+    settle(env.main.window.upcast_ref(), 400).await;
+    rep.shot("monitor-mysql-status-hover", &env.main.window, if hovered { None } else { Some("the chart has no axis tips to hover".into()) }).await;
     // 同一组样本的数据表视图
     let toggle = |label: &str| crate::app::selftest::find_all::<gtk::ToggleButton>(env.main.window.upcast_ref()).into_iter().find(|b| b.is_mapped() && b.label().as_deref() == Some(label));
     if let Some(b) = toggle(&crate::core::tr("monitor.viewTable")) {
@@ -227,8 +233,6 @@ async fn mysql(rep: &mut Report, env: &Env, spec: &DbSpec) {
         let ok = show(&page, env, sec, 300).await;
         rep.shot(name, &env.main.window, if ok { None } else { Some(format!("section {sec} did not load")) }).await;
     }
-    show(&page, env, "status", 0).await;
-    dark_shot(rep, env, "monitor-mysql-status-dark").await;
 }
 
 /// PostgreSQL：通用监控（会话、状态指标、设置、表大小、慢查询）。
@@ -291,6 +295,9 @@ async fn postgres(rep: &mut Report, env: &Env, spec: &DbSpec) {
     let ok = wait_samples(&page, 4, 30).await;
     settle(env.main.window.upcast_ref(), 600).await;
     rep.shot("monitor-generic-status", &env.main.window, if ok { None } else { Some(format!("only {} samples", page.current_samples())) }).await;
+    let hovered = page.hover_chart(0);
+    settle(env.main.window.upcast_ref(), 400).await;
+    rep.shot("monitor-generic-status-hover", &env.main.window, if hovered { None } else { Some("the chart has no axis tips to hover".into()) }).await;
     for (sec, name) in [("variables", "monitor-generic-variables"), ("sizes", "monitor-generic-sizes"), ("slow", "monitor-generic-slow")] {
         if !ids.iter().any(|i| i == sec) {
             rep.skip(name, "section not offered");

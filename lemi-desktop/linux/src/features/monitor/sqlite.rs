@@ -7,7 +7,7 @@ use gtk::prelude::*;
 use serde_json::{Map, Value};
 
 use super::format::{self, num};
-use super::mysql::{add_card, card_grid};
+use super::cards::{add_card, card_grid};
 use super::panes::{body_margins, fetch, loading_state, pane_bar, watch_mapped, ErrorSlot, Pane, PaneCtx, Poll, Updated};
 use super::table::draw_meter;
 use crate::core::tr;
