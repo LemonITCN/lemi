@@ -14,6 +14,7 @@ import SqlView from '@/components/code/SqlView.vue'
 import ColumnsPane from './ColumnsPane.vue'
 import IndexesPane from './IndexesPane.vue'
 import FksPane from './FksPane.vue'
+import ChecksEditor from '@/drivers/postgres/ChecksEditor.vue'
 import { api } from '@/api/client'
 import { useConns, openers } from '@/stores/conns'
 import { useTabs } from '@/stores/tabs'
@@ -25,7 +26,7 @@ import { confirmDialog } from '@/lib/confirm'
 import { copyText } from '@/lib/cm'
 import { errorText, i18n } from '@/i18n'
 import {
-  MYSQL_CHARSETS, MYSQL_COLLATIONS, MYSQL_ENGINES, MYSQL_TYPES, SQLITE_TYPES,
+  MYSQL_CHARSETS, MYSQL_COLLATIONS, MYSQL_ENGINES, MYSQL_TYPES, PG_TYPES, SQLITE_TYPES,
   designFromDraft, draftFromTable, newDraft, validate, type Draft, type Problem,
 } from './design'
 
@@ -41,10 +42,13 @@ const t = i18n.global.t
 const conn = computed(() => conns.byId[props.tab.params.connectionId])
 const connMissing = computed(() => !conn.value && !conns.loading && conns.list.length > 0)
 const db = computed(() => String(props.tab.params.database || ''))
+/** PostgreSQL：表所在的数据库（catalog），空为连接设置里的默认库 */
+const catalog = computed(() => String(props.tab.params.catalog || ''))
 const tableName = computed(() => String(props.tab.params.table || ''))
 const isNew = computed(() => !tableName.value)
 const dialect = computed(() => dialectOf(conn.value))
 const isMy = computed(() => dialect.value === 'mysql')
+const isPg = computed(() => dialect.value === 'postgres')
 const canExec = computed(() => !!conn.value && conn.value.access !== 'read' && !conn.value.read_only)
 const isProd = computed(() => conn.value?.env === 'prod')
 const uid = 'dz-' + props.tab.id
@@ -68,8 +72,8 @@ const sections = computed(() => [
   { value: 'options', label: t('designer.sec.options') },
 ])
 
-const tables = computed(() => (conns.objects[props.tab.params.connectionId + '\u0000' + db.value]?.tables || []).map((o) => o.name))
-const types = computed(() => (isMy.value ? MYSQL_TYPES : SQLITE_TYPES))
+const tables = computed(() => (conns.objectsOf(props.tab.params.connectionId, db.value, catalog.value)?.tables || []).map((o) => o.name))
+const types = computed(() => (isMy.value ? MYSQL_TYPES : isPg.value ? PG_TYPES : SQLITE_TYPES))
 const collFor = (cs: string) => MYSQL_COLLATIONS.filter((c) => c === cs || c.startsWith(cs + '_'))
 
 const dirty = ref(false)
@@ -87,7 +91,7 @@ async function load() {
   error.value = ''
   try {
     if (tableName.value) {
-      const ti = await fetchTable(c.id, db.value, tableName.value)
+      const ti = await fetchTable(c.id, db.value, tableName.value, catalog.value)
       info.value = ti
       draft.value = draftFromTable(ti, dialect.value)
     } else {
@@ -103,7 +107,7 @@ async function load() {
   } finally {
     loading.value = false
   }
-  conns.loadObjects(c.id, db.value).catch(() => {})
+  conns.loadObjects(c.id, db.value, false, { catalog: catalog.value }).catch(() => {})
 }
 
 watch(conn, (c) => { if (c && !loaded && !loading.value) load() }, { immediate: true })
@@ -125,7 +129,9 @@ const previewing = ref(false)
 const sql = computed(() => preview.statements.map((s) => s.trim().replace(/;\s*$/, '') + ';').join('\n\n'))
 
 function payload(execute: boolean) {
-  return { db: db.value, table: tableName.value, design: designFromDraft(draft.value!, dialect.value, origAutoInc), execute }
+  const body: Record<string, any> = { db: db.value, table: tableName.value, design: designFromDraft(draft.value!, dialect.value, origAutoInc), execute }
+  if (catalog.value) body.catalog = catalog.value
+  return body
 }
 
 async function openPreview(forExec: boolean) {
@@ -163,7 +169,7 @@ async function execute() {
     const r = await api.post(`/connections/${c.id}/designer`, body)
     const results: QueryResult[] = r.results || []
     const bad = results.findIndex((x) => x.kind === 'error')
-    conns.loadObjects(c.id, db.value, true).catch(() => {})
+    conns.loadObjects(c.id, db.value, true, { catalog: catalog.value }).catch(() => {})
     if (bad >= 0) {
       preview.execError = t('designer.execFailed', { n: bad + 1, error: results[bad].error || '' })
       return
@@ -173,7 +179,7 @@ async function execute() {
     const newName = body.design.name
     if (newName && newName !== tableName.value) {
       tabs.setParams(props.tab.id, { table: newName })
-      tabs.update(props.tab.id, { title: newName, key: `designer:${c.id}:${db.value}:${newName}` })
+      tabs.update(props.tab.id, { title: newName, key: catalog.value ? `designer:${c.id}:${catalog.value}:${db.value}:${newName}` : `designer:${c.id}:${db.value}:${newName}` })
     }
     await load()
   } catch (e) {
@@ -185,7 +191,7 @@ async function execute() {
 
 async function copySql() { if (await copyText(sql.value)) toast.success(t('common.copied')) }
 function toConsole() {
-  if (conn.value) openers.console(tabs, conn.value, db.value, { sql: sql.value })
+  if (conn.value) openers.console(tabs, conn.value, db.value, { sql: sql.value, catalog: catalog.value || undefined })
   preview.open = false
 }
 
@@ -267,7 +273,7 @@ function problemText(p: Problem) { return t(p.key, p.params || {}) }
 
         <ColumnsPane v-if="section === 'columns'" ref="colsPane" :draft="draft" :dialect="dialect" :mobile="ui.isMobile" :uid="uid" />
         <IndexesPane v-else-if="section === 'indexes'" ref="idxPane" :draft="draft" :dialect="dialect" :mobile="ui.isMobile" />
-        <FksPane v-else-if="section === 'fks'" ref="fkPane" :draft="draft" :dialect="dialect" :mobile="ui.isMobile" :conn-id="tab.params.connectionId"
+        <FksPane v-else-if="section === 'fks'" ref="fkPane" :draft="draft" :dialect="dialect" :mobile="ui.isMobile" :conn-id="tab.params.connectionId" :catalog="catalog"
           :database="db" :orig-table="tableName" :tables="tables" />
         <div v-else class="opts">
           <div class="lm-form">
@@ -283,8 +289,15 @@ function problemText(p: Problem) { return t(p.key, p.params || {}) }
               <label class="lm-field"><span class="lm-label">{{ $t('designer.opt.autoInc') }}<InfoTip :text="$t('designer.autoIncTip')" /></span>
                 <input v-model="draft.opts.auto_increment" class="inp" inputmode="numeric" /></label>
             </template>
+            <template v-else-if="isPg">
+              <TextField v-model="draft.opts.comment" :label="$t('designer.opt.comment')" class="full" />
+              <TextField v-model="draft.opts.tablespace" :label="$t('postgres.designer.tablespace')" mono />
+              <label class="lm-field"><span class="lm-label">{{ $t('postgres.designer.restart') }}<InfoTip :text="$t('postgres.designer.restartTip')" /></span>
+                <input v-model="draft.opts.auto_increment" class="inp" inputmode="numeric" /></label>
+            </template>
             <p v-else class="full lm-faint note">{{ $t('designer.sqliteOptions') }}</p>
           </div>
+          <ChecksEditor v-if="isPg && draft.checks" :checks="draft.checks" />
         </div>
       </div>
     </div>
@@ -301,7 +314,8 @@ function problemText(p: Problem) { return t(p.key, p.params || {}) }
     <Modal v-model:open="preview.open" :title="preview.title" :width="760">
       <div v-if="!preview.statements.length" class="lm-empty">{{ $t('designer.noChanges') }}</div>
       <template v-else>
-        <p v-if="!isMy && preview.statements.some((s) => /^BEGIN\b/i.test(s.trim()))" class="hint"><Icon name="info" :size="14" />{{ $t('designer.rebuildHint') }}</p>
+        <p v-if="dialect === 'sqlite' && preview.statements.some((s) => /^BEGIN\b/i.test(s.trim()))" class="hint"><Icon name="info" :size="14" />{{ $t('designer.rebuildHint') }}</p>
+        <p v-else-if="isPg && preview.statements.some((s) => /^BEGIN\b/i.test(s.trim()))" class="hint"><Icon name="info" :size="14" />{{ $t('postgres.designer.txHint') }}</p>
         <SqlView :code="sql" :dialect="dialect" max-height="calc(50vh / var(--app-zoom))" />
       </template>
       <p v-if="preview.execError" class="exec-err" role="alert">{{ preview.execError }}</p>

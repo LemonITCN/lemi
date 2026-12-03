@@ -51,6 +51,9 @@ type Options struct {
 	// SetEnv 主题与界面字体度量：core.hello、core.set_theme 时调用（metrics 可能为空，表示不变）。
 	SetEnv func(theme string, metrics json.RawMessage)
 
+	// Update 客户端在线升级（docs/desktop.md §11.4）；零值即正式配置（GitHub、内置公钥、本机平台）
+	Update UpdateOptions
+
 	// Hostname 登录远程服务器时报给服务端的客户端名称（空用系统主机名）
 	Hostname string
 	// KernelConfig 测试用：调整本机内核的配置（例如 SQLite 白名单目录）
@@ -86,14 +89,19 @@ type Core struct {
 	osVersion string
 	lang      string // hello 里界面报的系统语言（已规范化）
 	theme     string
+	// installKindV hello 里界面报的安装方式（app_bundle | installer | portable | deb | rpm | tarball，空为开发版）
+	installKindV string
+
+	updater *updater
 
 	ready    chan struct{} // 本机内核启动结束（成功或失败）后关闭
 	readyErr error
 	kernel   *localKernel
 	secrets  *secretStore
 
-	srvMu   sync.Mutex
-	remotes map[string]*remote
+	srvMu    sync.Mutex
+	remotes  map[string]*remote
+	stateSeq atomic.Int64 // 远程服务器状态序号（Server.seq）的计数器，见 nextStateSeq
 
 	watchMu sync.Mutex
 	watches map[string]*runWatch
@@ -147,6 +155,9 @@ func Run(ctx context.Context, opts Options) error {
 			c.client = &clientConfig{path: filepath.Join(dir, clientFileName), f: clientFile{Version: 1, Settings: defaultSettings()}}
 		}
 	}
+	// 在线升级：读走替换程序上次的结果，清理用过的替换程序与旧安装包（已拿到数据目录锁）
+	c.updater = newUpdater(c)
+	c.updater.startup()
 	c.strs = newStringTable(nil)
 	c.registerMethods()
 

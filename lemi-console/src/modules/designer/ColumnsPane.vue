@@ -15,6 +15,9 @@ const t = i18n.global.t
 const expanded = ref<Record<string, boolean>>({})
 const root = ref<HTMLElement>()
 const isMy = computed(() => props.dialect === 'mysql')
+const isPg = computed(() => props.dialect === 'postgres')
+// 有列注释的方言（SQLite 没有）
+const hasComment = computed(() => isMy.value || isPg.value)
 
 const defModes = computed<{ value: DefMode; label: string }[]>(() => [
   { value: 'none', label: t('designer.def.none') },
@@ -73,7 +76,7 @@ function add(at?: number) {
   })
 }
 
-function hasDetail(c: ColDraft) { return isMy.value || !!c.generated }
+function hasDetail(c: ColDraft) { return isMy.value || isPg.value || !!c.generated }
 
 function menu(c: ColDraft, i: number): MenuItem[] {
   const items: MenuItem[] = []
@@ -97,7 +100,7 @@ defineExpose({ add })
   <div ref="root" class="cols">
     <!-- 电脑：可编辑表格（窄屏时横向滚动） -->
     <div v-if="!mobile" class="scroll-x">
-      <table class="grid" :class="{ my: isMy }">
+      <table class="grid" :class="{ my: isMy || isPg }">
         <thead>
           <tr>
             <th class="c-num">#</th>
@@ -107,10 +110,11 @@ defineExpose({ add })
             <th class="c-def">{{ $t('designer.col.default') }}</th>
             <th class="c-ck">
               {{ $t('designer.col.autoInc') }}
-              <InfoTip v-if="!isMy" :text="$t('designer.sqliteAutoIncTip')" />
+              <InfoTip v-if="dialect === 'sqlite'" :text="$t('designer.sqliteAutoIncTip')" />
+              <InfoTip v-else-if="isPg" :text="$t('postgres.designer.autoIncTip')" />
             </th>
             <th class="c-ck">{{ $t('designer.col.pk') }}</th>
-            <th v-if="isMy" class="c-comment">{{ $t('designer.col.comment') }}</th>
+            <th v-if="hasComment" class="c-comment">{{ $t('designer.col.comment') }}</th>
             <th class="c-act" />
           </tr>
         </thead>
@@ -140,7 +144,7 @@ defineExpose({ add })
               </td>
               <td class="c-ck"><input v-model="c.auto_increment" type="checkbox" class="ck" :disabled="locked(c)" /></td>
               <td class="c-ck"><input type="checkbox" class="ck" :checked="c.primary_key" :disabled="locked(c)" @change="setPK(c, ($event.target as HTMLInputElement).checked)" /></td>
-              <td v-if="isMy" class="c-comment"><input v-model="c.comment" class="ci" :disabled="locked(c)" /></td>
+              <td v-if="hasComment" class="c-comment"><input v-model="c.comment" class="ci" :disabled="locked(c)" /></td>
               <td class="c-act">
                 <div class="acts">
                   <IconBtn icon="arrow-up" :size="15" :label="$t('designer.moveUp')" :disabled="i === 0 || locked(c)" @click="move(i, -1)" />
@@ -151,7 +155,7 @@ defineExpose({ add })
             </tr>
             <tr v-if="expanded[c.key]" class="detail">
               <td />
-              <td :colspan="isMy ? 8 : 7">
+              <td :colspan="hasComment ? 8 : 7">
                 <div class="detail-grid">
                   <template v-if="isMy">
                     <label class="lm-field"><span class="lm-label">{{ $t('designer.col.charset') }}</span>
@@ -161,6 +165,16 @@ defineExpose({ add })
                     <label class="lm-field"><span class="lm-label">ON UPDATE<InfoTip :text="$t('designer.onUpdateTip')" /></span>
                       <input v-model="c.on_update" class="ci boxed mono" :list="uid + '-onupd'" :disabled="locked(c) || (!isTimeType(c.type) && !c.on_update)" :placeholder="$t('designer.def.none')" spellcheck="false" /></label>
                     <label class="lm-field ck-field"><input v-model="c.invisible" type="checkbox" class="ck" :disabled="c.primary_key" /><span>{{ $t('designer.col.invisible') }}</span><InfoTip :text="$t('designer.invisibleTip')" /></label>
+                  </template>
+                  <template v-else-if="isPg">
+                    <label class="lm-field"><span class="lm-label">{{ $t('designer.col.collation') }}</span>
+                      <input v-model="c.collation" class="ci boxed mono" :disabled="locked(c) || !isTextType(c.type)" placeholder="C" spellcheck="false" /></label>
+                    <label class="lm-field"><span class="lm-label">{{ $t('postgres.designer.identity') }}<InfoTip :text="$t('postgres.designer.identityTip')" /></span>
+                      <select v-model="c.identity" class="ci boxed sel" :disabled="locked(c) || !c.auto_increment">
+                        <option value="">BY DEFAULT</option><option value="by default">BY DEFAULT</option><option value="always">ALWAYS</option>
+                      </select></label>
+                    <label v-if="c.orig_name" class="lm-field full"><span class="lm-label">{{ $t('postgres.designer.using') }}<InfoTip :text="$t('postgres.designer.usingTip')" /></span>
+                      <input v-model="c.using" class="ci boxed mono" :disabled="locked(c)" :placeholder="`&quot;${c.name}&quot;::${c.type}`" spellcheck="false" /></label>
                   </template>
                   <div v-if="c.generated" class="lm-field full"><span class="lm-label">{{ $t('designer.generatedExpr') }} ({{ c.generated }})</span><code class="lm-mono expr">{{ c.generation_expr }}</code></div>
                   <div v-if="c.extra" class="lm-field full"><span class="lm-label">EXTRA</span><code class="lm-mono expr">{{ c.extra }}</code></div>
@@ -197,7 +211,7 @@ defineExpose({ add })
           <div class="sw-row"><span>{{ $t('designer.col.nullable') }}</span><Switch :model-value="c.nullable" :disabled="c.primary_key || locked(c)" @update:model-value="(v: boolean) => (c.nullable = v)" /></div>
           <div class="sw-row"><span>{{ $t('designer.col.pk') }}</span><Switch :model-value="c.primary_key" :disabled="locked(c)" @update:model-value="(v: boolean) => setPK(c, v)" /></div>
           <div class="sw-row"><span>{{ $t('designer.col.autoInc') }}</span><Switch v-model="c.auto_increment" :disabled="locked(c)" /></div>
-          <label v-if="isMy" class="lm-field full"><span class="lm-label">{{ $t('designer.col.comment') }}</span><input v-model="c.comment" class="ci boxed" :disabled="locked(c)" /></label>
+          <label v-if="hasComment" class="lm-field full"><span class="lm-label">{{ $t('designer.col.comment') }}</span><input v-model="c.comment" class="ci boxed" :disabled="locked(c)" /></label>
           <template v-if="expanded[c.key]">
             <template v-if="isMy">
               <label class="lm-field"><span class="lm-label">{{ $t('designer.col.charset') }}</span>
@@ -207,6 +221,16 @@ defineExpose({ add })
               <label class="lm-field"><span class="lm-label">ON UPDATE</span>
                 <input v-model="c.on_update" class="ci boxed mono" :list="uid + '-onupd'" :disabled="locked(c) || (!isTimeType(c.type) && !c.on_update)" :placeholder="$t('designer.def.none')" spellcheck="false" /></label>
               <div class="sw-row"><span>{{ $t('designer.col.invisible') }}</span><Switch v-model="c.invisible" :disabled="c.primary_key" /></div>
+            </template>
+            <template v-else-if="isPg">
+              <label class="lm-field"><span class="lm-label">{{ $t('designer.col.collation') }}</span>
+                <input v-model="c.collation" class="ci boxed mono" :disabled="locked(c) || !isTextType(c.type)" spellcheck="false" /></label>
+              <label class="lm-field"><span class="lm-label">{{ $t('postgres.designer.identity') }}</span>
+                <select v-model="c.identity" class="ci boxed sel" :disabled="locked(c) || !c.auto_increment">
+                  <option value="">BY DEFAULT</option><option value="by default">BY DEFAULT</option><option value="always">ALWAYS</option>
+                </select></label>
+              <label v-if="c.orig_name" class="lm-field full"><span class="lm-label">{{ $t('postgres.designer.using') }}</span>
+                <input v-model="c.using" class="ci boxed mono" :disabled="locked(c)" spellcheck="false" /></label>
             </template>
             <div v-if="c.generated" class="lm-field full"><span class="lm-label">{{ $t('designer.generatedExpr') }}</span><code class="lm-mono expr">{{ c.generation_expr }}</code></div>
             <div v-if="c.extra" class="lm-field full"><span class="lm-label">EXTRA</span><code class="lm-mono expr">{{ c.extra }}</code></div>

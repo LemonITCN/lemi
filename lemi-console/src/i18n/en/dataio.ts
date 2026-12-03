@@ -12,6 +12,7 @@ export default {
   dumpTitle: 'Export SQL file · {db}', content: 'Content', both: 'Structure and data', structureOnly: 'Structure only', dataOnly: 'Data only',
   objects: 'Tables and views', selectAll: 'All', selectNone: 'None', selectedN: '{n} of {total} selected', allObjectsHint: 'With everything selected, procedures, functions, events and triggers are exported too. With a subset, only those tables and their triggers are exported.',
   extendedInsert: 'Extended inserts', extendedInsertHelp: 'Combine many rows into one INSERT (Navicat “extended insert”): smaller file, faster import. Off writes one INSERT per row.',
+  pgCopy: 'COPY format', pgCopyHelp: 'Write data as COPY … FROM stdin (like pg_dump): smaller files and much faster imports; Lemi and psql can both import it. Off writes INSERT statements.',
   includeDrop: 'Drop before create', includeDropHelp: 'Write DROP ... IF EXISTS before every CREATE so the import replaces existing objects.',
   createDatabase: 'Include CREATE DATABASE', keepDefiner: 'Keep DEFINER', keepDefinerHelp: 'DEFINER clauses of views, routines, triggers and events are removed by default, so another account can import without SUPER.',
   gzip: 'gzip', noObjects: 'This database has no tables', mustSelect: 'Select at least one table',
@@ -20,7 +21,7 @@ export default {
   targetDb: 'Target database', targetDbHelp: 'Statements run in this database when the file has no USE statement.', onError: 'On error', stopOnError: 'Stop and roll back the current batch', continueOnError: 'Continue with the next statements',
   run: 'Run', running: 'Running', cancelRun: 'Abort', statements: '{n} statements executed', errorsN: '{n} errors', currentTable: 'Now: {t}',
   doneOk: 'Finished: {n} statements executed', doneWithErrors: 'Finished: {n} statements, {e} errors', failed: 'Run failed', incomplete: 'The file is incomplete (possibly truncated)',
-  sourceFormat: 'Source', formatNames: { lemi: 'Lemi', navicat: 'Navicat', mysqldump: 'mysqldump', unknown: 'Unknown' },
+  sourceFormat: 'Source', formatNames: { lemi: 'Lemi', navicat: 'Navicat', mysqldump: 'mysqldump', pg_dump: 'pg_dump', unknown: 'Unknown' },
   errLine: 'Line', errIndex: 'Statement', errMsg: 'Error', skipped: '{n} skipped', prodRunTitle: 'Run an SQL file on production?', prodRunHint: '“{name}” is marked as production. Statements in the file change the database directly.',
   aborted: 'Aborted', bytesOf: '{a} / {b}',
 

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 // 非关系库对象的结构（只读）：字段（抽样推断的类型分布）、索引、校验规则、映射、设置；统计放在标题栏下方。
+// 驱动登记了自己的结构页（src/drivers/<驱动>，registerDriverUI 的 structure）时改用它。
 import { computed, onMounted, ref, watch } from 'vue'
 import type { Tab } from '@/modules/registry'
 import Icon from '@/components/icons/Icon.vue'
@@ -11,6 +12,7 @@ import { fetchCollection, formatBytes, type CollectionIndex, type CollectionInfo
 import { useConns, openers } from '@/stores/conns'
 import { useTabs } from '@/stores/tabs'
 import { displayText } from '@/modules/grid/model'
+import { driverStructure } from '@/drivers'
 import { errorText, i18n, isZh } from '@/i18n'
 
 const props = defineProps<{ tab: Tab; active: boolean }>()
@@ -19,6 +21,8 @@ const tabs = useTabs()
 const t = i18n.global.t
 
 const conn = computed(() => conns.byId[props.tab.params.connectionId])
+/** 驱动自己的结构页 */
+const custom = computed(() => driverStructure(conn.value?.driver))
 const db = computed<string>(() => props.tab.params.database || '')
 const name = computed<string>(() => props.tab.params.name || '')
 const catalog = computed<string>(() => props.tab.params.catalog || '')
@@ -28,7 +32,7 @@ const error = ref('')
 const section = ref<string>(props.tab.params.section || 'fields')
 
 async function load() {
-  if (!conn.value) return
+  if (!conn.value || custom.value) return
   loading.value = true
   error.value = ''
   try {
@@ -79,7 +83,8 @@ function keysText(ix: CollectionIndex) {
 </script>
 
 <template>
-  <div class="st">
+  <component :is="custom" v-if="custom" :tab="tab" :active="active" />
+  <div v-else class="st">
     <div class="lm-toolbar">
       <Icon name="columns" :size="16" class="ticon" />
       <span class="title lm-ellipsis">{{ name }}</span>

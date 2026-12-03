@@ -76,6 +76,10 @@ func (c *Core) registerMethods() {
 		"lang.invalidate": c.mLangInvalidate,
 
 		"selftest.seed": c.mSelftestSeed,
+
+		"update.check":    c.mUpdateCheck,
+		"update.download": c.mUpdateDownload,
+		"update.apply":    c.mUpdateApply,
 	}
 	for name, h := range builtin {
 		if _, dup := c.opts.Methods[name]; dup {
@@ -86,16 +90,18 @@ func (c *Core) registerMethods() {
 	c.methods = m
 }
 
-// core.hello {ui, ui_version, os_version, lang, theme, metrics} → {version, protocol, data_dir, servers, settings, strings_hash, lang, ui}
+// core.hello {ui, ui_version, os_version, lang, theme, metrics, install_kind?} → {version, protocol, data_dir, servers, settings,
+// strings_hash, lang, ui, min_server_version, install_kind, updated?, update_error?}
 // 等本机内核启动完成才返回；内核启动失败时回 core_not_ready（message 是原因，界面可以调 core.logs 看详情）。
 func (c *Core) mHello(ctx context.Context, p json.RawMessage) (any, error) {
 	var in struct {
-		UI        string          `json:"ui"`
-		UIVersion string          `json:"ui_version"`
-		OSVersion string          `json:"os_version"`
-		Lang      string          `json:"lang"`
-		Theme     string          `json:"theme"`
-		Metrics   json.RawMessage `json:"metrics"`
+		UI          string          `json:"ui"`
+		UIVersion   string          `json:"ui_version"`
+		OSVersion   string          `json:"os_version"`
+		Lang        string          `json:"lang"`
+		Theme       string          `json:"theme"`
+		Metrics     json.RawMessage `json:"metrics"`
+		InstallKind string          `json:"install_kind"`
 	}
 	if err := bind(p, &in); err != nil {
 		return nil, err
@@ -105,12 +111,16 @@ func (c *Core) mHello(ctx context.Context, p json.RawMessage) (any, error) {
 	default:
 		return nil, badRequest("ui 只能是 macos、windows、linux")
 	}
+	if in.InstallKind != "" && !installKinds[in.InstallKind] {
+		return nil, badRequest("install_kind 只能是 app_bundle、installer、portable、deb、rpm、tarball（开发版不传）")
+	}
 	theme := in.Theme
 	if theme != "dark" {
 		theme = "light"
 	}
 	c.envMu.Lock()
 	c.ui, c.uiVersion, c.osVersion = in.UI, strings.TrimSpace(in.UIVersion), cleanOS(in.OSVersion)
+	c.installKindV = in.InstallKind
 	if l := normalizeLang(in.Lang); l != "" {
 		c.lang = l
 	}
@@ -127,9 +137,12 @@ func (c *Core) mHello(ctx context.Context, p json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.log.Info("界面已连接", "ui", in.UI, "ui_version", in.UIVersion, "lang", lang)
-	return map[string]any{"version": version.Version, "protocol": Protocol, "data_dir": c.dataDir, "servers": c.serverList(ctx),
-		"settings": c.client.settings(), "strings_hash": ss.Hash, "lang": lang, "ui": in.UI, "min_server_version": MinServerVersion}, nil
+	c.log.Info("界面已连接", "ui", in.UI, "ui_version", in.UIVersion, "lang", lang, "install_kind", in.InstallKind)
+	out := map[string]any{"version": version.Version, "protocol": Protocol, "data_dir": c.dataDir, "servers": c.serverList(ctx),
+		"settings": c.client.settings(), "strings_hash": ss.Hash, "lang": lang, "ui": in.UI, "min_server_version": MinServerVersion,
+		"install_kind": in.InstallKind}
+	c.updater.helloFields(out)
+	return out, nil
 }
 
 // cleanOS 用在 User-Agent 里的系统版本：只留可见 ASCII，限制长度。

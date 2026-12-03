@@ -64,13 +64,14 @@
   kernel/              本机内核的数据目录（结构同 spec §3.1：lemi.db、master.key、snapshots/ …）
   client.json          客户端设置（§9.6）与远程服务器清单（不含任何密钥）
   secrets.db           远程服务器的设备会话令牌、受信证书指纹（用 kernel/master.key 派生的密钥 AES-256-GCM 加密，0600）
-  logs/                核心日志 core.log（10 MB 轮转，保留 3 份；本机内核的日志也写在这里，不另写 kernel/logs）
+  logs/                核心日志 core.log（10 MB 轮转，保留 3 份；本机内核的日志也写在这里，不另写 kernel/logs）；在线升级的 update.log
+  update/              客户端在线升级（§11.4）：下载并校验过的安装包与 verified.json、替换程序写下的 last.json、运行中的替换程序 helper-*/
   desktop.lock         单实例锁（同一个数据目录只允许一个核心）
 ```
 
 - `client.json`：`{"version": 1, "settings": {…§9.6…}, "servers": [{"id", "name", "url", "color", "username"（最近登录用的用户名，登录框预填）, "added_at"}]}`，0600，写临时文件再改名。文件坏了时改名为 `client.json.broken` 并使用默认设置。
 - `secrets.db` 不是 SQLite，是一个整体加密的文件：8 字节魔数 `LEMISEC1` + 12 字节随机数 + AES-256-GCM 密文（明文是 `{"v":1,"sessions":{服务器 ID: lemi_session 令牌},"pins":{"https://主机:端口": 指纹}}`），密钥 = HKDF-SHA256(kernel/master.key, "lemi/desktop/secrets/v1")。主密钥换了或文件坏了解不开时从空开始（远程服务器要重新登录、自签名证书要重新确认），不影响本机内核。里面的值只在核心内部使用，任何方法都不返回它们，也不写日志。
-- 本机内核的配置同服务器版：`kernel/lemi.toml` 与 `LEMI_*` 环境变量照常生效（例如 `LEMI_SQLITE_DIRS` 指定允许打开的 SQLite 目录），但不出初始化令牌、不检查在线升级（客户端自己升级，§11.3）；对外服务的监听与证书只看 §5.2 的设置，不看 `LEMI_LISTEN`、`LEMI_TLS_*`。
+- 本机内核的配置同服务器版：`kernel/lemi.toml` 与 `LEMI_*` 环境变量照常生效（例如 `LEMI_SQLITE_DIRS` 指定允许打开的 SQLite 目录），但不出初始化令牌、不走服务器版的在线升级（客户端自己升级，§11.4）；对外服务的监听与证书只看 §5.2 的设置，不看 `LEMI_LISTEN`、`LEMI_TLS_*`。
 
 单实例：同一用户只允许一个界面实例；第二次启动时把参数（例如打开的 .sqlite 文件）交给已运行的实例并激活它的窗口（macOS 由系统保证；Windows 用命名互斥量 + 命名管道；Linux 用 GApplication 的 D-Bus 单实例）。
 
@@ -83,6 +84,8 @@
   - `auth_required` 时 Server 与 `server.state` 带 `stage`：`""`（没有会话，弹登录框）、`totp`（输入两步验证码或恢复码）、`totp_setup`（必须先绑定两步验证）、`must_change_password`（必须先改口令）。登录流程进行中关掉了登录框的，界面按 `stage` 接着显示对应的一步。
   - `error` 时带 `error_code`（`tls_untrusted`、`version_unsupported`、`bad_request` 即「这个地址不是 Lemi 服务器」）与 `error_extra`（`tls_untrusted` 的证书信息，§4.4）；`offline` 的 `error_code` 为 `server_offline`，`error` 是可读原因。
   - 连接循环：取 `/api/v1/bootstrap` → 已登录（阶段 done 且不必改口令）就建 WebSocket 并保持 → 断开后 1、2、4 … 30 秒退避重连（`servers.reconnect` 立即重试）；需要登录、证书不受信、版本太旧时停下来等用户操作（登录、`servers.trust`、`servers.reconnect`），不空转。
+  - 只有意外断线（网络断开、服务端关闭、心跳超时）才进入 `offline`。核心主动断开实时通道（重新登录、退出登录、会话失效、证书不受信、必须改口令 / 绑定两步验证、重连、移除、改地址、核心退出）时，状态由断开的一方决定，不会先冒出一个 `offline`。`auth_required` 与 `error` 状态下没有实时通道。
+  - 外部的决定优先于连接循环：登录流程（登录、两步验证、绑定、改口令、退出）的每一步进行中，连接循环不改状态、不动会话；它在这期间或被干预前取到的结果一律作废，重新看过再说。
 - 版本兼容：远程服务器的版本取自 `/api/v1/bootstrap`。核心声明自己能对接的最低服务器版本（`MinServerVersion`）；更低时状态为 `error`，提示升级服务器。服务器比客户端新时照常连接，界面遇到不认识的字段忽略即可。当前 `MinServerVersion` 为 `0.1.0`（比较 x.y.z，忽略 `-dev` 一类后缀；解析不了的版本号按可以连接处理）。旧服务器不认识登录请求里的 `client` 字段时照常登录，只是得到普通的浏览器会话（12 小时空闲失效）。
 
 ## 4. RPC 协议
@@ -104,7 +107,7 @@
 
 - `id` 由界面分配（正整数、单调递增），核心按完成先后回复，可乱序。
 - 取消：`{"id": 18, "m": "cancel", "p": {"target": 17}}`。被取消的请求回 `e.code = "canceled"`。
-- 错误码沿用服务端（spec §18），核心自己的错误码：`core_not_ready`、`server_unknown`、`server_offline`、`auth_required`、`tls_untrusted`、`version_unsupported`、`bad_request`、`canceled`、`io_error`，以及实现中补充的 `timeout`（超过 `timeout_ms`）、`not_implemented`（方法存在但这个构建没有接上，例如渲染引擎）、`internal`（核心内部错误，message 是原因）。
+- 错误码沿用服务端（spec §18），核心自己的错误码：`core_not_ready`、`server_unknown`、`server_offline`、`auth_required`、`tls_untrusted`、`version_unsupported`、`bad_request`、`canceled`、`io_error`，以及实现中补充的 `timeout`（超过 `timeout_ms`）、`not_implemented`（方法存在但这个构建没有接上，例如渲染引擎）、`internal`（核心内部错误，message 是原因），在线升级的 `update_failed`、`update_unavailable`、`update_bad_signature`（§11.4）。
 - 帧的细节：
   - 每条消息以 `\n` 结尾；核心写出的 JSON 不转义 `<>&`，字符串里的换行一律是 `\n` 转义，内嵌的原始 JSON（接口响应体、服务器推送）也会被压缩成一行。界面发来的超过 512 MB 的一行整行丢弃。
   - 成功响应一定带 `r`（没有内容时是 `{}`）；`e` 的 `status` 是 HTTP 状态（核心自己的错误没有），`extra` 原样来自服务端错误体或核心附加的信息。
@@ -122,7 +125,7 @@
 
 | 方法 | 参数 | 返回 |
 |---|---|---|
-| `core.hello` | `{ui: "macos"\|"windows"\|"linux", ui_version, os_version, lang, theme: "light"\|"dark", metrics}` | `{version, protocol: 1, data_dir, servers, settings, strings_hash, lang（生效的界面语言）, ui, min_server_version}`；等本机内核启动完才返回 |
+| `core.hello` | `{ui: "macos"\|"windows"\|"linux", ui_version, os_version, lang, theme: "light"\|"dark", metrics, install_kind?}` | `{version, protocol: 1, data_dir, servers, settings, strings_hash, lang（生效的界面语言）, ui, min_server_version, install_kind, updated?, update_error?}`；等本机内核启动完才返回 |
 | `core.strings` | `{lang}` | `{lang, strings: {键: 文本}, hash}`（§8.1；hash 与 hello 的 strings_hash 相同时可以用缓存） |
 | `core.icons` | `{}` | `{icons: {名: Icon}}`（§8.2） |
 | `core.palette` | `{theme}` | 颜色表（§8.3） |
@@ -132,6 +135,8 @@
 | `core.logs` | `{tail?, follow?}` | `{lines: [{at, level: debug\|info\|warn\|error, text}], data_dir, at}`：最近 `tail` 行（默认 200，内存里保留 2000 行）；`follow: true` 之后每行日志发一个 `core.log` 事件（内容同 lines 的一项），`follow: false` 停止（「关于 → 诊断」打开与关闭时调用） |
 
 - 生效的界面语言：客户端设置的 `lang`（zh-CN / en）> hello 里的 `lang`（中文系统 zh-CN，其余 en）> 启动参数 `--lang` > zh-CN。`theme` 只认 `dark`，其他按 `light`。
+- `install_kind` 是界面知道的安装方式，在线升级据此选安装包与安装办法（§11.4）：`app_bundle`（macOS 的 Lemi.app）、`installer`（Windows 安装程序装的）、`portable`（Windows 免安装 zip）、`deb`、`rpm`、`tarball`（Linux 解压版）；开发运行时不传（不能在线升级）。其他值回 `bad_request`。
+- `updated: {from, to, at}` / `update_error: {version, message, at}`：上次「安装并重启」的结果（替换程序写下，核心启动时读走，这次运行内每次 hello 都带）。界面据此提示「已更新到 x」或「上次更新没有完成：原因」，没有就不提示。
 - `core.hello` 可以重复调用（界面重新加载时），每次都会把 `theme`、`metrics` 交给渲染引擎。远程服务器的连接在本机内核启动后就开始，`server.state` 事件可能早于 hello 的响应到达，界面任何时候都要能处理事件。
 - `os_version` 只用于远程请求的 User-Agent（`Lemi-Desktop/<版本> (<os_version>)`，只保留可见 ASCII，最长 64 字符）。
 
@@ -167,7 +172,7 @@
 
 ```json
 {"id": "local", "kind": "local", "name": "本机", "url": "", "color": "",
- "state": "connected", "error": "", "version": "0.2.0",
+ "seq": 2, "state": "connected", "error": "", "version": "0.2.0",
  "user": {"id": "...", "username": "local", "display_name": "本机", "is_admin": true},
  "bootstrap": { /* 该服务器 /api/v1/bootstrap 的完整内容 */ },
  "service": {"enabled": false, "listen": "", "urls": []}}
@@ -177,12 +182,16 @@
 
 服务器管理的实现细节：
 
-- `Server` 的字段：`id`、`kind`（`local` / `remote`）、`name`、`url`（远程为规范化后的 `https://主机[:端口]`，默认端口省略）、`color`、`state`、`stage`、`error`、`error_code?`、`error_extra?`、`version`、`user`（`{id, username, display_name, is_admin}` 或 null）、`bootstrap`（该服务器 bootstrap 的完整内容，去掉了 `csrf` 与 `recovery_codes`；远程是最近一次取到的，本机每次现取）、远程另有 `username`（最近登录用的用户名）与 `insecure`（明文 http 且不是本机 / 内网地址，界面显示警告），本机另有 `service`（§5.2 的状态）。本机的 `name` 按界面语言是「本机」/「This computer」（文案键 `server.local`）。
+- `Server` 的字段：`id`、`kind`（`local` / `remote`）、`name`、`url`（远程为规范化后的 `https://主机[:端口]`，默认端口省略）、`color`、`seq`（状态序号，见下）、`state`、`stage`、`error`、`error_code?`、`error_extra?`、`version`、`user`（`{id, username, display_name, is_admin}` 或 null）、`bootstrap`（该服务器 bootstrap 的完整内容，去掉了 `csrf` 与 `recovery_codes`；远程是最近一次取到的，本机每次现取）、远程另有 `username`（最近登录用的用户名）与 `insecure`（明文 http 且不是本机 / 内网地址，界面显示警告），本机另有 `service`（§5.2 的状态）。本机的 `name` 按界面语言是「本机」/「This computer」（文案键 `server.local`）。
 - 地址只接受 `http(s)://主机[:端口]`，不带路径、查询、用户信息（Lemi 不支持装在子路径下）；不写协议时按 https。`servers.add` 先探测 `/api/v1/bootstrap`，失败时不保存：连不上 `server_offline`，证书不受信 `tls_untrusted`，不是 Lemi 服务器 `bad_request`，版本太旧 `version_unsupported`，服务器返回跳转（例如 http 跳到 https）时回 `http_3xx` 且 `extra.location` 是跳转地址（核心不跟随跳转）。名称为空时用主机名；同一个地址可以添加多次（不同账号各用各的 Cookie 罐）。
 - 证书：没有固定指纹时按系统信任链与主机名校验（公网 CA 签发的证书正常轮换不受影响，不固定）；系统不信任时回 `tls_untrusted`，`extra` 为 `{fingerprint, subject, issuer, not_after（Unix 毫秒）, reason, changed: false}`。指纹是证书 DER 的 SHA-256，写成 `SHA256:<base64 无填充>`（与 SSH 主机指纹同一写法）。`servers.trust {id?, url, fingerprint}` 先确认服务器此刻出示的证书就是这个指纹（不一致回 `tls_untrusted`，`extra` 是实际出示的证书），再按地址（`scheme://主机:端口`）固定，同一地址的服务器共用。固定后只认这一张证书（不再看系统信任链与主机名），证书一变就拒绝：请求回 `tls_untrusted`（`extra.changed = true`，`extra.pinned` 是之前确认的指纹），服务器状态进入 `error`；用户核对后用 `servers.trust` 确认新指纹，连接自动恢复（会话还在时不用重新登录）。不带 `id` 的 `servers.trust` 用于添加前确认，之后再调 `servers.add`。
 - `servers.update` 改地址时：尽力注销旧地址上的会话，清除本地会话令牌，没有别的服务器使用旧地址时删除它的受信指纹，然后按新地址重新连接（不探测，结果看状态）。`color` 只接受 `#rgb` / `#rrggbb` 或空。
 - `servers.reorder {ids}`：远程服务器的新顺序，必须恰好包含全部远程服务器（`local` 永远在第一个，写不写都行）。
-- `servers.remove`、`servers.logout` 都会尽力注销远程会话（最多等 5 秒，失败不报错）并清除本地令牌。
+- `servers.remove`、`servers.logout` 都会尽力注销远程会话（最多等 5 秒，失败不报错）并清除本地令牌。`servers.remove` 与改地址的 `servers.update` 先停掉旧连接：之后它不再改状态、不再发事件；改地址后新连接的初始状态（`connecting`）发一次 `server.state`。
+- **事件与快照按 `seq` 取新**：`seq` 是服务器状态的序号，`state`、`stage`、`error`、`error_code`、`error_extra` 每变一次就变大（核心这次运行内单调递增；不保证连续，不同服务器之间不比较）。同一个 `seq` 永远对应同一个状态。`server.state` 事件（§4.6）与 `Server` 快照（`core.hello`、`servers.list`、`servers.add`、`servers.update`、`servers.trust` 的返回）都带 `seq`，两者到达界面的先后不确定（事件可能早于快照的响应，快照也可能晚于更新的事件），界面一律按 `seq` 合并：
+  - 记下每台服务器最近套用的 `seq`；收到的事件或快照 `seq` 小于它就丢掉其中的状态字段，等于或大于就套用。快照里与状态无关的字段（`name`、`version`、`bootstrap` 等）照常更新。
+  - 核心进程重启（重新 `core.hello`）后 `seq` 从头开始，界面先清空记下的 `seq`，再套用 hello 的清单。
+  - 本机不发 `server.state`：内核启动完成前 `seq` 为 1（`connecting`），之后为 2（`connected` 或 `error`）。
 
 ### 4.5 调用服务端接口
 
@@ -201,7 +210,7 @@
   - `headers` 不能设置 Host、Cookie、Origin、Referer、Authorization、Content-Type、Content-Length、X-Lemi-CSRF、X-Lemi-Conn、X-Lemi-Upload、X-Forwarded-* 等由核心决定的头（回 `bad_request`）；可以用来传 `X-Lemi-Report-Password`、`Accept` 之类。
   - 核心自动带 `X-Lemi-Conn`（这台服务器实时通道的连接 ID），智能体的工作区工具（§4.6）因此发到这个客户端。
   - 返回 `{status, body, headers}`：`body` 是 JSON 时为解析后的值（数字精度原样保留），空响应为 `null`，文本为 `{"$text": "…"}`，非 UTF-8 的二进制为 `{"$base64": "…"}`（大文件请用 `file.api_to_file`）。`headers` 只有 `content-type`、`content-disposition`、`content-length`、`etag`、`last-modified`、`retry-after` 中存在的几个（小写键）。响应体上限 256 MB。
-  - 状态 ≥ 400：`e = {code, message, status, extra}`，服务端错误体不是标准格式时 `code` 为 `http_<状态>`。远程服务器回 401 且错误码是 `unauthorized` / `session_invalid` / `mfa_required` 时，核心丢掉本地会话、服务器状态改为 `auth_required`、断开实时通道，并回 `code = "auth_required"`（`extra.server_code` 是原错误码）；其他 401（例如 `/me/reauth` 口令错误 `bad_credentials`、公开报告 `password_required`）原样返回，不影响登录状态。403 `must_change_password` / `totp_setup_required` 时服务器状态改为 `auth_required` 并带对应的 `stage`。
+  - 状态 ≥ 400：`e = {code, message, status, extra}`，服务端错误体不是标准格式时 `code` 为 `http_<状态>`。远程服务器回 401 且错误码是 `unauthorized` / `session_invalid` / `mfa_required` 时，核心丢掉本地会话、服务器状态改为 `auth_required`、断开实时通道，并回 `code = "auth_required"`（`extra.server_code` 是原错误码）；其他 401（例如 `/me/reauth` 口令错误 `bad_credentials`、公开报告 `password_required`）原样返回，不影响登录状态。403 `must_change_password` / `totp_setup_required` 时服务器状态改为 `auth_required` 并带对应的 `stage`，同时断开实时通道（完成改口令 / 绑定后自动重建）。这两种处理只认当前会话：请求发出时带的会话令牌已经不是现在的（期间重新登录过）、或者登录流程正在进行时，错误照样返回，但不动新会话、不改状态。
   - 网络错误回 `server_offline`；`timeout_ms` 到了回 `timeout`；证书问题回 `tls_untrusted`（§4.4）。服务器返回 3xx 时回 `http_3xx`（`extra.location`），核心不跟随跳转（避免把 CSRF 头带到别的主机）。
   - 本机的进程内请求：Host 为对外服务的地址（开着时是 `localhost:<端口>`，ACME 模式为第一个域名），对外服务用 HTTPS 时请求按 HTTPS 处理，接口里按请求推断出来的链接（MCP 配置片段等）因此可用；没开对外服务时 Host 为 `localhost`。
 
@@ -209,14 +218,14 @@
 
 | 事件 | 内容 |
 |---|---|
-| `server.state` | `{server, state, stage, error, error_code?, error_extra?, user?}`（见下） |
+| `server.state` | `{server, seq, state, stage, error, error_code?, error_extra?, user?}`（见下） |
 | `server.event` | `{server, t, d}`：服务器 WebSocket 上的每条消息原样转发（`health`、`backup_progress`、`run_event`、`client_call`、`notice` 等，spec §18）；核心自己处理的 `hello`（连接 ID）与 `pong` 不转发 |
 | `file.progress` | `{op, done, total, finished?}`（§7） |
 | `service.state` | 与 `service.get` 的返回相同（§5.2） |
 | `core.log` | `{at, level, text}`（只在界面打开诊断面板时发，见 `core.logs`） |
 | `core.fatal` | `{code, message}`：核心无法继续运行、即将退出（目前只有 `locked`，§2.1） |
 
-`server.state`：`stage`、`error_code`、`error_extra` 的含义见 §3，`user` 只在 `connected` 时带（字段同 Server.user）。只在状态有变化时发。
+`server.state`：`stage`、`error_code`、`error_extra` 的含义见 §3，`user` 只在 `connected` 时带（字段同 Server.user）。只在状态有变化时发。`seq` 同 Server.seq（§4.4）：核心把每台服务器的「改状态」与「发事件」串行在一起，同一台服务器的事件按 `seq` 严格递增的顺序发出，最后一个事件就是核心当前的状态；与快照之间按 `seq` 取新（§4.4「事件与快照按 seq 取新」）。主动断开实时通道（退出登录、重新登录等，§3）不会发 `offline`。
 
 - 核心对每台已登录的服务器保持一条 WebSocket（本机是进程内订阅），断开后 1、2、4…最长 30 秒退避重连，重连成功发 `server.state`。
 - 浏览器端工具：服务器发来的 `client_call`（spec §16.5、§24.6）经 `server.event` 交给界面执行，界面执行完调用 `client_result {server, id, result? , error?}` 回传。界面实现与网页版相同的四个 `workspace_*` 工具（打开表格、在控制台执行、改视图、读视图），语义与字段完全照 spec §16.5.1。
@@ -229,7 +238,7 @@
 
 ### 4.7 方法总表
 
-除 §4.3–§4.6 外：§5（本机内核与对外服务）、§7（文件）、§8（公共引擎）。所有方法名用小写与点号；参数与返回字段用 snake_case。
+除 §4.3–§4.6 外：§5（本机内核与对外服务）、§7（文件）、§8（公共引擎）、§11.4（在线升级 `update.*`）。所有方法名用小写与点号；参数与返回字段用 snake_case。
 
 | 归属 | 方法 |
 |---|---|
@@ -306,7 +315,8 @@ Go 的参考客户端：`lemi-service/internal/desktop/rpctest`（发请求、�
 - 实现细节：
   - 登录请求体：`{username, password, client: {kind: "desktop", name: <主机名，macOS 去掉 .local>, platform: <hello 的 ui>, version: <核心版本>}}`。每台服务器一个 Cookie 罐；请求带 `Origin: <服务器地址>`、`User-Agent: Lemi-Desktop/<版本> (<os_version>)`、`X-Requested-With: lemi`，改动类请求带 `X-Lemi-CSRF`（来自 bootstrap）。
   - 各步的返回 `stage`：`servers.login` → `totp` / `totp_setup` / `must_change_password` / `done`；`servers.totp` 与 `servers.totp_confirm`、`servers.change_password` 之后同样按服务端会话的阶段给出下一步。口令或验证码错误原样回服务端的错误码（`bad_credentials`、`bad_code`、`too_many_attempts` 带 `extra.retry_after` 秒），不会把状态改成会话失效。
-  - 阶段到 `done`（或只差改口令）时才把会话令牌加密存进 `secrets.db`，然后建实时通道；登录做到一半（两步验证前）的会话不保存，客户端重启后重新登录。
+  - 阶段到 `done`（或只差改口令）时才把会话令牌加密存进 `secrets.db`，然后建实时通道；登录做到一半（两步验证前）的会话不保存，客户端重启后重新登录。已登录时重新绑定两步验证（`servers.totp_setup` / `servers.totp_confirm`）不断开实时通道，状态保持 `connected`。
+  - `servers.login` 一开始就丢掉旧会话；没登录成功（口令错误、连不上等）时状态改为 `auth_required`（stage 为空），证书、版本问题照旧是 `error`。
   - 客户端会话的服务端规则见 spec §5.1：空闲 14 天失效、最长 30 天；两步验证、限速、锁定、二次验证、改口令吊销其他会话等其余规则与浏览器会话相同。登录设备列表（`GET /me/sessions`）的每项多了 `client`（`{kind, name, platform, version}`，浏览器会话为 null）与 `expires_at`，网页版显示为「Lemi 客户端 · <名称>」。
 
 ## 7. 文件操作
@@ -526,7 +536,7 @@ Act：`{"kind": "toggle_series", "index": 2}`、`{"kind": "toggle_node", "id": "
 
 | 方法 | 参数 | 返回 |
 |---|---|---|
-| `grid.copy` | `{format, columns, rows, table?, db?, language?, dialect?, key?, key_rows?}` | `{text}`。`format`：tsv / csv / json / insert / update / markdown / where（spec §9.1） |
+| `grid.copy` | `{format, columns, rows, table?, db?, language?, dialect?, key?, key_rows?, key_columns?}` | `{text}`。`format`：tsv / csv / json / insert / update / markdown / where（spec §9.1） |
 | `grid.parse_paste` | `{text}` | `{rows: [[...]]}`：识别 Excel/表格软件复制出的 TSV（含引号包裹的多行单元格）、CSV |
 | `grid.cell_text` | `{value, kind}` | `{text, display, style}`：把编码后的单元格（spec §8.5 与 docs/drivers.md 的扩展类型）转成编辑文本与显示文本 |
 | `grid.parse_value` | `{text, kind, nullable, orig?}` | `{value}` 或 `e`：编辑完成时把文本转成提交用的值（十六进制 → 二进制、空串与 NULL 区分、JSON 校验） |
@@ -535,7 +545,7 @@ Act：`{"kind": "toggle_series", "index": 2}`、`{"kind": "toggle_node", "id": "
 补充约定（规则与网页版 lemi-console/src/modules/grid/model.ts、ValueEditor.vue、src/lib/sql.ts 逐字一致）：
 
 - 单元格值一律是服务端的编码（spec §8.5、docs/drivers.md §4）：数字字符串、null、`$bin`、`$trunc`、`$json`、`$ext`、`$none`，另有编辑中的 `{"$default": true}`（写默认值）与 `{"$hex": "…"}`。参数里的 JSON 数值保留原文，不丢精度。
-- `grid.copy`：`columns` 是结果列对象（name、type、kind、origin、table…，列名用 origin 优先）；`rows` 每行只含这些列的值。`language` 为连接的查询语言，给了就以它为准决定 insert / update / where 的标识符引号与字面量（`sql:mysql` 反引号、字符串转义反斜杠；`sql:sqlite` / `sql:postgres` 双引号、只双写单引号；二进制 MySQL `0x…`、SQLite `X'…'`、PostgreSQL `'\x…'::bytea`）；非 SQL 语言（mongo / redis / es）不能复制为这三种格式（`bad_request`）。没给 `language` 时看 `dialect`（mysql 缺省 / sqlite / postgres，也接受 `sql:*`）。数值类列且是数字文本时不加引号。`db` 不参与生成（与网页版一致，只写表名；没给 `table` 时写 `table_name`）。UPDATE / WHERE 的条件：`key` 为键列名，`key_rows` 为每行的原始键值（与 rows 一一对应）；没给 `key_rows` 时若键列在 columns 里就从 rows 取；都没有时写 `/* 条件 */`。
+- `grid.copy`：`columns` 是结果列对象（name、type、kind、origin、table…，列名用 origin 优先）；`rows` 每行只含这些列的值。`language` 为连接的查询语言，给了就以它为准决定 insert / update / where 的标识符引号与字面量（`sql:mysql` 反引号、字符串转义反斜杠；`sql:sqlite` / `sql:postgres` 双引号、只双写单引号；二进制 MySQL `0x…`、SQLite `X'…'`、PostgreSQL `'\x…'::bytea`）；非 SQL 语言（mongo / redis / es）不能复制为这三种格式（`bad_request`）。没给 `language` 时看 `dialect`（mysql 缺省 / sqlite / postgres，也接受 `sql:*`）。数值类列且是数字文本时不加引号。`db` 不参与生成（与网页版一致，只写表名；没给 `table` 时写 `table_name`）。UPDATE / WHERE 的条件：`key` 为键列名，`key_rows` 为每行的原始键值（与 rows 一一对应）；没给 `key_rows` 时若键列在 columns 里就从 rows 取；都没有时写 `/* 条件 */`。UPDATE 条件里的键值按键列的种类写字面量（数值键不加引号）：`key_columns`（与 `key` 一一对应的列描述，至少带 kind）优先，其次 columns 里的同名列，都没有按字符串；网页版同一规则。
 - `grid.parse_paste`：按网页版 parseTSV（引号包住的多行单元格、`""` 转义、去掉末尾多余空行）；引号外没有制表符、有逗号且多数行的逗号数一致时按 CSV（RFC 4180）解析。
 - `grid.cell_text`：`text` 是编辑用文本（NULL 为空串、二进制为 0x 大写十六进制、`$trunc` 取已有部分、`$json` 为两空格缩进的 JSON、`$ext` 为 `v`）；`display` 是单行显示文本（换行变 ↵、二进制显示前 16 字节与长度、截断加 …、超过 300 字截断；`$ext` 按类型：`ObjectId('…')`、`UUID('…')`、`Timestamp(…)`、`Binary(…)`、`Code(…)`、MinKey/MaxKey，日期与数值直接显示 `v`）；`style`：`null`（NULL，灰色斜体）、`special`（二进制、DEFAULT、`$ext`、`$json` 等非普通文本，紫色）、`none`（`$none`，文档里没有这个字段，显示为空）、空串（普通）。
 - `grid.parse_value`：binary 类列（或 `orig` 是 `$bin` / `$hex`）把十六进制（可带 0x 与空白）转成 `{"$bin", "len"}`，非法报错；json 类列校验并压缩（保留数值原文），空文本为空串；数值类列（int / decimal / float / bit / year / bool）空文本在 `nullable` 时为 null、否则报错，非数字文本报错，bool 另接受 true/false；`orig` 是 `$ext` 时按类型校验并包回 `{"$ext": 类型, "v": 规范化文本}`（ObjectId 24 位十六进制，Date 转 UTC 的 `…Z`，Int32/Int64 整数及范围，Double/Decimal128 数字，UUID 格式）；`orig` 是 `$json` 或 kind 为 document / object 时按 JSON 解析成 `{"$json": 值}`；其余原样返回文本（空文本就是空串，与 NULL 区分；置 NULL 由界面的「置为 NULL」直接给 null）。
@@ -706,16 +716,61 @@ lemi/
 - `web.Server` 提供进程内调用入口（带本机所有者身份，不走 Cookie/CSRF）与实时消息的进程内订阅（作为一个「浏览器连接」参与 `client_call` 分发）。
 - 本机所有者用户（`local_owner` 标记，§5.1）。
 - 登录请求的 `client` 字段与「客户端会话」（§6）：空闲 14 天、最长 30 天，登录设备列表显示客户端名称；其余安全规则不变（仍需两步验证、限速、锁定）。
-- 落地位置：迁移 `store/migrations/002_desktop.sql`（`users.local_owner`、`sessions.client_*`）；`auth`（`CreateClientSession`、`NormalizeClient`、本机所有者的登录与会话规则）；`web`（`LocalHandler`、登录的 `client` 字段、`/me/sessions` 的 `client`、管理接口保护本机所有者、用户视图的 `local_owner`）；`realtime`（`Hub.Attach` 虚拟连接、`Hub.CloseNetwork`）；`app`（`app.Open` 的 `Options{Desktop, Log, LocalName}`、`Start` 与 `StartListener` 拆开供对外服务复用、原生客户端不做在线升级）；网页版 `SecurityPage.vue` 的登录设备显示。
+- 落地位置：迁移 `store/migrations/002_desktop.sql`（`users.local_owner`、`sessions.client_*`）；`auth`（`CreateClientSession`、`NormalizeClient`、本机所有者的登录与会话规则）；`web`（`LocalHandler`、登录的 `client` 字段、`/me/sessions` 的 `client`、管理接口保护本机所有者、用户视图的 `local_owner`）；`realtime`（`Hub.Attach` 虚拟连接、`Hub.CloseNetwork`）；`app`（`app.Open` 的 `Options{Desktop, Log, LocalName}`、`Start` 与 `StartListener` 拆开供对外服务复用、本机内核不走服务器版的在线升级，客户端自己升级见 §11.4）；网页版 `SecurityPage.vue` 的登录设备显示。
 - `client` 字段的校验：`kind` 只接受 `desktop`（其他值回 400，不带或为空即普通浏览器登录）；`name` 去掉控制字符、最长 64 字符；`platform` 只接受 `macos` / `windows` / `linux` 或空；`version` 最长 32 字符。这些信息只用于有效期与显示，不参与任何授权判断。
 
 ### 11.3 发布
 
 - 推送 `v*` 标签时与服务器版一起发布：
   - `Lemi-<版本>-macos-universal.dmg`（Lemi 专用自签名证书签名，同服务器版 macOS 包）；
-  - `Lemi-<版本>-windows-x64-setup.exe`、`Lemi-<版本>-windows-arm64-setup.exe`（Inno Setup，按用户安装、不需要管理员）与同名 `.zip` 免安装版；
-  - `lemi_<版本>_amd64.deb`、`lemi_<版本>_arm64.deb`、`lemi-<版本>.x86_64.rpm`、`lemi-<版本>.aarch64.rpm`、`Lemi-<版本>-linux-x64.tar.gz`、`Lemi-<版本>-linux-arm64.tar.gz`。
-- 这些文件都进 `SHA256SUMS` 并由 `SHA256SUMS.sig` 签名。客户端在线升级（设置 → 关于）：检查 GitHub 最新正式版，下载本平台安装包，校验签名与 SHA-256 后安装（macOS 替换 .app 后重启；Windows 运行安装程序静默升级；Linux 提示用包管理器或自动替换解压版）。
+  - `Lemi-<版本>-windows-x64-setup.exe`、`Lemi-<版本>-windows-arm64-setup.exe`（Inno Setup，按用户安装、不需要管理员）与免安装版 `Lemi-<版本>-windows-x64-portable.zip`、`Lemi-<版本>-windows-arm64-portable.zip`；
+  - `lemi_<版本>_amd64.deb`、`lemi_<版本>_arm64.deb`、`lemi-<版本>.x86_64.rpm`、`lemi-<版本>.aarch64.rpm`、`Lemi-<版本>-linux-x64-portable.tar.gz`、`Lemi-<版本>-linux-arm64-portable.tar.gz`。
+  - 解压版带 `-portable`：同一个 Release 里服务器版的 `lemi-<版本>-windows-arm64.zip`、`lemi-<版本>-linux-arm64.tar.gz` 与它们只差大小写，在不区分大小写的文件系统（macOS、Windows）上会互相覆盖；服务器版的名字不能改（已安装的服务器在线升级按它找包）。
+  - 预发布版本（`0.3.0-beta.1`）的 deb / rpm：包里的版本写成 `0.3.0~beta.1`（排在正式版之前），GitHub 会改写文件名里的 `~`，所以发布的文件名用 `.`：`lemi_0.3.0.beta.1_amd64.deb`、`lemi-0.3.0.beta.1.x86_64.rpm`（发布任务改名；`build-linux.sh` 本机出的仍是 `~`）。
+- 这些文件都进 `SHA256SUMS`（与服务器版的包同一份清单）并由 `SHA256SUMS.sig` 签名。CI（`.github/workflows/build.yml` 的 `client-macos`、`client-windows`、`client-linux` 任务）在推 main、PR 时同样构建三端并跑自测，自测截图与 `report.json` 上传为构建产物，`report.json` 有失败项即失败（`lemi-desktop/scripts/check-selftest.sh`）；安装包的文件名与布局由 `lemi-desktop/scripts/check-client-packages.sh` 核对。客户端在线升级（设置 → 关于）：检查 GitHub 最新正式版，下载本平台安装包，校验签名与 SHA-256 后安装（macOS 替换 .app 后重启；Windows 运行安装程序静默升级；Linux 提示用包管理器或自动替换解压版），协议与流程见 §11.4。
+- 安装包的布局（在线升级依赖）：DMG 卷里是 `Lemi.app`（另有「应用程序」的链接）；`.zip` 与 `.tar.gz` 里是一层同名目录（也可以没有），其中有界面程序（`Lemi.exe` / `Lemi`）与核心（`lemi-core.exe` / `lemi-core`），只放普通文件与目录（不放链接）。
+
+### 11.4 客户端在线升级
+
+| 方法 | 参数 | 返回 |
+|---|---|---|
+| `update.check` | `{refresh?}` | `{current, latest, newer, notes, url, published_at, asset, can_install, reason, action, install_kind, checked_at, error, downloaded}` |
+| `update.download` | `{op?}` | `{path, version, size, sha256}`；进行中发 `file.progress`，可用 `cancel` 取消 |
+| `update.apply` | `{path, pid?}` | `{action: "quit", version, helper}` 或 `{action: "manual", version, path, command, message}` |
+
+- 版本来源同服务器版的在线升级（`internal/selfupdate`）：GitHub 版本列表里 `v*` 标签中版本号最大的正式版（草稿、预发布、`tools-*` 不算），发布签名用编进程序的 Ed25519 公钥验证。不接受降级与同版本。
+- `update.check`：
+  - 返回字段：`current` 当前版本；`latest` 最新正式版（还没查到为空）；`newer` 是否比当前新；`notes`（发布说明，Markdown，可用 `md.parse` 显示）、`url`（发布页）、`published_at`（Unix 毫秒）；`asset: {name, size}` 本机该用的安装包（没有时为 null）；`can_install` 能否在线安装、不能时 `reason` 是原因（已是最新、没有本平台的包、缺签名清单、开发版、没有写权限等）；`action` 为 `restart`（自动替换后重新打开）或 `manual`（deb / rpm：下载校验后给出命令）；`checked_at` 上次联网查询（Unix 毫秒，0 为没查过）；`error` 上次查询失败的原因；`downloaded` 已下载并校验过的安装包路径（可以直接 `update.apply`）。
+  - 联网规则：`refresh: true`（用户点「检查更新」）联网查询，距上次查询不到 1 分钟时直接用上次的结果，查询失败回 `update_failed`。不带 `refresh`（界面启动时、打开「关于」时的自动检查）：设置 `check_update` 关着时不联网，只回上次的结果；开着时上次查询超过 6 小时才再查，失败不报错（结果的 `error` 带原因）。
+- 安装包与安装方式（`install_kind` 由界面在 `core.hello` 里报告；平台、架构、安装位置由核心判断：安装方式必须与系统相符，安装位置按核心程序所在的位置推出，§2.2）：
+
+| install_kind | 安装包 | 安装办法 |
+|---|---|---|
+| `app_bundle` | `Lemi-<版本>-macos-universal.dmg` | 替换 Lemi.app 后重新打开 |
+| `installer` | `Lemi-<版本>-windows-<x64\|arm64>-setup.exe` | 静默运行安装程序后重新打开 |
+| `portable` | `Lemi-<版本>-windows-<x64\|arm64>-portable.zip` | 整个程序目录换成新版本后重新打开 |
+| `tarball` | `Lemi-<版本>-linux-<x64\|arm64>-portable.tar.gz` | 整个程序目录换成新版本后重新打开 |
+| `deb` / `rpm` | `lemi_<版本>_<amd64\|arm64>.deb` / `lemi-<版本>.<x86_64\|aarch64>.rpm` | 下载校验后给出包管理器命令（`action: manual`） |
+
+- `update.download`：先下载 `SHA256SUMS` 与 `SHA256SUMS.sig` 验签，清单里必须有这个安装包；再下载安装包到 `<数据目录>/update/`、边下边算 SHA-256，与清单一致才保留（写 `verified.json` 记下版本与哈希）。签名无效、清单里没有、哈希不一致都回 `update_bad_signature` 并删掉文件；取消、网络失败不留半截文件。同一个包已经下载并校验过时直接返回。只接受 HTTPS 下载地址。
+- `update.apply`（只在用户点「安装并重启」时调用，核心从不自己调用）：
+  - 只接受 `update.download` 下载的那个文件（`path` 必须一致），再算一遍 SHA-256，并再次检查版本更新、安装方式与安装包对得上。
+  - deb / rpm：回 `{action: "manual", command, message}`，`command` 用这台电脑上有的包管理器安装刚下载的包（例如 `sudo apt install '<路径>'`、`sudo dnf install '<路径>'`），界面显示命令与「复制命令」按钮，不退出。
+  - 其他：核心把自己拷到 `<数据目录>/update/helper-*/` 作为替换程序（Windows 上运行中的 `lemi-core.exe` 不能被覆盖），以独立进程启动 `lemi-core desktop-update --data … --kind … --package … --sha256 … --version … --target … --wait-pid <界面> --wait-pid <核心> --relaunch …`（Unix 新会话、Windows 脱离控制台与作业对象），回 `{action: "quit", helper: [命令行]}`。替换程序已由核心启动，`helper` 只用于诊断，界面不要再启动它（同一时间只会有一个替换程序运行，多启动的会直接退出）。界面收到后立即退出（不再弹「确认退出」，确认要在调用 `update.apply` 之前做），核心随之正常退出。`pid` 是界面进程号，不传时用核心的父进程。
+- 替换程序（`lemi-core desktop-update`，日志 `<数据目录>/logs/update.log`）：等界面与核心进程退出（最多 10 分钟，超时则不安装也不重新打开）→ 再核对安装包的 SHA-256、拒绝降级与同版本 → 按安装方式安装 → 写结果到 `<数据目录>/update/last.json` → 重新打开 Lemi（成功是新版本，失败是原来的版本）→ 删掉自己。
+  - macOS：`hdiutil attach -nobrowse -readonly` 挂到临时目录（不出现在 Finder 与桌面）→ `ditto` 拷出 `Lemi.app` 到当前 .app 同一卷上的临时目录 → `codesign --verify --deep --strict -R=<当前 .app 的签名要求>`：签名完整且与当前程序是同一签名身份（正式版是「标识符 + 证书」，所以必须由同一张证书签名；临时签名的开发版只有一模一样的程序才满足，等于不能升级），先验签名再运行里面的任何程序 → 运行新核心的 `version` 确认能运行、版本对得上 → `renamex_np(RENAME_SWAP)` 与当前 .app 原子交换（文件系统不支持时先移开再放入，失败改回）→ 卸载 DMG → `open` 重新打开。
+  - Windows 安装程序：`setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /SP- /LOG=<数据目录>\logs\update-setup.log`，退出码 0 才算成功，然后启动 `Lemi.exe`。
+  - 解压版（`portable` / `tarball`）：解压到程序目录旁边的临时目录（只接受普通文件与目录，拒绝链接、绝对路径与 `..`），检查界面程序与核心都在、运行新核心的 `version`，然后整目录交换（Linux 用 `renameat2(RENAME_EXCHANGE)`，其他先移开再放入，失败改回）。
+  - 任何一步失败都保留原来的程序；`last.json` 记下原因，核心下次启动时在 `core.hello` 里带回 `update_error`；成功带回 `updated`。失败时安装包留着，可以直接重试。
+- 核心启动时清理 `update/`：读走 `last.json`，删掉用过的替换程序、没下完的文件、不比当前新的安装包。
+- 界面要做的事（设置 → 关于，三端一致）：
+  - 显示当前版本；`check_update` 开着时，启动后与打开「关于」时调 `update.check {}`；「检查更新」按钮调 `update.check {refresh: true}`（`update_failed` 显示「检查更新失败：原因」）。
+  - 有新版本（`newer`）时显示版本号、发布时间、更新内容（`notes`）与「在浏览器中查看」（`url`）；`can_install` 为 false 时显示 `reason`，只给「在浏览器中查看」。
+  - 「下载」：`update.download {op}`，用 `file.progress` 显示进度，可取消；`update_bad_signature` 显示醒目的校验失败提示。`downloaded` 不为空时跳过下载。
+  - 下载好后：`action` 为 `restart` 时显示「安装并重启」，点了先做退出前的确认（未保存的脚本等），再调 `update.apply {path, pid}`，收到 `quit` 立即退出；为 `manual` 时调 `update.apply` 后显示命令、「复制命令」。
+  - `core.hello` 带 `updated` 时提示「已更新到 x」，带 `update_error` 时提示「上次更新没有完成：原因」。
+  - 文案用 `client.update.*`（desktop.<lang>.json）。
+- 已知限制：macOS 13 起「隐私与安全性 → App 管理」可能拦下替换程序改动「应用程序」里的 Lemi.app（没有 Team ID 的自签名证书是否算同一开发者要真机确认），被拦时更新失败、原程序不动，`update_error` 带原因；签名证书换了以后签名要求不再满足，需要手动更新一次；从下载位置或 DMG 里直接运行时（macOS 隔离）不能在线升级，`reason` 提示先拖进「应用程序」。
 
 ## 12. 分期
 

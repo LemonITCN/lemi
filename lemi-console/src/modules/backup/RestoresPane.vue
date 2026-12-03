@@ -41,7 +41,8 @@ function mapText(m: Record<string, string> | null) {
   if (!m) return ''
   return Object.entries(m).map(([a, b]) => (a === b ? a : `${a} → ${b}`)).join(', ')
 }
-const methodLabel = (m: string) => ({ mysql: t('backup.restore.methodMysql'), lemi: t('backup.restore.methodLemi'), sqlite_file: t('backup.restore.methodFile') } as Record<string, string>)[m] || m
+const methodLabel = (m: string) => ({ mysql: t('backup.restore.methodMysql'), psql: t('backup.restore.methodPsql'), lemi: t('backup.restore.methodLemi'),
+  sqlite_file: t('backup.restore.methodFile') } as Record<string, string>)[m] || m
 async function cancel(id: string) {
   try { await api.post(`/workspaces/${session.current?.id}/backups/tasks/${id}/cancel`) } catch (e) { toast.error(errorText(e)) }
 }

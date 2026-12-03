@@ -8,8 +8,16 @@
 //     偏移是 JS 字符串下标（UTF-16），text.slice(start, end) === 语句文本。下面的 splitLines / splitBlocks / splitByLead / pickAt 可直接用。
 //   - format：可选，没有时控制台不显示格式化按钮；可以是异步的（按需加载格式化库）。
 //   - sql：是 SQL 语言时为 true（生产库危险语句确认只对 SQL 做）。
+//   - danger：可选，返回一条语句需要用户确认的原因（例如删除索引、清空库），空串表示不需要；控制台在任何环境执行前都先确认。
 //   - browseTemplate：可选，表格页「在控制台打开」生成的查询（例如 db.<集合>.find(<过滤器>)），没有时打开空白控制台。
+//   - docView：可选，控制台里文档类结果默认的视图（table | json | tree），没有时为表格。
+// 驱动特有的界面用 registerDriverUI 登记（结构页、对象树菜单与动作、表格 / 控制台结果的行菜单），见文件末尾。
+import { defineAsyncComponent, type Component } from 'vue'
 import type { Extension } from '@codemirror/state'
+import type { MenuItem } from '@/components/ui/Menu.vue'
+import type { Conn } from '@/stores/conns'
+import type { ActionField, LevelRef, NavNode } from '@/lib/nav'
+import type { Cell } from '@/lib/meta'
 
 export interface Statement {
   text: string
@@ -34,8 +42,12 @@ export interface LanguageSpec {
   example?: string
   /** SQL 语言 */
   sql?: boolean
+  /** 需要用户确认才执行的语句：返回原因（显示在确认框里），不需要时返回空串 */
+  danger?: (stmt: string) => string
   /** 表格页「在控制台打开」的查询模板（filter 是表格页当前的筛选条件，按该模型的写法） */
   browseTemplate?: (table: string, filter: string) => string
+  /** 控制台里文档类结果默认的视图（标签页记住的选择优先） */
+  docView?: 'table' | 'json' | 'tree'
 }
 
 const langs = new Map<string, LanguageSpec>()
@@ -182,4 +194,75 @@ export function pickAt(list: Statement[], src: string, cursor: number): Statemen
     if (between.includes('\n') && src.slice(cursor, next.start).trim() === '') return next
   }
   return best
+}
+
+// ---------- 驱动特有的界面 ----------
+
+/** 对象树节点菜单与动作的上下文（非关系库节点）。 */
+export interface DriverNodeContext {
+  conn: Conn
+  node: NavNode
+  /** 节点所在的层 */
+  level?: LevelRef
+  /** 用户能写这个连接（不是只读连接、也不是只读成员） */
+  canWrite: boolean
+  /** 用户是连接管理者 */
+  canManage: boolean
+  /** 动作完成后刷新节点所在的层与节点的下一层 */
+  refresh: () => void
+}
+
+/** 表格页与控制台结果的行菜单上下文。 */
+export interface DriverRowContext {
+  conn: Conn
+  db: string
+  table: string
+  catalog?: string
+  /** 这一行：列名 → 单元格（原始值，不含未提交的修改） */
+  row: Record<string, Cell>
+  /** 定位这一行的键列（结果的 editable.key） */
+  keyCols: string[]
+  /** 结果可以编辑（用户有写权限、会话不是只读） */
+  editable: boolean
+  /** 修改提交后重新加载结果 */
+  reload: () => void
+}
+
+export interface DriverUI {
+  /** 结构标签的页面（替换通用的只读结构页），props 与结构标签相同：{ tab, active } */
+  structure?: () => Promise<{ default: Component }>
+  /** 非关系库节点右键菜单的追加项（插在危险操作之前） */
+  menu?: (ctx: DriverNodeContext) => MenuItem[]
+  /** 接管动作词表里的动作（例如 new_index 用驱动自己的对话框代替通用的参数表单） */
+  actions?: Record<string, (ctx: DriverNodeContext) => void>
+  /** 表格与控制台结果行菜单的追加项 */
+  rowMenu?: (ctx: DriverRowContext) => MenuItem[]
+  /** 通用管理动作对话框的参数表单（返回 undefined 时用通用的 actionFields；要整个换掉对话框用 actions） */
+  actionFields?: (action: string, node: NavNode) => ActionField[] | undefined
+}
+
+const driverUIs = new Map<string, DriverUI>()
+const structureComps = new Map<string, Component>()
+
+/** 登记一个驱动的界面扩展（同一驱动后登记的覆盖先登记的）。 */
+export function registerDriverUI(driverId: string, ui: DriverUI) {
+  driverUIs.set(driverId, ui)
+  structureComps.delete(driverId)
+}
+
+/** 取驱动的界面扩展；没有登记时返回 undefined。 */
+export function driverUI(driverId: string | undefined): DriverUI | undefined {
+  return driverId ? driverUIs.get(driverId) : undefined
+}
+
+/** 驱动登记的结构页（异步组件，按驱动缓存，连接列表刷新时不会重新挂载）。 */
+export function driverStructure(driverId: string | undefined): Component | undefined {
+  const loader = driverUI(driverId)?.structure
+  if (!driverId || !loader) return undefined
+  let c = structureComps.get(driverId)
+  if (!c) {
+    c = defineAsyncComponent(loader)
+    structureComps.set(driverId, c)
+  }
+  return c
 }

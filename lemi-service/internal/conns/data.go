@@ -345,8 +345,12 @@ func literal(sc driver.SQLConn, v any) string {
 	case nil:
 		return "NULL"
 	case []byte:
-		if sc.Dialect() == "sqlite" {
+		switch sc.Dialect() {
+		case "sqlite":
 			return "X'" + hex.EncodeToString(x) + "'"
+		case "postgres":
+			// bytea 的十六进制输入格式（standard_conforming_strings 为 on，反斜杠不转义）
+			return `'\x` + hex.EncodeToString(x) + "'"
 		}
 		if len(x) == 0 {
 			return "''"

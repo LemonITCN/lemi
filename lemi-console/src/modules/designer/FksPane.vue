@@ -10,7 +10,7 @@ import { fetchTable } from '@/lib/meta'
 import { errorText } from '@/i18n'
 import { FK_ACTIONS, newFk, type Draft, type FkDraft } from './design'
 
-const props = defineProps<{ draft: Draft; dialect: Dialect; mobile: boolean; connId: string; database: string; origTable: string; tables: string[] }>()
+const props = defineProps<{ draft: Draft; dialect: Dialect; mobile: boolean; connId: string; database: string; origTable: string; tables: string[]; catalog?: string }>()
 
 const isMy = computed(() => props.dialect === 'mysql')
 const colNames = computed(() => props.draft.cols.map((c) => c.name).filter(Boolean))
@@ -36,7 +36,7 @@ async function ensureRef(f: FkDraft) {
   if (refCols[k] && !refCols[k].error) return
   refCols[k] = { cols: [], pk: [], loading: true }
   try {
-    const t = await fetchTable(props.connId, f.ref_database || props.database, f.ref_table)
+    const t = await fetchTable(props.connId, f.ref_database || props.database, f.ref_table, props.catalog)
     refCols[k] = { cols: t.columns.map((c) => c.name), pk: (t.indexes || []).find((x) => x.primary)?.columns || [] }
   } catch (e) {
     refCols[k] = { cols: [], pk: [], error: errorText(e) }

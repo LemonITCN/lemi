@@ -7,7 +7,7 @@ import { HighlightStyle, syntaxHighlighting, indentOnInput, bracketMatching, fol
 import { history, historyKeymap, defaultKeymap, indentWithTab } from '@codemirror/commands'
 import { closeBrackets, closeBracketsKeymap, autocompletion, completionKeymap } from '@codemirror/autocomplete'
 import { highlightSelectionMatches, searchKeymap } from '@codemirror/search'
-import { sql, MySQL, SQLite, type SQLNamespace } from '@codemirror/lang-sql'
+import { sql, MySQL, SQLite, PostgreSQL, type SQLNamespace } from '@codemirror/lang-sql'
 import { tags as t } from '@lezer/highlight'
 import type { Dialect } from '@/lib/sql'
 import './cm.css'
@@ -56,7 +56,8 @@ export const lemiHighlight = HighlightStyle.define([
 
 /** SQL 语言扩展；schema 为 { 表: [列] }（来自结构快照），用于补全表、列与别名。 */
 export function sqlLang(dialect: Dialect, schema?: SQLNamespace, defaultTable?: string): Extension {
-  return sql({ dialect: dialect === 'sqlite' ? SQLite : MySQL, schema, defaultTable, upperCaseKeywords: true })
+  const d = dialect === 'sqlite' ? SQLite : dialect === 'postgres' ? PostgreSQL : MySQL
+  return sql({ dialect: d, schema, defaultTable, upperCaseKeywords: true })
 }
 
 /** 完整编辑器的通用扩展（不含语言）。 */

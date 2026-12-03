@@ -159,9 +159,10 @@ export function groupKey(n: NavNode): string {
 
 // ---------- 动作词表 ----------
 
-/** 右键菜单的分组与顺序（组间加分隔线）；不在这里的词（含关系库专用的 ddl、erd、dump、run_sql_file）忽略。 */
+/** 右键菜单的分组与顺序（组间加分隔线）；不在这里的词（关系库专用的 erd、dump、run_sql_file）忽略。
+ *  ddl 只出现在 PostgreSQL 另有的对象（物化视图、分区、序列、类型、扩展）上，关系库旧有的对象菜单由各模块登记。 */
 export const ACTION_GROUPS: string[][] = [
-  ['data', 'console'],
+  ['data', 'console', 'ddl'],
   ['design', 'indexes', 'mapping', 'settings', 'stats'],
   ['export', 'import'],
   ['new_table', 'new_collection', 'new_key', 'new_index', 'create_database'],
@@ -207,6 +208,10 @@ export interface ActionField {
   options?: string[]
   value?: string
   placeholder?: string
+  /** json 字段：校验是合法 JSON 后按原文传（字段顺序有意义时，例如 MongoDB 的复合索引键） */
+  raw?: boolean
+  /** 标签的词条键（没有时用 explorer.actField.<key>） */
+  label?: string
 }
 
 /**
@@ -245,7 +250,9 @@ export function actionParams(fields: ActionField[], values: Record<string, strin
       if (!Number.isFinite(n)) throw new Error(f.key)
       out[f.key] = n
     } else if (f.type === 'json') {
-      try { out[f.key] = JSON.parse(raw) } catch { throw new Error(f.key) }
+      let v: unknown
+      try { v = JSON.parse(raw) } catch { throw new Error(f.key) }
+      out[f.key] = f.raw ? raw : v
     } else {
       out[f.key] = f.type === 'textarea' ? values[f.key] : raw
     }

@@ -15,12 +15,13 @@ import { dialectOf } from '@/lib/dialect'
 import { formatBytes } from '@/lib/meta'
 import { errorText, i18n } from '@/i18n'
 
-const props = defineProps<{ conn: Conn; database: string; onDone: (v?: boolean) => void }>()
+const props = defineProps<{ conn: Conn; database: string; catalog?: string; onDone: (v?: boolean) => void }>()
 const conns = useConns()
 const toast = useToast()
 const t = i18n.global.t
 const open = ref(true)
-const mysql = computed(() => dialectOf(props.conn) === 'mysql')
+// MySQL 选目标库，PostgreSQL 选目标模式（文件里没有 SET search_path / CREATE SCHEMA 时导入到这个模式）
+const mysql = computed(() => dialectOf(props.conn) === 'mysql' || dialectOf(props.conn) === 'postgres')
 
 const file = ref<File | null>(null)
 const input = ref<HTMLInputElement>()
@@ -36,7 +37,7 @@ let off: (() => void) | null = null
 
 onMounted(async () => {
   if (!mysql.value) return
-  try { dbs.value = (await conns.loadDatabases(props.conn.id)).filter((d) => !d.system).map((d) => d.name) } catch {}
+  try { dbs.value = (await conns.loadDatabases(props.conn.id, false, props.catalog || '')).filter((d) => !d.system).map((d) => d.name) } catch {}
 })
 onBeforeUnmount(() => { off?.(); ctrl?.abort() })
 
@@ -79,6 +80,7 @@ async function run() {
   // 表单字段必须放在文件前面：服务端边读边执行，读到文件部分就开始了
   const fd = new FormData()
   fd.append('db', mysql.value ? target.value : '')
+  if (props.catalog) fd.append('catalog', props.catalog)
   fd.append('continue_on_error', policy.value === 'continue' ? 'true' : 'false')
   fd.append('size', String(file.value.size))
   fd.append('file', file.value, file.value.name)
@@ -99,9 +101,9 @@ async function run() {
     ctrl = null
     phase.value = 'done'
     // 文件可能建了库、表：刷新对象树（不清空缓存，免得已展开的节点闪掉）
-    conns.loadDatabases(props.conn.id, true).catch(() => {})
+    conns.loadDatabases(props.conn.id, true, props.catalog || '').catch(() => {})
     const db = mysql.value ? target.value : props.database
-    if (db) conns.loadObjects(props.conn.id, db, true).catch(() => {})
+    if (db) conns.loadObjects(props.conn.id, db, true, { catalog: props.catalog }).catch(() => {})
   }
 }
 
@@ -145,7 +147,7 @@ function abort() { ctrl?.abort() }
       </div>
       <div v-if="phase === 'running' && prog.table" class="lm-faint cur lm-ellipsis">{{ $t('dataio.currentTable', { t: prog.table }) }}</div>
       <div v-if="phase === 'done' && res && !failMsg" class="meta">
-        <span v-if="['lemi', 'navicat', 'mysqldump'].includes(res.format)" class="lm-badge">{{ $t('dataio.sourceFormat') }} · {{ $t('dataio.formatNames.' + res.format) }}</span>
+        <span v-if="['lemi', 'navicat', 'mysqldump', 'pg_dump'].includes(res.format)" class="lm-badge">{{ $t('dataio.sourceFormat') }} · {{ $t('dataio.formatNames.' + res.format) }}</span>
         <span v-if="!res.complete" class="lm-badge warning">{{ $t('dataio.incomplete') }}</span>
       </div>
       <div v-if="failMsg" class="fail"><Icon name="error" :size="16" /><span>{{ failMsg }}</span></div>

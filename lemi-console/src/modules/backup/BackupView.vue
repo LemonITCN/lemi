@@ -174,7 +174,7 @@ async function onTargetSaved() {
       <Segmented :model-value="section" :options="sections" class="seg" @update:model-value="go" />
       <select v-if="section === 'plans'" :value="connFilter" class="lm-select cf" :aria-label="$t('backup.filterConn')" @change="setFilter({ connection: ($event.target as HTMLSelectElement).value })">
         <option value="">{{ $t('backup.allConns') }}</option>
-        <option v-for="c in conns.list.filter((x) => x.driver === 'mysql' || x.driver === 'sqlite')" :key="c.id" :value="c.id">{{ c.name }}</option>
+        <option v-for="c in conns.list.filter((x) => (conns.driver(x.driver)?.methods?.length || 0) > 0)" :key="c.id" :value="c.id">{{ c.name }}</option>
       </select>
     </div>
 

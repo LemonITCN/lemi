@@ -140,9 +140,17 @@ func TestCopyUpdate(t *testing.T) {
 	cols := []Column{{Name: "id", Kind: "int"}, {Name: "s", Kind: "string"}}
 	rows := [][]any{{"1", "a"}, {"2", nil}}
 	got, _ := Copy(CopyRequest{Format: "update", Columns: cols, Rows: rows, Table: "t", Key: []string{"id"}, KeyRows: [][]any{{"1"}, {"2"}}})
-	want := "UPDATE `t` SET `id` = 1, `s` = 'a' WHERE `id` = '1';\nUPDATE `t` SET `id` = 2, `s` = NULL WHERE `id` = '2';"
+	want := "UPDATE `t` SET `id` = 1, `s` = 'a' WHERE `id` = 1;\nUPDATE `t` SET `id` = 2, `s` = NULL WHERE `id` = 2;"
 	if got != want {
-		t.Fatalf("UPDATE（键值一律按字符串引用，与网页版一致）：\n%s", got)
+		t.Fatalf("UPDATE（键列在所选列里时按它的种类写键值，数值不加引号，与网页版一致）：\n%s", got)
+	}
+	got, _ = Copy(CopyRequest{Format: "update", Columns: cols[1:], Rows: [][]any{{"a"}}, Table: "t", Key: []string{"id"}, KeyRows: [][]any{{"9"}}, KeyColumns: []Column{{Name: "id", Kind: "int"}}})
+	if got != "UPDATE `t` SET `s` = 'a' WHERE `id` = 9;" {
+		t.Fatalf("键列不在所选列里时按 key_columns 的种类：%s", got)
+	}
+	got, _ = Copy(CopyRequest{Format: "update", Columns: cols[1:], Rows: [][]any{{"a"}}, Table: "t", Key: []string{"id"}, KeyRows: [][]any{{"9"}}})
+	if got != "UPDATE `t` SET `s` = 'a' WHERE `id` = '9';" {
+		t.Fatalf("不知道键列种类时按字符串：%s", got)
 	}
 	got, _ = Copy(CopyRequest{Format: "update", Columns: cols, Rows: rows, Table: "t", Key: []string{"id"}})
 	if got != want {

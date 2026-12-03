@@ -510,7 +510,8 @@ function selectedMatrix(): { cols: ResultColumn[]; rows: (Cell | undefined)[][];
 
 async function copy(fmt: CopyFormat = 'tsv') {
   const m = selectedMatrix()
-  const text = copyAs(fmt, m.cols, m.rows, { dialect: props.dialect, table: props.table, keyCols: props.keyCols, keyRows: m.keyRows, docMode: docMode.value })
+  const keyKinds = props.keyCols.map((k) => props.columns.find((c) => (c.origin || c.name) === k)?.kind || 'string')
+  const text = copyAs(fmt, m.cols, m.rows, { dialect: props.dialect, table: props.table, keyCols: props.keyCols, keyRows: m.keyRows, keyKinds, docMode: docMode.value })
   if (await copyText(text)) toast.success(t('grid.copied', { n: m.rows.length }))
 }
 

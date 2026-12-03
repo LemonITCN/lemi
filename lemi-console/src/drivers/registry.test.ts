@@ -21,9 +21,17 @@ describe('语言登记与分派', () => {
     const mysql = languageFor('sql:mysql')
     expect(mysql.sql).toBe(true)
     expect(await mysql.format!('select a from t where b = 1')).toMatch(/^SELECT\s+a\s+FROM\s+t\s+WHERE\s+b = 1$/)
-    for (const l of ['sql:postgres', 'mongo', 'redis', 'es']) expect(languageFor(l).format, l).toBeUndefined()
+    for (const l of ['redis']) expect(languageFor(l).format, l).toBeUndefined()
     expect(languageFor('mongo').sql).toBeFalsy()
-    expect(languageFor('sql:postgres').sql).toBe(true)
+    const pg = languageFor('sql:postgres')
+    expect(pg.sql).toBe(true)
+    expect(await pg.format!('select a from "T" where b = 1')).toMatch(/^SELECT\s+a\s+FROM\s+"T"\s+WHERE\s+b = 1$/)
+  })
+
+  it('PostgreSQL 按服务端的规则切分（美元引号、E 字符串、嵌套注释）', () => {
+    const pg = languageFor('sql:postgres')
+    expect(texts(pg.split("SELECT $f$a;b$f$; SELECT E'x\\';y'; /* a /* b; */ c; */ SELECT 3"))).toEqual(["SELECT $f$a;b$f$", "SELECT E'x\\';y'", 'SELECT 3'])
+    expect(pg.browseTemplate!('Users', 'id > 1')).toBe('SELECT * FROM "Users" WHERE id > 1 LIMIT 100;')
   })
 
   it('语言扩展可以带结构快照', () => {

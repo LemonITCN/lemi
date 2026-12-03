@@ -46,6 +46,9 @@ type CopyRequest struct {
 	Key []string `json:"key,omitempty"`
 	// KeyRows 是每行的键值，与 Rows 一一对应；没给时若键列在 Columns 里就从 Rows 取
 	KeyRows [][]any `json:"key_rows,omitempty"`
+	// KeyColumns 是键列的描述（与 Key 一一对应，至少带 kind），决定 UPDATE 条件里键值写不写引号；
+	// 没给时键列在 Columns 里就用它的 kind，否则按字符串
+	KeyColumns []Column `json:"key_columns,omitempty"`
 }
 
 // Dialect 是 SQL 方言。
@@ -315,7 +318,7 @@ func Copy(req CopyRequest) (string, error) {
 					if k < len(kr) {
 						kv = kr[k]
 					}
-					conds[k] = QuoteIdent(name, d) + " = " + sqlLit(kv, "string", d)
+					conds[k] = QuoteIdent(name, d) + " = " + sqlLit(kv, keyKind(req, names, k, name), d)
 				}
 				where = strings.Join(conds, " AND ")
 			}
@@ -343,6 +346,19 @@ func Copy(req CopyRequest) (string, error) {
 		return strings.Join(parts, " OR "), nil
 	}
 	return "", apperr.Bad("不支持的复制格式 %q（可用：tsv、csv、json、insert、update、markdown、where）", req.Format)
+}
+
+// keyKind 键列的种类：优先 KeyColumns，其次所选列里的同名列，都没有按字符串（加引号最安全）。
+func keyKind(req CopyRequest, names []string, k int, name string) string {
+	if k < len(req.KeyColumns) && req.KeyColumns[k].Kind != "" {
+		return req.KeyColumns[k].Kind
+	}
+	for j, n := range names {
+		if n == name && j < len(req.Columns) && req.Columns[j].Kind != "" {
+			return req.Columns[j].Kind
+		}
+	}
+	return "string"
 }
 
 // keyRowsFromRows 在键列都在所选列里时，从行里取出键值。

@@ -22,7 +22,8 @@ import { compactJSON } from '@/lib/cells'
 import { confirmDialog } from '@/lib/confirm'
 import { registerTabState, unregisterTabState } from '@/stores/tabstate'
 import { errorText, i18n } from '@/i18n'
-import { languageFor } from '@/drivers'
+import { driverUI, languageFor } from '@/drivers'
+import type { MenuItem } from '@/components/ui/Menu.vue'
 import { mergeFilter, plainText } from '@/modules/grid/model'
 import { openExport, openImport } from '@/modules/dataio/open'
 import { openDesigner } from '@/modules/designer'
@@ -222,6 +223,16 @@ async function loadFull(r: number, c: number): Promise<Cell> {
   return v.value
 }
 
+/** 驱动的行菜单（例如 ES 的整篇文档编辑），非关系库才有 */
+function rowMenu(row: number): MenuItem[] {
+  const r = result.value
+  const hook = conn.value ? driverUI(conn.value.driver)?.rowMenu : undefined
+  if (!hook || !r?.rows || row >= r.rows.length) return []
+  const cells = Object.fromEntries((r.columns || []).map((c, i) => [c.name, r.rows![row][i]]))
+  return hook({ conn: conn.value!, db: db.value, table: table.value, catalog: catalog.value || undefined, row: cells, keyCols: keyCols.value,
+    editable: editable.value, reload: () => { load({ keepOffset: true }) } })
+}
+
 function openConsole() {
   const c = conn.value
   if (!c) return
@@ -347,7 +358,7 @@ function onFilterKey(e: KeyboardEvent) {
       <div v-if="error" class="err"><Icon name="error" :size="16" /><span>{{ error }}</span></div>
       <DataGrid v-else-if="result" ref="grid" :columns="result.columns || []" :rows="result.rows || []" :editable="editable" :dialect="dialect" :table="table"
         :key-cols="keyCols" :readonly-cols="readonlyCols" :nullable="nullable" :enums="enums" :sort="sort" :row-offset="offset" :load-full="loadFull"
-        :model="model" :sortable="model !== 'keyvalue'"
+        :model="model" :sortable="model !== 'keyvalue'" :extra-menu="relational ? undefined : rowMenu"
         @sort="onSort" @filter="onFilter" @submit="apply(false)" @changed="(n: number) => (changes = n)" />
       <div v-if="loading" class="loading"><span class="spin" /></div>
     </div>

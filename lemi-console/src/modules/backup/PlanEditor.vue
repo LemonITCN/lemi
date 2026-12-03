@@ -15,7 +15,9 @@ import { api } from '@/api/client'
 import { useSession } from '@/stores/session'
 import { useConns } from '@/stores/conns'
 import { useToast } from '@/stores/toast'
-import { errorText, i18n } from '@/i18n'
+import { errorText, i18n, isZh } from '@/i18n'
+import { isRelational } from '@/lib/dialect'
+import { ROOT_LEVEL } from '@/lib/nav'
 import type { Plan, Retention, Target } from './api'
 
 const open = defineModel<boolean>('open', { default: false })
@@ -49,6 +51,11 @@ const afterBackup = ref(false)
 const verifySpec = ref<Spec>({ kind: 'manual', time: '04:00', weekdays: [0], day: 1, minute: 0, cron: '0 4 * * 0', timezone: '' })
 const verifyConn = ref('')
 const verifyConnOrig = ref('')
+/** GET /backups/methods：计划能否选库（MySQL、PostgreSQL 的模式）、校验是否需要校验连接（SQLite 不需要） */
+const selectDbs = ref(false)
+const needVerifyConn = ref(false)
+/** 其他驱动的校验连接（驱动 ID → 连接 ID）；MySQL 仍用 verify_connection_id */
+const verifyConns = ref<Record<string, string>>({})
 const notifyOk = ref<string[]>([])
 const notifyFail = ref<string[]>([])
 const enabled = ref(true)
@@ -56,8 +63,22 @@ const busy = ref(false)
 
 const conn = computed(() => conns.byId[connId.value])
 const isMySQL = computed(() => conn.value?.driver === 'mysql')
-const choices = computed(() => conns.list.filter((c) => c.driver === 'mysql' || c.driver === 'sqlite'))
-const mysqlConns = computed(() => conns.list.filter((c) => c.driver === 'mysql' && !c.read_only))
+/** 备份方式说明：有驱动专用的词条（methodHelp.<方式>_<驱动>）时用它 */
+const methodHelp = (id: string) => {
+  const k = `backup.methodHelp.${id}_${conn.value?.driver || ''}`
+  return i18n.global.te(k) ? t(k) : t('backup.methodHelp.' + id)
+}
+/** 校验连接的说明（按驱动） */
+const verifyConnHelp = computed(() => isMySQL.value ? t('backup.form.verifyConnHelp') : conn.value?.driver === 'mongodb' ? t('backup.form.verifyConnHelpMongo') : t('backup.form.verifyConnHelpPg'))
+// 有备份方式的驱动（驱动描述的 methods）才能建计划
+const choices = computed(() => conns.list.filter((c) => (conns.driver(c.driver)?.methods?.length || 0) > 0))
+/** 校验连接的候选：同类型、非只读的连接 */
+const verifyChoices = computed(() => conns.list.filter((c) => c.driver === conn.value?.driver && !c.read_only))
+/** 「库」在这个驱动里的叫法（PostgreSQL 为模式） */
+const dbWord = computed(() => {
+  const d = conn.value ? conns.driver(conn.value.driver) : undefined
+  return (isZh() ? d?.levels?.db : d?.levels_en?.db) || ''
+})
 const canSetVerifyConn = computed(() => session.atLeast('admin'))
 
 watch(open, async (o) => {
@@ -85,6 +106,7 @@ watch(open, async (o) => {
   try {
     await conns.load()
     const s = await api.get(`/workspaces/${session.current?.id}/backups/settings`)
+    verifyConns.value = { ...(s.verify_connections || {}) }
     verifyConn.value = verifyConnOrig.value = s.verify_connection_id || ''
   } catch (e) { toast.error(errorText(e)) }
   if (!connId.value && choices.value.length === 1) connId.value = choices.value[0].id
@@ -102,13 +124,23 @@ async function loadConnInfo(changed = false) {
   try {
     const r = await api.get(`/workspaces/${session.current?.id}/backups/methods?connection=${connId.value}`)
     methods.value = r.methods || []
+    selectDbs.value = !!r.select_databases
+    needVerifyConn.value = !!r.verify_connection
     if (!method.value) method.value = (methods.value.find((m) => m.default && m.available) || methods.value.find((m) => m.available))?.id || ''
+    // 校验连接：MySQL 用旧字段，其他驱动按驱动取
+    if (!isMySQL.value && conn.value) verifyConn.value = verifyConnOrig.value = verifyConns.value[conn.value.driver] || ''
   } catch (e) { toast.error(errorText(e)) } finally { methodsLoading.value = false }
-  if (isMySQL.value) {
+  if (selectDbs.value) {
     dbsLoading.value = true
     try {
-      const list = await conns.loadDatabases(connId.value)
-      dbChoices.value = list.filter((d) => !d.system).map((d) => d.name)
+      if (isRelational(conn.value)) {
+        const list = await conns.loadDatabases(connId.value)
+        dbChoices.value = list.filter((d) => !d.system).map((d) => d.name)
+      } else {
+        // 非关系库没有 /databases：按对象树根层的库
+        const lv = await conns.loadNav(connId.value, ROOT_LEVEL)
+        dbChoices.value = lv.nodes.filter((n) => n.kind === 'database' && !n.system).map((n) => n.ref?.db || n.name)
+      }
     } catch (e) { toast.error(errorText(e)) } finally { dbsLoading.value = false }
   }
 }
@@ -126,21 +158,27 @@ const passError = computed(() => {
   return ''
 })
 const valid = computed(() => name.value.trim() && connId.value && method.value && methodInfo.value?.available !== false && targets.value.length
-  && (allDbs.value || !isMySQL.value || dbs.value.length) && !passError.value)
+  && (allDbs.value || !selectDbs.value || dbs.value.length) && !passError.value)
 
 async function save() {
   const ws = session.current?.id
   if (!ws) return
   busy.value = true
   try {
-    if (isMySQL.value && canSetVerifyConn.value && verifyConn.value !== verifyConnOrig.value) {
-      await api.put(`/workspaces/${ws}/backups/settings`, { verify_connection_id: verifyConn.value })
+    if (needVerifyConn.value && canSetVerifyConn.value && verifyConn.value !== verifyConnOrig.value && conn.value) {
+      if (isMySQL.value) await api.put(`/workspaces/${ws}/backups/settings`, { verify_connection_id: verifyConn.value })
+      else {
+        const vc = { ...verifyConns.value, [conn.value.driver]: verifyConn.value }
+        if (!verifyConn.value) delete vc[conn.value.driver]
+        await api.put(`/workspaces/${ws}/backups/settings`, { verify_connections: vc })
+        verifyConns.value = vc
+      }
       verifyConnOrig.value = verifyConn.value
     }
     const vs = verifySpec.value.kind === 'manual' ? null : cleanSpec(verifySpec.value)
     const body: Record<string, any> = {
       connection_id: connId.value, name: name.value.trim(), enabled: enabled.value, method: method.value,
-      databases: isMySQL.value && !allDbs.value ? dbs.value : [], compression: compression.value,
+      databases: selectDbs.value && !allDbs.value ? dbs.value : [], compression: compression.value,
       compression_level: compression.value === 'none' ? 0 : Number(level.value), encrypt: encrypt.value,
       targets: targets.value, schedule: cleanSpec(spec.value), retention: cleanRetention(retention.value),
       verify: { after_backup: afterBackup.value, schedule: vs }, notify_success: notifyOk.value, notify_failure: notifyFail.value,
@@ -191,7 +229,7 @@ const gfsKeys = ['hourly', 'daily', 'weekly', 'monthly', 'yearly'] as const
           <div class="methods">
             <button v-for="m in methods" :key="m.id" type="button" class="method" :class="{ on: method === m.id, off: !m.available }" :disabled="!m.available" @click="method = m.id">
               <span class="mh"><span class="radio" />{{ $t('backup.method.' + m.id) }}<span v-if="!m.available" class="lm-badge">{{ $t('backup.unavailable') }}</span></span>
-              <span class="md">{{ m.available ? $t('backup.methodHelp.' + m.id) : m.reason }}</span>
+              <span class="md">{{ m.available ? methodHelp(m.id) : m.reason }}</span>
               <span v-for="w in m.warnings || []" :key="w" class="mw"><Icon name="warning" :size="12" />{{ w }}</span>
             </button>
           </div>
@@ -199,11 +237,11 @@ const gfsKeys = ['hourly', 'daily', 'weekly', 'monthly', 'yearly'] as const
 
         <section>
           <h4>{{ $t('backup.form.scope') }}</h4>
-          <div v-if="!isMySQL" class="lm-muted small">{{ $t('backup.form.sqliteScope') }}</div>
+          <div v-if="!selectDbs" class="lm-muted small">{{ $t('backup.form.sqliteScope') }}</div>
           <template v-else>
             <div class="seg2">
-              <label><input v-model="allDbs" type="radio" :value="true" />{{ $t('backup.form.allDbs') }}</label>
-              <label><input v-model="allDbs" type="radio" :value="false" />{{ $t('backup.form.someDbs') }}</label>
+              <label><input v-model="allDbs" type="radio" :value="true" />{{ isMySQL || !dbWord ? $t('backup.form.allDbs') : $t('backup.form.allOf', { what: dbWord }) }}</label>
+              <label><input v-model="allDbs" type="radio" :value="false" />{{ isMySQL || !dbWord ? $t('backup.form.someDbs') : $t('backup.form.someOf', { what: dbWord }) }}</label>
             </div>
             <div v-if="!allDbs" class="dbs">
               <div v-if="dbsLoading" class="lm-muted small">{{ $t('backup.form.loadingDbs') }}</div>
@@ -273,11 +311,11 @@ const gfsKeys = ['hourly', 'daily', 'weekly', 'monthly', 'yearly'] as const
             <span class="lm-label">{{ $t('backup.form.verifySchedule') }}</span>
             <ScheduleFields v-model="verifySpec" :kinds="['manual', 'daily', 'weekly', 'monthly']" :manual-label="$t('backup.verifySched.none')" />
           </div>
-          <div v-if="isMySQL" class="lm-field mt narrow">
-            <span class="lm-label">{{ $t('backup.form.verifyConn') }}<InfoTip :width="320" :text="$t('backup.form.verifyConnHelp')" /></span>
+          <div v-if="needVerifyConn" class="lm-field mt narrow">
+            <span class="lm-label">{{ $t('backup.form.verifyConn') }}<InfoTip :width="320" :text="verifyConnHelp" /></span>
             <select v-model="verifyConn" class="lm-select" :disabled="!canSetVerifyConn" :title="canSetVerifyConn ? '' : $t('backup.form.verifyConnAdminOnly')">
               <option value="">{{ $t('backup.form.verifyConnNone') }}</option>
-              <option v-for="c in mysqlConns" :key="c.id" :value="c.id">{{ c.name }}</option>
+              <option v-for="c in verifyChoices" :key="c.id" :value="c.id">{{ c.name }}</option>
             </select>
           </div>
           <p v-else class="lm-muted small mt">{{ $t('backup.form.sqliteVerify') }}</p>

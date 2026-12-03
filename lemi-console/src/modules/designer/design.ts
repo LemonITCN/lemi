@@ -27,6 +27,9 @@ export interface ColDraft {
   generated: string
   generation_expr: string
   extra: string
+  /** PostgreSQL：identity 方式（by default / always）；改类型时的 USING 表达式（空 = "列"::新类型） */
+  identity: string
+  using: string
 }
 
 export type IdxKind = 'index' | 'unique' | 'fulltext' | 'spatial'
@@ -70,7 +73,12 @@ export interface OptsDraft {
   charset: string
   collation: string
   auto_increment: string
+  /** PostgreSQL：表空间（空 = 不改 / 默认） */
+  tablespace?: string
 }
+
+/** PostgreSQL 检查约束；inherited 为从父表继承来的（只读） */
+export interface CheckDraft { key: string; orig_name: string; name: string; expr: string; not_valid: boolean; inherited: boolean }
 
 export interface Draft {
   cols: ColDraft[]
@@ -79,6 +87,8 @@ export interface Draft {
   opts: OptsDraft
   /** 原主键列顺序（原列名），保持复合主键顺序不被列顺序改写 */
   pk_order: string[]
+  /** PostgreSQL 检查约束 */
+  checks?: CheckDraft[]
 }
 
 /** 提交给后端的结构（driver.TableDesign）。 */
@@ -93,9 +103,13 @@ export interface TableDesign {
     orig_name: string; name: string; type: string; nullable: boolean; default: string | null; default_is_expr: boolean
     auto_increment: boolean; comment: string; charset: string; collation: string; primary_key: boolean
     on_update: string; invisible: boolean; generated: string; generation_expr: string
+    identity?: string; using?: string
   }[]
   indexes: IndexInfo[]
   foreign_keys: ForeignKeyInfo[]
+  /** PostgreSQL：表空间、检查约束（提交时总是带上，空数组表示删掉全部） */
+  tablespace?: string
+  checks?: { name: string; expr: string; not_valid?: boolean }[]
 }
 
 let seq = 0
@@ -117,13 +131,15 @@ export function colFromInfo(c: ColumnInfo): ColDraft {
     auto_increment: !!c.auto_increment, primary_key: !!c.primary_key, comment: c.comment || '', charset: c.charset || '', collation: c.collation || '',
     on_update: c.on_update || '', invisible: !!c.invisible,
     generated: c.generated || '', generation_expr: c.generation_expr || '', extra: c.extra || '',
+    identity: c.identity || '', using: '',
   }
 }
 
 export function newColumn(dialect: Dialect, name = ''): ColDraft {
   return {
-    key: newKey('c'), orig_name: '', name, type: dialect === 'mysql' ? 'varchar(255)' : 'TEXT', nullable: true, def_mode: 'none', def_value: '',
+    key: newKey('c'), orig_name: '', name, type: dialect === 'mysql' ? 'varchar(255)' : dialect === 'postgres' ? 'text' : 'TEXT', nullable: true, def_mode: 'none', def_value: '',
     auto_increment: false, primary_key: false, comment: '', charset: '', collation: '', on_update: '', invisible: false, generated: '', generation_expr: '', extra: '',
+    identity: '', using: '',
   }
 }
 
@@ -138,6 +154,8 @@ export function idxFromInfo(ix: IndexInfo, dialect: Dialect): IdxDraft {
   let locked: IdxDraft['locked'] = ''
   if (dialect === 'sqlite' && ix.name.startsWith('sqlite_autoindex_')) locked = 'auto'
   else if (ix.columns.includes(EXPR_COL)) locked = 'expr'
+  // PostgreSQL：部分索引、INCLUDE、排除约束与非 btree 的索引设计器不编辑，原样保留（只能删除）
+  else if (dialect === 'postgres' && (ix.where || ix.include?.length || ix.constraint === 'x' || !['', 'BTREE', 'HASH'].includes((ix.type || '').toUpperCase()))) locked = 'expr'
   return {
     key: newKey('i'), orig_name: ix.name, name: ix.name, kind: idxKindOf(ix), comment: ix.comment || '', orig_type: ix.type || '', locked,
     columns: ix.columns.map((c, i) => ({ name: c, length: ix.lengths?.[i] ? String(ix.lengths[i]) : '' })),
@@ -161,16 +179,24 @@ export function newFk(database: string): FkDraft {
   return { key: newKey('f'), orig_name: '', name: '', ref_database: database, ref_table: '', pairs: [{ column: '', ref_column: '' }], on_delete: '', on_update: '' }
 }
 
+export function checkFromInfo(c: { name: string; expr: string; not_valid?: boolean; inherited?: boolean }): CheckDraft {
+  return { key: newKey('k'), orig_name: c.name, name: c.name, expr: c.expr, not_valid: !!c.not_valid, inherited: !!c.inherited }
+}
+
+export function newCheck(): CheckDraft { return { key: newKey('k'), orig_name: '', name: '', expr: '', not_valid: false, inherited: false } }
+
 /** 已有表 → 草稿。 */
 export function draftFromTable(t: TableInfo, dialect: Dialect): Draft {
   const pk = (t.indexes || []).find((ix) => ix.primary)
   return {
+    checks: dialect === 'postgres' ? (t.checks || []).map(checkFromInfo) : undefined,
     cols: t.columns.map(colFromInfo),
     idx: (t.indexes || []).filter((ix) => !ix.primary).map((ix) => idxFromInfo(ix, dialect)),
     fks: (t.foreign_keys || []).map(fkFromInfo),
     opts: {
       name: t.name, comment: t.comment || '', engine: t.engine || '', charset: t.charset || '', collation: t.collation || '',
       auto_increment: t.auto_increment ? String(t.auto_increment) : '',
+      tablespace: t.tablespace || '',
     },
     pk_order: pk ? [...pk.columns] : t.columns.filter((c) => c.primary_key).map((c) => c.name),
   }
@@ -179,7 +205,7 @@ export function draftFromTable(t: TableInfo, dialect: Dialect): Draft {
 /** 新建表的初始草稿：一列自增主键 id。 */
 export function newDraft(dialect: Dialect): Draft {
   const id = newColumn(dialect, 'id')
-  id.type = dialect === 'mysql' ? 'bigint unsigned' : 'INTEGER'
+  id.type = dialect === 'mysql' ? 'bigint unsigned' : dialect === 'postgres' ? 'bigint' : 'INTEGER'
   id.nullable = false
   id.primary_key = true
   id.auto_increment = true
@@ -187,8 +213,9 @@ export function newDraft(dialect: Dialect): Draft {
     cols: [id],
     idx: [],
     fks: [],
-    opts: { name: '', comment: '', engine: dialect === 'mysql' ? 'InnoDB' : '', charset: dialect === 'mysql' ? 'utf8mb4' : '', collation: '', auto_increment: '' },
+    opts: { name: '', comment: '', engine: dialect === 'mysql' ? 'InnoDB' : '', charset: dialect === 'mysql' ? 'utf8mb4' : '', collation: '', auto_increment: '', tablespace: '' },
     pk_order: [],
+    checks: dialect === 'postgres' ? [] : undefined,
   }
 }
 
@@ -216,7 +243,7 @@ function defaultOf(c: ColDraft): { default: string | null; default_is_expr: bool
 
 /** 字符串类型（可以有字符集与排序规则）。 */
 export function isTextType(type: string): boolean {
-  return /^\s*(national\s+)?(var)?char\b|^\s*(tiny|medium|long)?text\b|^\s*(enum|set)\s*\(/i.test(type)
+  return /^\s*(national\s+)?(var)?char\b|^\s*(tiny|medium|long)?text\b|^\s*(enum|set)\s*\(|^\s*character(\s+varying)?\b|^\s*(bpchar|citext|name)\b/i.test(type)
 }
 
 function idxType(ix: IdxDraft): string {
@@ -235,6 +262,7 @@ function idxType(ix: IdxDraft): string {
 export function designFromDraft(d: Draft, dialect: Dialect, origAutoInc = ''): TableDesign {
   const pk = pkColumns(d)
   const autoInc = d.opts.auto_increment.trim()
+  const pg = dialect === 'postgres'
   const indexes: IndexInfo[] = []
   if (pk.length) indexes.push({ name: 'PRIMARY', columns: pk, unique: true, primary: true })
   for (const ix of d.idx) {
@@ -264,15 +292,16 @@ export function designFromDraft(d: Draft, dialect: Dialect, origAutoInc = ''): T
       nullable: c.primary_key ? false : c.nullable,
       ...defaultOf(c),
       auto_increment: c.auto_increment,
-      comment: dialect === 'mysql' ? c.comment : '',
+      comment: dialect === 'mysql' || pg ? c.comment : '',
       // 字符集只对字符串类型有意义；改成数值等类型后不再带上原来的排序规则
       charset: dialect === 'mysql' && isTextType(c.type) ? c.charset.trim() : '',
-      collation: dialect === 'mysql' && isTextType(c.type) ? c.collation.trim() : '',
+      collation: (dialect === 'mysql' || pg) && isTextType(c.type) ? c.collation.trim() : '',
       primary_key: c.primary_key,
       on_update: dialect === 'mysql' ? c.on_update.trim() : '',
       invisible: dialect === 'mysql' && c.invisible,
       generated: c.generated,
       generation_expr: c.generation_expr,
+      ...(pg ? { identity: c.auto_increment ? c.identity || 'by default' : '', using: c.using.trim() } : {}),
     })),
     indexes,
     foreign_keys: d.fks.map((f) => ({
@@ -285,6 +314,10 @@ export function designFromDraft(d: Draft, dialect: Dialect, origAutoInc = ''): T
       on_delete: f.on_delete,
       on_update: f.on_update,
     })),
+    ...(pg ? {
+      tablespace: (d.opts.tablespace || '').trim(),
+      checks: (d.checks || []).filter((c) => !c.inherited).map((c) => ({ name: c.name.trim(), expr: c.expr.trim(), not_valid: c.not_valid })),
+    } : {}),
   }
 }
 
@@ -301,7 +334,7 @@ export function validate(d: Draft, dialect: Dialect): Problem[] {
     if (!n) out.push({ section: 'columns', key: 'designer.err.colName', params: { n: i + 1 } })
     else if (seen.has(n.toLowerCase())) out.push({ section: 'columns', key: 'designer.err.colDup', params: { name: n } })
     else seen.add(n.toLowerCase())
-    if (dialect === 'mysql' && !c.type.trim()) out.push({ section: 'columns', key: 'designer.err.colType', params: { name: n || i + 1 } })
+    if ((dialect === 'mysql' || dialect === 'postgres') && !c.type.trim()) out.push({ section: 'columns', key: 'designer.err.colType', params: { name: n || i + 1 } })
     if (c.def_mode === 'expr' && !c.def_value.trim()) out.push({ section: 'columns', key: 'designer.err.colExpr', params: { name: n || i + 1 } })
   })
   const colNames = new Set(d.cols.map((c) => c.name.trim()))
@@ -322,6 +355,9 @@ export function validate(d: Draft, dialect: Dialect): Problem[] {
     if (!f.pairs.length || f.pairs.some((p) => !p.column || !p.ref_column)) out.push({ section: 'fks', key: 'designer.err.fkCols', params: { name: n } })
     for (const p of f.pairs) if (p.column && !colNames.has(p.column)) out.push({ section: 'fks', key: 'designer.err.fkMissing', params: { name: n, col: p.column } })
   })
+  for (const c of d.checks || []) {
+    if (!c.inherited && !c.expr.trim()) out.push({ section: 'options', key: 'postgres.designer.checkExpr', params: { name: c.name || '?' } })
+  }
   return out
 }
 
@@ -344,6 +380,11 @@ export const MYSQL_TYPES = [
   'date', 'datetime', 'datetime(3)', 'timestamp', 'time', 'year', 'blob', 'mediumblob', 'longblob', 'binary(16)', 'varbinary(255)', 'geometry', 'point',
 ]
 export const SQLITE_TYPES = ['INTEGER', 'TEXT', 'REAL', 'NUMERIC', 'BLOB', 'BOOLEAN', 'DATE', 'DATETIME', 'VARCHAR(255)', 'DECIMAL(10,2)']
+export const PG_TYPES = [
+  'bigint', 'integer', 'smallint', 'numeric(10,2)', 'real', 'double precision', 'boolean', 'text', 'varchar(255)', 'char(36)', 'citext', 'uuid',
+  'date', 'timestamp', 'timestamptz', 'timestamp(3) with time zone', 'time', 'interval', 'jsonb', 'json', 'bytea', 'inet', 'cidr', 'macaddr',
+  'text[]', 'integer[]', 'bigint[]', 'jsonb[]', 'int4range', 'tstzrange', 'daterange', 'point', 'tsvector', 'money', 'bit(8)', 'xml',
+]
 export const MYSQL_ENGINES = ['InnoDB', 'MyISAM', 'MEMORY', 'ARCHIVE', 'CSV', 'Aria']
 export const MYSQL_CHARSETS = ['utf8mb4', 'utf8mb3', 'utf8', 'latin1', 'ascii', 'binary', 'gbk', 'gb18030', 'big5']
 export const MYSQL_COLLATIONS = [
@@ -354,4 +395,5 @@ export const MYSQL_COLLATIONS = [
 export const FK_ACTIONS: Record<Dialect, string[]> = {
   mysql: ['RESTRICT', 'CASCADE', 'SET NULL', 'NO ACTION'],
   sqlite: ['NO ACTION', 'RESTRICT', 'CASCADE', 'SET NULL', 'SET DEFAULT'],
+  postgres: ['NO ACTION', 'RESTRICT', 'CASCADE', 'SET NULL', 'SET DEFAULT'],
 }
