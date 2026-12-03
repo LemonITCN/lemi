@@ -15,6 +15,11 @@ public final class Signal<T> {
 
     public init() {}
 
+    // Xcode 26.6（Swift 6.3.3）在 -O 下优化这个泛型类的析构时，内联器（EarlyPerfInliner、PerfInliner 都会）崩溃（signal 11）；
+    // 只对这一个析构关掉优化（它只是释放订阅数组，不影响性能），其余代码照常优化
+    @_optimize(none)
+    deinit {}
+
     public func on(_ owner: AnyObject, _ fn: @escaping (T) -> Void) {
         subs.removeAll { $0.owner == nil }
         subs.append(SignalSubscription(owner: owner, fn: { v in
