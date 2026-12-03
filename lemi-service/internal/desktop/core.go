@@ -50,6 +50,8 @@ type Options struct {
 	Complete func(language, text string, pos int, schema map[string]any) (any, error)
 	// SetEnv 主题与界面字体度量：core.hello、core.set_theme 时调用（metrics 可能为空，表示不变）。
 	SetEnv func(theme string, metrics json.RawMessage)
+	// SetLang 界面语言（zh-CN | en）：启动、core.hello、改设置后调用，渲染引擎按它给出 lang.classify 等的说明文字。
+	SetLang func(lang string)
 
 	// Update 客户端在线升级（docs/desktop.md §11.4）；零值即正式配置（GitHub、内置公钥、本机平台）
 	Update UpdateOptions
@@ -160,6 +162,7 @@ func Run(ctx context.Context, opts Options) error {
 	c.updater.startup()
 	c.strs = newStringTable(nil)
 	c.registerMethods()
+	c.pushLang()
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -289,6 +292,13 @@ func (c *Core) kernelReady(ctx context.Context, wait bool) (*localKernel, error)
 }
 
 // effectiveLang 当前界面语言：设置里指定的 > hello 报的系统语言 > 启动参数 > zh-CN。
+// pushLang 把当前生效的界面语言交给渲染引擎。
+func (c *Core) pushLang() {
+	if c.opts.SetLang != nil {
+		c.opts.SetLang(c.effectiveLang())
+	}
+}
+
 func (c *Core) effectiveLang() string {
 	if l, _ := c.client.settings()["lang"].(string); l == "zh-CN" || l == "en" {
 		return l
