@@ -20,6 +20,8 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
     private let cancelBtn = IconButton(icon: "stop", tooltip: tr("console.cancel"))
     private let explainBtn = IconButton(icon: "explain", tooltip: tr("console.explain"))
     private let dbPopup = NSPopUpButton()
+    /// 数据库（catalog）下拉：PostgreSQL 连接设置了「显示全部数据库」时出现，换数据库要换一个会话
+    private let catPopup = NSPopUpButton()
     private let txBox = NSStackView()
     private let readOnlyBadge = Badge(tr("table.readOnly"))
     private let prodBadge = Badge(tr("explorer.env.prod"), color: Palette.color("danger"))
@@ -56,6 +58,12 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
         dbPopup.font = Theme.smallFont
         dbPopup.target = self
         dbPopup.action = #selector(dbChanged)
+        catPopup.controlSize = .small
+        catPopup.font = Theme.smallFont
+        catPopup.target = self
+        catPopup.action = #selector(catalogChanged)
+        catPopup.toolTip = tr("console.catalog")
+        catPopup.isHidden = true
         txBox.orientation = .horizontal
         txBox.spacing = 4
         let historyBtn = IconButton(icon: "history", tooltip: tr("mac.console.history")) { [weak self] in self?.showHistory() }
@@ -74,7 +82,7 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
         }
         toolbar.add(runBtn, runAllBtn, cancelBtn, explainBtn, formatBtn)
         toolbar.separator()
-        toolbar.add(dbPopup, txBox, spin)
+        toolbar.add(catPopup, dbPopup, txBox, spin)
         toolbar.flexible()
         toolbar.add(readOnlyBadge, prodBadge, historyBtn, favBtn, openBtn, saveBtn, more)
 
@@ -173,15 +181,37 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
         }
     }
 
+    /// 连接是不是关系库（驱动描述的 model）
+    private var relational: Bool { (driverInfo?.model ?? "relational") == "relational" }
+
+    /// 库下拉：关系库取 /databases（PostgreSQL 是当前 catalog 里的模式），其他按对象树根层的库（显示名按驱动，例如 Redis 的 db0）；
+    /// 有 catalog 层且连接设置了「显示全部数据库」时另出数据库下拉
     private func loadDatabases() async {
         guard let c = conn else { return }
         dbPopup.removeAllItems()
         dbPopup.addItem(withTitle: tr("console.noDb"))
         dbPopup.lastItem?.representedObject = ""
-        if let r = try? await API.get(tab.server, "/connections/\(c.id)/databases", catalog.isEmpty ? [:] : ["catalog": catalog]) {
-            for d in r["databases"].arrayValue {
-                dbPopup.addItem(withTitle: d["name"].str)
-                dbPopup.lastItem?.representedObject = d["name"].str
+        if relational {
+            if let r = try? await API.get(tab.server, "/connections/\(c.id)/databases", catalog.isEmpty ? [:] : ["catalog": catalog]) {
+                for d in r["databases"].arrayValue {
+                    dbPopup.addItem(withTitle: d["name"].str)
+                    dbPopup.lastItem?.representedObject = d["name"].str
+                }
+            }
+            if !(driverInfo?.raw["levels"]["catalog"].str ?? "").isEmpty, c.params["show_all_databases"].boolValue,
+               let root = try? await API.get(tab.server, "/connections/\(c.id)/nav", ["path": "[]"]) {
+                let cats = root["nodes"].arrayValue.filter { $0["kind"].str == "catalog" }.map { $0["ref"]["catalog"].string ?? $0["name"].str }
+                catPopup.removeAllItems()
+                for x in cats { catPopup.addItem(withTitle: x); catPopup.lastItem?.representedObject = x }
+                let cur = catalog.isEmpty ? c.params["database"].str : catalog
+                if let i = catPopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == cur }) { catPopup.selectItem(at: i) }
+                catPopup.isHidden = cats.count < 2
+            }
+        } else if let r = try? await API.get(tab.server, "/connections/\(c.id)/nav", catalog.isEmpty ? ["path": "[]"] : ["path": "[]", "catalog": catalog]) {
+            for n in r["nodes"].arrayValue where n["kind"].str == "database" {
+                let name = n["ref"]["db"].string ?? n["name"].str
+                dbPopup.addItem(withTitle: DriverUIRegistry.label(c.driver, n) ?? n["name"].str)
+                dbPopup.lastItem?.representedObject = name
             }
         }
         if let i = dbPopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == database }) { dbPopup.selectItem(at: i) }
@@ -219,14 +249,14 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
 
     override func confirmClose() async -> Bool {
         if changes > 0 || inTx {
-            return await Dialogs.confirm(tr("mac.close.pendingTitle", ["name": tab.title]), message: pendingWork ?? "", ok: tr("shell.closeTab"), danger: true, in: view.window)
+            return await Dialogs.confirm(tr("client.close.pending_title", ["name": tab.title]), message: pendingWork ?? "", ok: tr("shell.closeTab"), danger: true, in: view.window)
         }
         return true
     }
 
     override var pendingWork: String? {
         var parts: [String] = []
-        if inTx { parts.append(tr("mac.console.pendingTx", ["name": tab.title])) }
+        if inTx { parts.append(tr("client.console.pending_tx", ["name": tab.title])) }
         if changes > 0 { parts.append(tr("table.pending", n: changes) + "（\(tab.title)）") }
         return parts.isEmpty ? nil : parts.joined(separator: "\n")
     }
@@ -287,11 +317,25 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
         guard !running else { return nil }
         let sql = await sqlFor(scope)
         guard !sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let c = await ensureConn() else { return nil }
-        if c.isProd {
-            let reasons = await dangerReasons(sql)
+        // SQL 只在生产库确认危险语句；Mongo / Redis / ES 的危险命令（删库、删索引、清空库…）任何环境都先确认（同网页版 registerLanguage 的 danger）
+        if isSQLLanguage(language) {
+            if c.isProd {
+                let reasons = await dangerReasons(sql)
+                if !reasons.isEmpty {
+                    let msg = tr("console.prodDangerHint", ["name": c.name]) + "\n\n" + reasons.prefix(6).joined(separator: "\n")
+                    guard await Dialogs.confirm(tr("console.prodDanger"), message: msg, ok: tr("console.runAnyway"), danger: true, in: view.window) else { return nil }
+                }
+            }
+        } else {
+            // 非 SQL：按服务端分类器（lang.classify 的 dangerous / confirm / forbidden 与 reason），任何环境都确认，原因去重
+            var reasons: [String] = []
+            for st in await classifyDanger(sql) {
+                let r = st["reason"].string ?? st["keyword"].str
+                if !r.isEmpty && !reasons.contains(r) { reasons.append(r) }
+            }
             if !reasons.isEmpty {
-                let msg = tr("console.prodDangerHint", ["name": c.name]) + "\n\n" + reasons.prefix(6).joined(separator: "\n")
-                guard await Dialogs.confirm(tr("console.prodDanger"), message: msg, ok: tr("console.runAnyway"), danger: true, in: view.window) else { return nil }
+                let msg = tr("console.dangerHint", ["name": c.name, "reasons": reasons.joined(separator: L10n.lang == "en" ? "; " : "；")])
+                guard await Dialogs.confirm(tr("console.dangerTitle"), message: msg, ok: tr("console.runAnyway"), danger: true, in: view.window) else { return nil }
             }
         }
         running = true
@@ -321,9 +365,8 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
     /// 生产库执行前的危险语句（核心 lang.classify 的 dangerous / reason：DROP、TRUNCATE、无 WHERE 的 UPDATE/DELETE 等），
     /// 每条一行「原因：语句开头」。
     private func dangerReasons(_ sql: String) async -> [String] {
-        guard let r = try? await Core.shared.call("lang.classify", ["language": JSON(language), "text": JSON(sql)]) else { return [] }
         let ns = sql as NSString
-        return r["statements"].arrayValue.filter { $0["dangerous"].boolValue || $0["forbidden"].boolValue }.map { st in
+        return await classifyDanger(sql).map { st in
             let s0 = st["start"].intValue, e0 = st["end"].intValue
             var head = s0 >= 0 && e0 <= ns.length && e0 > s0 ? ns.substring(with: NSRange(location: s0, length: e0 - s0)) : ""
             head = head.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
@@ -331,6 +374,12 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
             let reason = st["reason"].string ?? st["keyword"].str
             return reason.isEmpty ? head : reason + "：" + head
         }
+    }
+
+    /// lang.classify 里要确认的语句：需要二次确认（dangerous）、任何档位都要确认（confirm）或一律禁止（forbidden）
+    private func classifyDanger(_ sql: String) async -> [JSON] {
+        guard let r = try? await Core.shared.call("lang.classify", ["language": JSON(language), "text": JSON(sql)]) else { return [] }
+        return r["statements"].arrayValue.filter { $0["dangerous"].boolValue || $0["confirm"].boolValue || $0["forbidden"].boolValue }
     }
 
     private func cancel() {
@@ -364,6 +413,28 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
         guard !sid.isEmpty else { return }
         Task {
             do { _ = try await API.post(tab.server, "/sessions/\(sid)/use", ["db": JSON(db)]) } catch { Toast.error(error, in: view.window) }
+        }
+    }
+
+    /// 换数据库（catalog）：结束当前会话（未提交的事务先确认），之后的语句在新数据库的会话里执行
+    @objc private func catalogChanged() {
+        let cat = (catPopup.selectedItem?.representedObject as? String) ?? ""
+        guard cat != catalog, let c = conn else { return }
+        Task {
+            if inTx {
+                guard await Dialogs.confirm(tr("console.switchCatalogTitle"), message: tr("console.switchCatalogHint"), ok: tr("common.confirm"), danger: true, in: view.window) else {
+                    if let i = catPopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == (catalog.isEmpty ? c.params["database"].str : catalog) }) { catPopup.selectItem(at: i) }
+                    return
+                }
+            }
+            if !sid.isEmpty { let s = sid; Task { _ = try? await API.del(tab.server, "/sessions/\(s)") } }
+            sid = ""
+            inTx = false
+            database = ""
+            setParam("catalog", JSON(cat))
+            tab.title = c.name + (cat.isEmpty ? "" : " · " + cat)
+            updateToolbar()
+            await loadDatabases()
         }
     }
 
@@ -410,7 +481,7 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
 
     private func exportResult() {
         guard let c = conn, activeResult < results.count else { return }
-        ExportDialog.present(on: view.window, server: tab.server, conn: c, db: database, table: nil, where_: nil, orderBy: nil, sql: results[activeResult]["statement"].str)
+        ExportDialog.present(on: view.window, server: tab.server, conn: c, db: database, table: nil, where_: nil, orderBy: nil, sql: results[activeResult]["statement"].str, catalog: catalog)
     }
 
     private func runSQLFile() {
@@ -469,7 +540,43 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
             grid.keyCols = ed["key"].stringArray
             grid.onFilter = nil
             grid.setData(columns: r["columns"].arrayValue.map(ResultColumn.init), rows: r["rows"].arrayValue.map { $0.arrayValue })
-            resultBody.pin(grid)
+            // 驱动的行菜单（文档结果的「编辑整篇文档」等）：来源表由 editable 给出
+            grid.extraCellMenu = { [weak self] row, _ in
+                guard let self, let conn = self.conn else { return [] }
+                return DriverUIRegistry.rowMenu(grid: self.grid, row: row, server: self.tab.server, ws: self.tab.workspace, conn: conn,
+                                                db: ed["db"].string ?? self.database, table: ed["table"].str, catalog: self.catalog, window: self.view.window) { [weak self] in
+                    // 改完文档后重跑这条结果的语句（同网页版）
+                    self?.run(.text(r["statement"].str))
+                }
+            }
+            if r["model"].str == "document" {
+                // 文档结果：表格 / JSON / 树 切换，默认视图按语言（mongo、es 默认 JSON），选过的记在标签参数里
+                let modes = ["table", "json", "tree"]
+                let mode = tab.params["docView"].string ?? DriverUIRegistry.docView(language)
+                let bar = SegmentBar(items: [tr("console.viewTable"), "JSON", tr("console.viewTree")], selected: modes.firstIndex(of: mode) ?? 0)
+                bar.onChange = { [weak self] i in self?.setParam("docView", JSON(modes[i])); self?.showActive() }
+                let content: NSView
+                switch mode {
+                case "json":
+                    let v = CodeEditor(lineNumbers: true, editable: false)
+                    v.language = "es"
+                    v.string = Cells.rowsToDocs(columns: r["columns"].arrayValue, rows: r["rows"].arrayValue).pretty()
+                    content = v
+                case "tree":
+                    let t = JSONTreeView()
+                    t.set(Cells.rowsToDocs(columns: r["columns"].arrayValue, rows: r["rows"].arrayValue), expandDepth: 0)
+                    content = t
+                default: content = grid
+                }
+                let top = hstack([bar, spacer()], spacing: 0)
+                let wrap = padded(top, NSEdgeInsets(top: 5, left: 8, bottom: 5, right: 8))
+                let v = vstack([wrap, hline(), content], spacing: 0)
+                for x in v.arrangedSubviews { x.translatesAutoresizingMaskIntoConstraints = false; x.widthAnchor.constraint(equalTo: v.widthAnchor).isActive = true }
+                content.setContentHuggingPriority(.init(1), for: .vertical)
+                resultBody.pin(v)
+            } else {
+                resultBody.pin(grid)
+            }
         case "doc":
             let v = CodeEditor(lineNumbers: true, editable: false)
             v.language = "es"
@@ -601,7 +708,7 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
                 fileBOM = t["bom"].boolValue
                 setParam("file", JSON(path))
                 tab.title = (path as NSString).lastPathComponent
-                if t["valid_utf8"].bool == false { Toast.show(tr("mac.console.notUTF8"), in: view.window) }
+                if t["valid_utf8"].bool == false { Toast.show(tr("client.console.not_utf8"), in: view.window) }
             } catch { Toast.error(error, in: view.window) }
         }
     }

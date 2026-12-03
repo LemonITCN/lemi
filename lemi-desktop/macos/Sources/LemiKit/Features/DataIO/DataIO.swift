@@ -100,84 +100,271 @@ private func formGrid(_ rows: [[NSView]]) -> NSGridView {
     return g
 }
 
+// MARK: - 导出数据 / 导入数据共用的排版
+
+/// 表单：左列标签右对齐、按最宽的标签定宽（含暂时隐藏的行，切换选项时控件不左右跳），说明放在标签后的 i 气泡里；
+/// 右列控件；隐藏的行不占位置。
+private final class IOForm {
+    let stack = vstack([], spacing: 10)
+    private var labelColumns: [NSStackView] = []
+
+    init() { stack.detachesHiddenViews = true }
+
+    /// 一行：标签（可空）+ 说明气泡 + 控件；fill 时控件伸到右边
+    @discardableResult
+    func row(_ label: String, _ control: NSView, help: String? = nil, fill: Bool = false) -> NSStackView {
+        var parts: [NSView] = [spacer()]
+        if !label.isEmpty { parts.append(NSTextField.label(label + "：", font: Theme.font)) }
+        if let help { parts.append(InfoButton(help)) }
+        let lv = hstack(parts, spacing: 2)
+        labelColumns.append(lv)
+        if fill { control.setContentHuggingPriority(.init(1), for: .horizontal) }
+        let r = hstack(fill ? [lv, control] : [lv, control, spacer()], spacing: 8)
+        stack.addArrangedSubview(r)
+        r.translatesAutoresizingMaskIntoConstraints = false
+        r.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        return r
+    }
+
+    /// 加完所有行后定标签列宽
+    func finish() {
+        let w = ceil(labelColumns.map { $0.fittingSize.width }.max() ?? 0)
+        for lv in labelColumns {
+            lv.translatesAutoresizingMaskIntoConstraints = false
+            lv.widthAnchor.constraint(equalToConstant: w).isActive = true
+        }
+    }
+}
+
+/// 一页内容：自上而下、宽度撑满；flexible 吸收多出来的高度（没有时下方留白），窗口高度固定时各行不会被拉开
+private func ioPage(_ views: [NSView], spacing: CGFloat = 12, flexible: NSView? = nil) -> NSStackView {
+    let filler = NSView()
+    let all = flexible == nil ? views + [filler] : views
+    let v = vstack(all, spacing: spacing)
+    v.detachesHiddenViews = true
+    for x in all {
+        x.translatesAutoresizingMaskIntoConstraints = false
+        x.widthAnchor.constraint(equalTo: v.widthAnchor).isActive = true
+    }
+    // 没有可伸缩的内容时，最后一行与底部按钮之间不再多留一份行距
+    if flexible == nil, let last = views.last { v.setCustomSpacing(6, after: last) }
+    let flex = flexible ?? filler
+    flex.setContentHuggingPriority(.init(1), for: .vertical)
+    flex.setContentCompressionResistancePriority(.init(1), for: .vertical)
+    v.setHuggingPriority(.init(1), for: .vertical)
+    return v
+}
+
+/// 加一圈细边框（表格、错误列表），可带底色
+private func ioBordered(_ v: NSView, fill: NSColor? = nil) -> NSView {
+    let box = ColorView(color: fill)
+    box.borderColor = .separatorColor
+    box.pin(v, insets: NSEdgeInsets(top: 1, left: 1, bottom: 1, right: 1))
+    return box
+}
+
+/// 对话框底色（窗口本来就有；离屏取图没有窗口底色，深色外观下要靠它）
+private func ioBackground(_ v: NSView) -> NSView {
+    let bg = ColorView(color: .windowBackgroundColor)
+    bg.pin(v)
+    return bg
+}
+
+private func ioFixedWidth(_ v: NSView, _ w: CGFloat) {
+    v.translatesAutoresizingMaskIntoConstraints = false
+    v.widthAnchor.constraint(equalToConstant: Theme.s(w)).isActive = true
+}
+
 // MARK: - 导出数据
 
-/// 导出表数据（可带当前筛选条件）或一条查询的结果：CSV / TSV / Excel / JSON / SQL INSERT / Markdown（POST /connections/{cid}/export）。
+/// 导出表数据（可带当前筛选条件）或一条查询的结果，由服务端流式生成一次性下载链接（POST /connections/{cid}/export），同网页版 ExportDialog：
+/// 关系库 CSV / TSV / Excel / JSON / SQL INSERT / Markdown；非关系库没有 SQL INSERT，另有 NDJSON（每行一篇文档），
+/// JSON 里嵌套对象原样、特殊类型写成 Extended JSON。各格式只显示用得上的选项，窗口高度跟着选项增减。
 final class ExportDialog: SheetController {
     let server: String, conn: Conn, db: String, table: String?, whereText: String?, orderBy: String?, sql: String?
-    private let format = NSPopUpButton()
+    /// 有 catalog 层的驱动（PostgreSQL 显示全部数据库时）用；projection 是文档库的投影 JSON
+    let catalog: String, projection: String
+    /// 驱动的数据模型：relational / document / search / keyvalue
+    let model: String
+    private var relational: Bool { model == "relational" }
+    private let formats: [String]
+    private let format = SegmentBar()
     private let scopeFiltered = NSButton(radioButtonWithTitle: tr("dataio.scopeFiltered"), target: nil, action: nil)
     private let scopeAll = NSButton(radioButtonWithTitle: tr("dataio.scopeAll"), target: nil, action: nil)
+    /// 「当前筛选条件」下面显示的条件（关系库前面带 WHERE）
+    private let condition = NSTextField.label("", font: Theme.mono(11.5), color: .secondaryLabelColor)
     private let header = NSButton(checkboxWithTitle: tr("dataio.header"), target: nil, action: nil)
     private let nullText = NSTextField.input("", placeholder: tr("dataio.nullTextPh"))
     private let sqlTable = NSTextField.input("")
     private let maxRows = NSTextField.input("", placeholder: tr("dataio.maxRowsPh"))
     private let filename = NSTextField.input("", placeholder: tr("dataio.filenamePh"))
     private let msg = MessageBar()
-    private var sqlTableRow: NSGridRow?
+    private var scopeRow: NSView?, conditionRow: NSView?, headerRow: NSView?, nullRow: NSView?, sqlRow: NSView?
+    private var formStack: NSStackView?
+    private weak var okBtn: NSButton?
 
-    static func present(on w: NSWindow?, server: String, conn: Conn, db: String, table: String?, where_: String?, orderBy: String?, sql: String?) {
-        ExportDialog(server: server, conn: conn, db: db, table: table, where_: where_, orderBy: orderBy, sql: sql).present(on: w, size: NSSize(width: 520, height: 380))
+    static let width: CGFloat = 560
+
+    static func present(on w: NSWindow?, server: String, conn: Conn, db: String, table: String?, where_: String?, orderBy: String?, sql: String?,
+                        catalog: String = "", projection: String = "") {
+        let d = ExportDialog(server: server, conn: conn, db: db, table: table, where_: where_, orderBy: orderBy, sql: sql, catalog: catalog, projection: projection)
+        d.present(on: w, size: d.idealSize)
     }
 
-    init(server: String, conn: Conn, db: String, table: String?, where_: String?, orderBy: String?, sql: String?) {
+    /// model 不给时按连接的驱动取（自测直接给，不看驱动表）
+    init(server: String, conn: Conn, db: String, table: String?, where_: String?, orderBy: String?, sql: String?, catalog: String = "", projection: String = "",
+         model: String? = nil) {
         self.server = server; self.conn = conn; self.db = db; self.table = table; self.whereText = where_; self.orderBy = orderBy; self.sql = sql
+        self.catalog = catalog; self.projection = projection
+        let m = model ?? Store.shared.server(server)?.driver(conn.driver)?.model ?? "relational"
+        self.model = m
+        formats = m == "relational" ? ["csv", "tsv", "xlsx", "json", "sql", "markdown"] : ["csv", "tsv", "xlsx", "json", "ndjson", "markdown"]
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    private static let formats = ["csv", "tsv", "xlsx", "json", "sql", "markdown"]
+    private static func trimmed(_ s: String?) -> String { (s ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// 表数据带了筛选（条件、排序、投影任一项）时才给「范围」
+    private var hasFilter: Bool {
+        sql == nil && table != nil && !(Self.trimmed(whereText).isEmpty && Self.trimmed(orderBy).isEmpty && Self.trimmed(projection).isEmpty)
+    }
+
+    private var selectedFormat: String { formats.indices.contains(format.selected) ? formats[format.selected] : formats[0] }
 
     override func loadView() {
-        for f in ExportDialog.formats { format.addItem(withTitle: tr("dataio.formats." + f)); format.lastItem?.representedObject = f }
-        let remembered = ClientSettings.shared.ui("export_format").string ?? "csv"
-        format.selectItem(at: ExportDialog.formats.firstIndex(of: remembered) ?? 0)
-        format.target = self
-        format.action = #selector(formatChanged)
+        format.items = formats.map { tr("dataio.formats." + $0) }
+        // 记住的格式不在这个连接的清单里时：关系库默认 CSV，非关系库默认 JSON
+        let remembered = ClientSettings.shared.ui("export_format").string ?? ""
+        format.selected = formats.firstIndex(of: remembered) ?? formats.firstIndex(of: relational ? "csv" : "json") ?? 0
+        format.onChange = { [weak self] _ in self?.update() }
         header.state = .on
         sqlTable.stringValue = table ?? "result"
-        let hasFilter = sql == nil && table != nil && !((whereText ?? "").isEmpty && (orderBy ?? "").isEmpty)
+        for f in [nullText, sqlTable] { f.font = Theme.mono(12) }
+        ioFixedWidth(nullText, 200)
+        ioFixedWidth(sqlTable, 240)
+        ioFixedWidth(maxRows, 120)
         scopeFiltered.state = .on
         for b in [scopeFiltered, scopeAll] { b.target = self; b.action = #selector(scopeChanged(_:)) }
-        var rows: [[NSView]] = [labeled(tr("dataio.format"), format)]
-        if hasFilter { rows.append(labeled(tr("dataio.scope"), hstack([scopeFiltered, scopeAll], spacing: 12))) }
-        rows.append([NSView(), header])
-        rows.append(labeled(tr("dataio.nullText"), nullText))
-        rows.append(labeled(tr("dataio.sqlTable"), sqlTable))
-        rows.append(labeled(tr("dataio.maxRows"), maxRows))
-        rows.append(labeled(tr("dataio.filename"), filename))
-        let g = formGrid(rows)
-        sqlTableRow = g.row(at: rows.count - 3)
+        let w = Self.trimmed(whereText).replacingOccurrences(of: "\n", with: " ")
+        condition.stringValue = w.isEmpty ? "" : (relational ? "WHERE " : "") + w
+        condition.toolTip = condition.stringValue
+        condition.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+
+        let form = IOForm()
+        form.row(tr("dataio.format"), format, help: tr("dataio.exportHint"))
+        if hasFilter {
+            scopeRow = form.row(tr("dataio.scope"), hstack([scopeFiltered, scopeAll], spacing: 14))
+            conditionRow = form.row("", condition, fill: true)
+        }
+        headerRow = form.row("", header)
+        nullRow = form.row(tr("dataio.nullText"), nullText)
+        if formats.contains("sql") { sqlRow = form.row(tr("dataio.sqlTable"), sqlTable) }
+        form.row(tr("dataio.maxRows"), maxRows)
+        form.row(tr("dataio.filename"), filename, fill: true)
+        form.finish()
+        formStack = form.stack
+
         let cancel = Button(title: tr("common.cancel")) { [weak self] in self?.dismiss() }
         cancel.keyEquivalent = "\u{1b}"
         let ok = Button(title: tr("table.export"), primary: true) { [weak self] in self?.run() }
+        okBtn = ok
         let title = table != nil && sql == nil ? tr("dataio.exportTitle", ["name": table!]) : tr("dataio.exportResultTitle")
-        view = layout(title: title, content: g, buttons: [cancel, ok], message: msg)
-        formatChanged()
+        view = ioBackground(layout(title: title, content: ioPage([form.stack]), buttons: [cancel, ok], message: msg))
+        update()
     }
 
-    @objc private func formatChanged() { sqlTableRow?.isHidden = (format.selectedItem?.representedObject as? String) != "sql" }
-    @objc private func scopeChanged(_ b: NSButton) { scopeFiltered.state = b === scopeFiltered ? .on : .off; scopeAll.state = b === scopeAll ? .on : .off }
+    /// 各格式用得上的选项（同网页版）：表头只有 CSV / TSV / Excel；NULL 写成 JSON、NDJSON、SQL 用不上；INSERT 的表名只有 SQL。
+    /// 条件只在「当前筛选条件」且有条件时显示。
+    private func update() {
+        let f = selectedFormat
+        headerRow?.isHidden = !["csv", "tsv", "xlsx"].contains(f)
+        nullRow?.isHidden = ["json", "sql", "ndjson"].contains(f)
+        sqlRow?.isHidden = f != "sql"
+        let showCond = scopeFiltered.state == .on && !condition.stringValue.isEmpty
+        conditionRow?.isHidden = !showCond
+        // 条件紧跟在范围下面
+        if let r = scopeRow { formStack?.setCustomSpacing(showCond ? 4 : 10, after: r) }
+        fitWindow()
+    }
 
-    private func run() {
-        let f = (format.selectedItem?.representedObject as? String) ?? "csv"
-        ClientSettings.shared.setUI("export_format", JSON(f))
+    @objc private func scopeChanged(_ b: NSButton) {
+        scopeFiltered.state = b === scopeFiltered ? .on : .off
+        scopeAll.state = b === scopeAll ? .on : .off
+        update()
+    }
+
+    /// 内容需要的大小（宽度固定）
+    var idealSize: NSSize {
+        view.layoutSubtreeIfNeeded()
+        return NSSize(width: Self.width, height: ceil(view.fittingSize.height))
+    }
+
+    /// 窗口高度跟内容走（切换格式时选项行增减；系统的导出面板也是这样）
+    private func fitWindow() {
+        guard let w = view.window else { return }
+        let h = idealSize.height
+        let cur = w.contentRect(forFrameRect: w.frame)
+        guard abs(cur.height - h) > 0.5 else { return }
+        let target = w.frameRect(forContentRect: NSRect(x: 0, y: 0, width: cur.width, height: h))
+        var f = w.frame
+        f.origin.y += f.height - target.height
+        f.size.height = target.height
+        w.setFrame(f, display: true, animate: w.isVisible)
+    }
+
+    private func show(_ text: String, kind: String = "error") {
+        msg.show(text, kind: kind)
+        fitWindow()
+    }
+
+    /// 只供自测：选一种格式
+    func selfTestSelect(format f: String) {
+        _ = view
+        if let i = formats.firstIndex(of: f) { format.selected = i; update() }
+    }
+
+    /// POST /export 的请求体（同网页版：筛选只在「当前筛选条件」时带；SQL 格式带 INSERT 的表名）
+    func requestBody() -> JSON {
+        _ = view
+        let f = selectedFormat
         var body: JSON = ["db": JSON(db), "format": JSON(f), "header": JSON(header.state == .on), "null_text": JSON(nullText.stringValue)]
+        if !catalog.isEmpty { body["catalog"] = JSON(catalog) }
         if let s = sql { body["sql"] = JSON(s) } else {
             body["table"] = JSON(table ?? "")
-            if scopeFiltered.state == .on { body["where"] = JSON(whereText ?? ""); body["order_by"] = JSON(orderBy ?? "") }
+            if hasFilter && scopeFiltered.state == .on {
+                body["where"] = JSON(whereText ?? ""); body["order_by"] = JSON(orderBy ?? "")
+                if !Self.trimmed(projection).isEmpty { body["projection"] = JSON(projection) }
+            }
         }
-        if f == "sql" { body["sql_table"] = JSON(sqlTable.stringValue.isEmpty ? (table ?? "result") : sqlTable.stringValue) }
-        if let n = Int(maxRows.stringValue), n > 0 { body["max_rows"] = JSON(n) }
+        if f == "sql" { body["sql_table"] = JSON(Self.trimmed(sqlTable.stringValue).isEmpty ? (table ?? "result") : Self.trimmed(sqlTable.stringValue)) }
+        if let n = Int(maxRows.stringValue.trimmingCharacters(in: .whitespaces)), n > 0 { body["max_rows"] = JSON(n) }
         if !filename.stringValue.trimmingCharacters(in: .whitespaces).isEmpty { body["filename"] = JSON(filename.stringValue.trimmingCharacters(in: .whitespaces)) }
-        msg.show(tr("dataio.exporting"), kind: "info")
+        return body
+    }
+
+    /// 只供自测：切到「整张表」
+    func selfTestScopeAll() {
+        _ = view
+        scopeChanged(scopeAll)
+    }
+
+    private func run() {
+        let f = selectedFormat
+        ClientSettings.shared.setUI("export_format", JSON(f))
+        let body = requestBody()
+        okBtn?.isEnabled = false
+        show(tr("dataio.exporting"), kind: "info")
         Task {
             do {
                 let r = try await API.post(server, "/connections/\(conn.id)/export", body)
                 let w = parentWindow
                 dismiss()
                 FileOps.saveDownload(server: server, url: r["url"].str, filename: r["filename"].string ?? "export.\(f)", window: w)
-            } catch { msg.show(errorText(error)) }
+            } catch {
+                okBtn?.isEnabled = true
+                show(errorText(error))
+            }
         }
     }
 }
@@ -299,169 +486,687 @@ final class DumpExportDialog: SheetController, NSTableViewDataSource, NSTableVie
     }
 }
 
-// MARK: - 导入 CSV / TSV / Excel
+// MARK: - 导入数据
 
+/// 导入数据，同网页版 ImportDialog 的三步：选择文件（上传到 /import/preview，拿到预览与 import_id）→ 列映射 / 选项 → 完成（POST /import/run）。
+/// 关系库：CSV / TSV / Excel 按列映射写入表，分批事务，出错时全部撤销或跳过出错的行。
+/// 非关系库另外接受 JSON（文档数组）与 NDJSON（每行一篇）：文档原样写入、不需要映射，第二步只有选项；表格文件按字段映射，
+/// 映射目标是集合里已有的顶层字段加上文件表头里的新字段。文档库一般不能整体撤销：出错时停止（已导入的保留）或跳过出错的文档。
 final class ImportDialog: SheetController {
+    /// 导入目标的一列（关系库的列 / 文档的字段）
+    struct Target { var name: String; var type: String; var generated = false }
+
+    static let size = NSSize(width: 720, height: 580)
+
     let server: String, conn: Conn, db: String, table: String
+    /// 有 catalog 层的驱动（PostgreSQL 显示全部数据库时）用
+    let catalog: String
     let onDone: () -> Void
-    private var columns: [JSON] = []
+    /// 驱动的数据模型：relational / document / search / keyvalue
+    let model: String
+    private var relational: Bool { model == "relational" }
+    /// 自测直接给的结构（关系库 TableInfo / 非关系库 CollectionInfo），有它就不取
+    private let structure: JSON?
+
+    private var step = 1
+    private var columns: [Target] = []
+    /// 映射目标：关系库为表的列；文档库为已有字段加上文件表头里的新字段
+    private var targets: [Target] = []
+    private var mapping: [String: Int] = [:]
     private var preview: JSON = .null
     private var fileURL: URL?
-    private var mapping: [String: Int] = [:]
-    private let fileLabel = NSTextField.label("", font: Theme.font, color: .secondaryLabelColor)
-    private let sheetPopup = NSPopUpButton()
+    private var fileName = ""
+    private var fileSize = 0
+    private var sheet = ""
+    private var uploading = false
+    private var busy = false
+    private var result: JSON = .null
+
+    // 跨步骤保留状态的控件
+    private let steps = NSStackView()
+    private let page = NSView()
+    private let buttons = NSStackView()
+    private let msg = MessageBar()
     private let header = NSButton(checkboxWithTitle: tr("dataio.hasHeader"), target: nil, action: nil)
+    private let sheetPopup = NSPopUpButton()
     private let emptyNull = NSButton(checkboxWithTitle: tr("dataio.emptyAsNull"), target: nil, action: nil)
     private let nullMarker = NSTextField.input("", placeholder: tr("dataio.nullMarkerPh"))
-    private let skipErrors = NSPopUpButton()
+    private let stopOnError: NSButton
+    private let skipErrors: NSButton
+    private let previewTable = PreviewTable()
     private let mapTable = EditTable()
-    private let msg = MessageBar()
-    private let runBtn = Button(title: tr("dataio.doImport"), primary: true)
+    private lazy var previewBox = ioBordered(previewTable)
+    private lazy var mapBox = ioBordered(mapTable)
+    private let spin = spinner()
+    private weak var nextBtn: NSButton?
+    private weak var runBtn: NSButton?
+    private var cancelBtn: NSButton?
 
-    static func present(on w: NSWindow?, server: String, conn: Conn, db: String, table: String, onDone: @escaping () -> Void) {
-        ImportDialog(server: server, conn: conn, db: db, table: table, onDone: onDone).present(on: w, size: NSSize(width: 640, height: 560))
+    static func present(on w: NSWindow?, server: String, conn: Conn, db: String, table: String, catalog: String = "", onDone: @escaping () -> Void) {
+        ImportDialog(server: server, conn: conn, db: db, table: table, catalog: catalog, onDone: onDone).present(on: w, size: size)
     }
 
-    init(server: String, conn: Conn, db: String, table: String, onDone: @escaping () -> Void) {
-        self.server = server; self.conn = conn; self.db = db; self.table = table; self.onDone = onDone
+    /// model、structure 只供自测（不看驱动表、不取结构）；正式使用时不给
+    init(server: String, conn: Conn, db: String, table: String, catalog: String = "", model: String? = nil, structure: JSON? = nil,
+         onDone: @escaping () -> Void) {
+        self.server = server; self.conn = conn; self.db = db; self.table = table; self.catalog = catalog; self.onDone = onDone
+        let m = model ?? Store.shared.server(server)?.driver(conn.driver)?.model ?? "relational"
+        self.model = m
+        self.structure = structure
+        // 出错时：关系库是事务（全部撤销 / 跳过出错的行），文档库不能整体撤销（停止 / 跳过出错的文档）
+        stopOnError = NSButton(radioButtonWithTitle: tr(m == "relational" ? "dataio.rollbackAll" : "dataio.stopOnErrorDocs"), target: nil, action: nil)
+        skipErrors = NSButton(radioButtonWithTitle: tr(m == "relational" ? "dataio.skipBadRows" : "dataio.skipBadDocs"), target: nil, action: nil)
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    private var fileColumns: [(Int, String)] {
-        let s = preview["sample"].arrayValue.map { $0.arrayValue }
+    /// 上传的是 JSON / NDJSON 文档（原样写入，不需要映射）
+    private var isDocFile: Bool { ["json", "ndjson"].contains(preview["format"].str) }
+    private var hasPreview: Bool { !preview["import_id"].str.isEmpty }
+    private var mappedCount: Int { targets.filter { !$0.generated && (mapping[$0.name] ?? -1) >= 0 }.count }
+
+    /// 文件的列：表格文件按表头（没有表头或表头为空时「第 n 列」）；JSON 文档为字段并集
+    private var fileCols: [String] {
+        if isDocFile { return preview["fields"].stringArray }
+        let s = preview["sample"].arrayValue.map { $0.arrayValue.map { $0.str } }
         let n = s.map { $0.count }.max() ?? 0
-        return (0..<n).map { i in (i, header.state == .on && i < (s.first?.count ?? 0) && !(s.first?[i].str.isEmpty ?? true) ? s[0][i].str : tr("dataio.colN", n: i + 1)) }
+        let first = s.first ?? []
+        return (0..<n).map { i in header.state == .on && i < first.count && !first[i].isEmpty ? first[i] : tr("dataio.colN", n: i + 1) }
+    }
+
+    /// 预览的前 8 行：表格文件去掉表头；JSON 文档按字段取值（字符串原样，其余写成紧凑 JSON，文档没有的字段为空）
+    private var sampleRows: [[String]] {
+        if isDocFile {
+            let fields = preview["fields"].stringArray
+            return preview["docs"].arrayValue.prefix(8).map { d in
+                fields.map { f -> String in
+                    guard let v = d.object?[f] else { return "" }
+                    if case .string(let s) = v { return s }
+                    let s = v.encoded()
+                    return s.count > 200 ? String(s.prefix(200)) + "…" : s
+                }
+            }
+        }
+        let start = header.state == .on ? 1 : 0
+        return Array(preview["sample"].arrayValue.dropFirst(start).prefix(8).map { $0.arrayValue.map { $0.str } })
     }
 
     override func loadView() {
-        let choose = Button(title: tr("dataio.chooseFile")) { [weak self] in self?.pick() }
+        steps.orientation = .horizontal
+        steps.spacing = 8
+        buttons.orientation = .horizontal
+        buttons.spacing = 8
         header.state = .on
-        emptyNull.state = .on
         header.target = self
-        header.action = #selector(remap)
+        header.action = #selector(headerChanged)
+        emptyNull.state = .on
         sheetPopup.target = self
         sheetPopup.action = #selector(sheetChanged)
-        sheetPopup.isHidden = true
-        skipErrors.addItems(withTitles: [tr("dataio.rollbackAll"), tr("dataio.skipBadRows")])
+        nullMarker.font = Theme.mono(12)
+        ioFixedWidth(nullMarker, 200)
+        stopOnError.state = .on
+        for b in [stopOnError, skipErrors] { b.target = self; b.action = #selector(policyChanged(_:)) }
         mapTable.cols = [
-            .init(id: "col", title: tr("dataio.tableColumn"), width: 220, kind: .label),
-            .init(id: "src", title: tr("dataio.fileColumn"), width: 260, kind: .popup, options: { [weak self] in
-                [("-1", tr("dataio.skipColumn"))] + (self?.fileColumns ?? []).map { (String($0.0), $0.1) }
-            }),
+            .init(id: "col", title: relational ? tr("dataio.tableColumn") : tr("structure.field"), width: 230, kind: .mono, enabled: { _ in false }),
+            .init(id: "type", title: tr("designer.col.type"), width: 170, kind: .label),
+            .init(id: "src", title: tr("dataio.fileColumn"), width: 240, kind: .popup, options: { [weak self] in
+                [("-1", tr("dataio.skipColumn"))] + (self?.fileCols ?? []).enumerated().map { (String($0.offset), $0.element) }
+            }, enabled: { [weak self] r in !(self?.target(r)?.generated ?? true) }),
         ]
-        mapTable.count = { [weak self] in self?.columns.count ?? 0 }
+        mapTable.count = { [weak self] in self?.targets.count ?? 0 }
         mapTable.get = { [weak self] r, id in
-            guard let self else { return .null }
-            let name = self.columns[r]["name"].str
-            return id == "col" ? JSON(name) : JSON(String(self.mapping[name] ?? -1))
+            guard let self, let t = target(r) else { return .null }
+            switch id {
+            case "col": return JSON(t.name)
+            case "type":
+                guard t.generated else { return JSON(t.type) }
+                return JSON(t.type.isEmpty ? tr("dataio.generated") : t.type + " · " + tr("dataio.generated"))
+            default: return JSON(String(mapping[t.name] ?? -1))
+            }
         }
         mapTable.set = { [weak self] r, _, v in
-            guard let self else { return }
-            self.mapping[self.columns[r]["name"].str] = Int(v.str) ?? -1
+            guard let self, let t = target(r) else { return }
+            mapping[t.name] = Int(v.str) ?? -1
+            updateButtons()
         }
-        mapTable.translatesAutoresizingMaskIntoConstraints = false
-        mapTable.heightAnchor.constraint(equalToConstant: 220).isActive = true
-        let opts = formGrid([
-            labeled(tr("dataio.file"), hstack([choose, fileLabel, sheetPopup], spacing: 8)),
-            [NSView(), header],
-            [NSView(), emptyNull],
-            labeled(tr("dataio.nullMarker"), nullMarker),
-            labeled(tr("dataio.errorPolicy"), skipErrors),
-        ])
-        let content = vstack([opts, NSTextField.label(tr("dataio.mapping"), font: Theme.boldFont), mapTable], spacing: 10)
-        for x in content.arrangedSubviews { x.translatesAutoresizingMaskIntoConstraints = false; x.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true }
         let cancel = Button(title: tr("common.cancel")) { [weak self] in self?.dismiss() }
         cancel.keyEquivalent = "\u{1b}"
-        runBtn.handler = { [weak self] in self?.run() }
-        runBtn.isEnabled = false
-        view = layout(title: tr("dataio.importTitle", ["name": table]), content: content, buttons: [cancel, runBtn], message: msg)
-        Task {
-            do {
-                let ti = try await API.get(server, "/connections/\(conn.id)/databases/\(API.seg(db))/tables/\(API.seg(table))")
-                columns = ti["columns"].arrayValue.filter { $0["generated"].str.isEmpty }
-                mapTable.reload()
-            } catch { msg.show(errorText(error)) }
+        cancelBtn = cancel
+
+        let content = vstack([steps, page], spacing: 18)
+        page.translatesAutoresizingMaskIntoConstraints = false
+        page.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
+        page.setContentHuggingPriority(.init(1), for: .vertical)
+        content.setHuggingPriority(.init(1), for: .vertical)
+        view = ioBackground(layout(title: tr("dataio.importTitle", ["name": table]), content: content, buttons: [buttons], message: msg))
+        render()
+        if let s = structure { setStructure(s) } else { Task { await loadStructure() } }
+    }
+
+    private func target(_ r: Int) -> Target? { targets.indices.contains(r) ? targets[r] : nil }
+
+    /// 取表的列 / 集合的字段
+    private func loadStructure() async {
+        var q: [String: String] = [:]
+        if !catalog.isEmpty { q["catalog"] = catalog }
+        do {
+            let s = try await API.get(server, "/connections/\(conn.id)/databases/\(API.seg(db))/tables/\(API.seg(table))", q)
+            setStructure(s)
+        } catch {
+            // 文档库：新集合或取不到结构时没有已有字段，按文件表头新建字段（同网页版，不报错）
+            if relational { msg.show(errorText(error)) }
         }
     }
+
+    private func setStructure(_ s: JSON) {
+        if relational {
+            columns = s["columns"].arrayValue.map { Target(name: $0["name"].str, type: $0["type"].str, generated: !$0["generated"].str.isEmpty) }
+        } else {
+            // 集合里已有的顶层字段（嵌套字段 a.b 不单独映射）
+            columns = s["fields"].arrayValue.filter { !$0["name"].str.contains(".") }
+                .map { Target(name: $0["name"].str, type: ($0["types"].object?.keys ?? []).joined(separator: " | ")) }
+        }
+        remap()
+        render()
+    }
+
+    /// 映射目标：关系库为表的列；文档库为已有字段加上文件表头里的新字段（有表头时）
+    private func refreshTargets() {
+        var out = columns
+        if !relational && !isDocFile && header.state == .on {
+            for h in preview["sample"][0].arrayValue.map({ $0.str.trimmingCharacters(in: .whitespaces) }) where !h.isEmpty && !out.contains(where: { $0.name == h }) {
+                out.append(Target(name: h, type: ""))
+            }
+        }
+        targets = out
+    }
+
+    /// 按名称自动对应（同网页版 autoMapping）：有表头时先忽略大小写精确匹配，再去掉空白、下划线、连字符、点后匹配，
+    /// 同一个文件列只对应一次；没有表头时按位置。JSON 文档不需要映射。
+    private func remap() {
+        refreshTargets()
+        mapping = [:]
+        guard hasPreview, !isDocFile else { return }
+        let names = targets.filter { !$0.generated }.map { $0.name }
+        let hasHeader = header.state == .on
+        let head = hasHeader ? preview["sample"][0].arrayValue.map { $0.str } : []
+        let count = fileCols.count
+        for c in names { mapping[c] = -1 }
+        guard hasHeader else {
+            for (i, c) in names.enumerated() where i < count { mapping[c] = i }
+            return
+        }
+        var used = Set<Int>()
+        func pass(_ key: (String) -> String) {
+            for c in names where (mapping[c] ?? -1) < 0 {
+                let k = key(c)
+                if let i = head.indices.first(where: { !used.contains($0) && key(head[$0]) == k }) {
+                    mapping[c] = i
+                    used.insert(i)
+                }
+            }
+        }
+        pass { $0.trimmingCharacters(in: .whitespaces).lowercased() }
+        pass { $0.trimmingCharacters(in: .whitespaces).lowercased().replacingOccurrences(of: "[\\s_\\-.]+", with: "", options: .regularExpression) }
+    }
+
+    // MARK: 各步
+
+    private func render() {
+        renderSteps()
+        page.subviews.forEach { $0.removeFromSuperview() }
+        let p: NSView
+        switch step {
+        case 1: p = filePage()
+        case 2: p = isDocFile ? optionsPage() : mappingPage()
+        default: p = resultPage()
+        }
+        page.pin(p)
+        renderButtons()
+    }
+
+    /// 步骤条：当前步实心、已完成的打勾（同还原向导的样子）
+    private func renderSteps() {
+        steps.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        let names = ["stepFile", isDocFile ? "stepOptions" : "stepMap", "stepDone"]
+        let accent = Palette.color("accent")
+        for (i, k) in names.enumerated() {
+            let n = i + 1
+            if n > 1 { steps.addArrangedSubview(NSImageView(image: Icons.image("chevron-right", size: Theme.s(11), color: .tertiaryLabelColor))) }
+            let on = n == step, done = n < step
+            let dot = ColorView(color: on ? accent : (done ? accent.withAlphaComponent(0.16) : NSColor.labelColor.withAlphaComponent(0.08)))
+            dot.cornerRadius = 9
+            dot.translatesAutoresizingMaskIntoConstraints = false
+            dot.widthAnchor.constraint(equalToConstant: 18).isActive = true
+            dot.heightAnchor.constraint(equalToConstant: 18).isActive = true
+            if done {
+                let im = NSImageView(image: Icons.image("check", size: 11, color: accent))
+                im.translatesAutoresizingMaskIntoConstraints = false
+                dot.addSubview(im)
+                im.centerXAnchor.constraint(equalTo: dot.centerXAnchor).isActive = true
+                im.centerYAnchor.constraint(equalTo: dot.centerYAnchor).isActive = true
+            } else {
+                let badge = NSTextField.label("\(n)", font: .monospacedDigitSystemFont(ofSize: 11, weight: .semibold), color: on ? .white : .secondaryLabelColor)
+                badge.alignment = .center
+                dot.pin(badge, insets: NSEdgeInsets(top: 1, left: 0, bottom: 1, right: 0))
+            }
+            let label = NSTextField.label(tr("dataio." + k), font: on ? Theme.boldFont : Theme.font, color: on ? .labelColor : .secondaryLabelColor)
+            steps.addArrangedSubview(hstack([dot, label], spacing: 6))
+        }
+    }
+
+    /// 文件名与大小
+    private func fileInfo() -> [NSView] {
+        guard !fileName.isEmpty else { return [] }
+        let name = NSTextField.label(fileName, font: Theme.font)
+        name.lineBreakMode = .byTruncatingMiddle
+        name.toolTip = fileName
+        name.setContentCompressionResistancePriority(.init(10), for: .horizontal)
+        var out: [NSView] = [name]
+        if fileSize > 0 { out.append(NSTextField.label(Format.bytes(Double(fileSize)), font: Theme.smallFont, color: .secondaryLabelColor)) }
+        return out
+    }
+
+    /// 可选的文件类型（非关系库另外接受 JSON / NDJSON）
+    private var fileTypes: [String] { relational ? ["csv", "tsv", "txt", "xlsx"] : ["json", "ndjson", "jsonl", "csv", "tsv", "txt", "xlsx"] }
+
+    /// 第一步：还没有预览时整页是拖放区（图标、选择文件、说明气泡，上传中显示文件名与转圈）；
+    /// 上传后是文件、表格文件的选项（有没有表头、工作表）与预览
+    private func filePage() -> NSView {
+        let choose = Button(title: tr("dataio.chooseFile") + "…") { [weak self] in self?.pick() }
+        choose.isEnabled = !uploading
+        if uploading { spin.startAnimation(nil) } else { spin.stopAnimation(nil) }
+        let help = relational ? tr("dataio.importFileTypes") : tr("dataio.importFileTypesDocs")
+        guard hasPreview else {
+            var lines: [NSView] = [NSImageView(image: Icons.image("upload", size: Theme.s(30), color: .tertiaryLabelColor)),
+                                   hstack([choose, InfoButton(help)], spacing: 4)]
+            if !fileName.isEmpty { lines.append(hstack(fileInfo() + (uploading ? [spin] : []), spacing: 8)) }
+            let inner = vstack(lines, spacing: 12, align: .centerX)
+            let zone = DropZone(content: inner, types: fileTypes) { [weak self] url in self?.use(url) }
+            zone.isEnabled = !uploading
+            return ioPage([zone], flexible: zone)
+        }
+        let form = IOForm()
+        form.row(tr("dataio.file"), hstack([choose] + fileInfo() + (uploading ? [spin] : []), spacing: 8), help: help)
+        header.isEnabled = !uploading
+        sheetPopup.isEnabled = !uploading
+        if !isDocFile {
+            form.row("", header)
+            let sheets = preview["sheets"].stringArray
+            if !sheets.isEmpty {
+                sheetPopup.removeAllItems()
+                sheetPopup.addItems(withTitles: sheets)
+                sheetPopup.selectItem(withTitle: sheet)
+                form.row(tr("dataio.sheet"), sheetPopup)
+            }
+        }
+        form.finish()
+        return withPreview(form.stack)
+    }
+
+    /// 表单下面接文件预览（JSON 文档为字段并集与前几篇的值）
+    private func withPreview(_ top: NSView) -> NSView {
+        let rows = sampleRows
+        previewTable.set(columns: fileCols, rows: rows)
+        let head = NSTextField.label(tr("dataio.preview", n: rows.count), font: Theme.boldFont)
+        let p = ioPage([top, head, previewBox], flexible: previewBox)
+        p.setCustomSpacing(18, after: top)
+        p.setCustomSpacing(6, after: head)
+        return p
+    }
+
+    /// 第二步（表格文件）：列映射与选项
+    private func mappingPage() -> NSView {
+        let auto = Button(title: tr("dataio.autoMap")) { [weak self] in
+            self?.remap()
+            self?.mapTable.reload()
+            self?.updateButtons()
+        }
+        auto.controlSize = .small
+        auto.font = Theme.smallFont
+        let head = hstack([NSTextField.label(tr("dataio.mapping"), font: Theme.boldFont), spacer(), auto], spacing: 8)
+        mapTable.reload()
+        let form = IOForm()
+        form.row("", emptyNull)
+        form.row(tr("dataio.nullMarker"), nullMarker)
+        form.row(tr("dataio.errorPolicy"), hstack([stopOnError, skipErrors], spacing: 14))
+        form.finish()
+        let p = ioPage([head, mapBox, form.stack], flexible: mapBox)
+        p.setCustomSpacing(6, after: head)
+        p.setCustomSpacing(16, after: mapBox)
+        return p
+    }
+
+    /// 第二步（JSON / NDJSON）：文档原样写入，只有出错时怎么办；下面是将原样写入的文档预览
+    private func optionsPage() -> NSView {
+        let form = IOForm()
+        form.row(tr("dataio.file"), hstack(fileInfo(), spacing: 8), help: tr("dataio.docsAsIs"))
+        form.row(tr("dataio.errorPolicy"), hstack([stopOnError, skipErrors], spacing: 14))
+        form.finish()
+        return withPreview(form.stack)
+    }
+
+    /// 第三步：结果（文档库按「篇」）、耗时、出错的行
+    private func resultPage() -> NSView {
+        let n = String(result["inserted"].intValue), f = result["failed"].intValue
+        let text = relational
+            ? (f > 0 ? tr("dataio.importedWithFailed", ["n": n, "f": String(f)]) : tr("dataio.imported", ["n": n]))
+            : (f > 0 ? tr("dataio.importedDocsWithFailed", ["n": n, "f": String(f)]) : tr("dataio.importedDocs", ["n": n]))
+        let color = Palette.color(f > 0 ? "warning" : "success")
+        let icon = NSImageView(image: Icons.image(f > 0 ? "warning" : "success", size: Theme.s(22), color: color))
+        let big = NSTextField.label(text, font: .systemFont(ofSize: Theme.s(15), weight: .semibold))
+        let dur = NSTextField.label(tr("dataio.duration", ["ms": String(result["duration_ms"].intValue)]), font: Theme.smallFont, color: .secondaryLabelColor)
+        let top = hstack([icon, vstack([big, dur], spacing: 3), spacer()], spacing: 12)
+        let errs = result["errors"].stringArray
+        guard !errs.isEmpty else { return ioPage([top]) }
+        let sv = NSTextView.scrollableTextView()
+        sv.drawsBackground = false
+        sv.borderType = .noBorder
+        if let tv = sv.documentView as? NSTextView {
+            tv.isEditable = false
+            tv.drawsBackground = false
+            tv.textContainerInset = NSSize(width: 6, height: 6)
+            // 每条错误一段，段间留一点距离（长错误折行后也分得清）
+            let ps = NSMutableParagraphStyle()
+            ps.paragraphSpacing = 6
+            tv.textStorage?.setAttributedString(NSAttributedString(string: errs.joined(separator: "\n"), attributes: [
+                .font: Theme.mono(11.5), .foregroundColor: Palette.color("danger"), .paragraphStyle: ps]))
+        }
+        let box = ioBordered(sv, fill: .textBackgroundColor)
+        let p = ioPage([top, NSTextField.label(tr("dataio.importErrors"), font: Theme.boldFont), box], flexible: box)
+        p.setCustomSpacing(20, after: top)
+        p.setCustomSpacing(6, after: p.arrangedSubviews[1])
+        return p
+    }
+
+    private func renderButtons() {
+        buttons.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        switch step {
+        case 1:
+            let next = Button(title: tr("common.next"), primary: true) { [weak self] in self?.go(2) }
+            nextBtn = next
+            if let c = cancelBtn { buttons.addArrangedSubview(c) }
+            buttons.addArrangedSubview(next)
+        case 2:
+            let back = Button(title: tr("common.back")) { [weak self] in self?.go(1) }
+            let run = Button(title: tr("dataio.doImport"), primary: true) { [weak self] in self?.run() }
+            runBtn = run
+            if let c = cancelBtn { buttons.addArrangedSubview(c) }
+            buttons.addArrangedSubview(back)
+            buttons.addArrangedSubview(run)
+        default:
+            let done = Button(title: tr("common.done"), primary: true) { [weak self] in self?.dismiss() }
+            buttons.addArrangedSubview(done)
+        }
+        updateButtons()
+    }
+
+    private func updateButtons() {
+        nextBtn?.isEnabled = hasPreview && !uploading
+        runBtn?.isEnabled = !busy && hasPreview && (isDocFile || mappedCount > 0)
+        cancelBtn?.isEnabled = !busy
+        for b in buttons.arrangedSubviews { if let b = b as? NSButton, b !== runBtn, b !== nextBtn, b !== cancelBtn { b.isEnabled = !busy } }
+    }
+
+    private func go(_ n: Int) {
+        guard !busy else { return }
+        msg.clear()
+        step = n
+        render()
+    }
+
+    // MARK: 文件
 
     private func pick() {
-        FileOps.chooseFile(types: ["csv", "tsv", "txt", "xlsx"], window: view.window) { [weak self] url in
-            self?.fileURL = url
-            self?.fileLabel.stringValue = url.lastPathComponent
-            self?.upload(sheet: nil)
-        }
+        FileOps.chooseFile(types: fileTypes, window: view.window) { [weak self] url in self?.use(url) }
     }
 
-    @objc private func sheetChanged() { upload(sheet: sheetPopup.titleOfSelectedItem) }
+    /// 换一个文件：清掉旧预览，上传新的
+    private func use(_ url: URL) {
+        guard !uploading, !busy else { return }
+        fileURL = url
+        fileName = url.lastPathComponent
+        fileSize = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+        sheet = ""
+        preview = .null
+        upload()
+    }
 
-    /// 上传到 /import/preview（multipart，经核心 file.upload），拿到预览与 import_id。
-    private func upload(sheet: String?) {
+    @objc private func sheetChanged() {
+        guard let s = sheetPopup.titleOfSelectedItem, s != sheet else { return }
+        sheet = s
+        upload()
+    }
+
+    @objc private func headerChanged() {
+        remap()
+        render()
+    }
+
+    @objc private func policyChanged(_ b: NSButton) {
+        stopOnError.state = b === stopOnError ? .on : .off
+        skipErrors.state = b === skipErrors ? .on : .off
+    }
+
+    /// 上传到 /import/preview（multipart，经核心 file.upload），拿到预览与 import_id
+    private func upload() {
         guard let url = fileURL else { return }
-        msg.show(tr("common.loading"), kind: "info")
-        runBtn.isEnabled = false
+        uploading = true
+        msg.clear()
+        render()
         let op = Activity.shared.begin(url.lastPathComponent)
-        Task {
+        Task { [weak self] in
             defer { Activity.shared.end(op) }
+            guard let self else { return }
             do {
                 var p: JSON = ["server": JSON(server), "path": JSON("/api/v1/connections/\(conn.id)/import/preview"), "file": JSON(url.path), "field": "file", "op": JSON(op)]
-                if let s = sheet { p["form"] = ["sheet": JSON(s)] }
-                preview = try await Core.shared.call("file.upload", p)
-                let sheets = preview["sheets"].stringArray
-                sheetPopup.isHidden = sheets.isEmpty
-                if sheet == nil {
-                    sheetPopup.removeAllItems()
-                    sheetPopup.addItems(withTitles: sheets)
-                }
-                msg.clear()
-                remap()
-                runBtn.isEnabled = true
-            } catch { msg.show(errorText(error)) }
+                if !sheet.isEmpty { p["form"] = ["sheet": JSON(sheet)] }
+                let r = try await Core.shared.call("file.upload", p)
+                loaded(r)
+            } catch {
+                uploading = false
+                preview = .null
+                msg.show(errorText(error))
+                render()
+            }
         }
     }
 
-    /// 按名称自动对应（有表头时按列名，忽略大小写；没有表头时按位置）。
-    @objc private func remap() {
-        mapping = [:]
-        let fc = fileColumns
-        for (i, c) in columns.enumerated() {
-            let name = c["name"].str
-            if header.state == .on {
-                if let m = fc.first(where: { $0.1.trimmingCharacters(in: .whitespaces).lowercased() == name.lowercased() }) { mapping[name] = m.0 }
-            } else if i < fc.count { mapping[name] = i }
-        }
-        mapTable.reload()
+    /// 拿到预览：第一次带工作表时选第一个，按名称自动对应
+    private func loaded(_ r: JSON) {
+        preview = r
+        uploading = false
+        if sheet.isEmpty, let first = r["sheets"].stringArray.first { sheet = first }
+        remap()
+        render()
     }
+
+    /// 只供自测：当作文件已上传（preview 同 /import/preview 的返回），停在第 step 步；result 给了就停在完成页
+    func selfTestLoaded(file: String, size: Int, preview r: JSON, step n: Int, result res: JSON = .null) {
+        _ = view
+        fileName = file
+        fileSize = size
+        loaded(r)
+        result = res
+        step = res.isNull ? n : 3
+        render()
+    }
+
+    // MARK: 执行
+
+    /// POST /import/run 的请求体（同网页版）：只带对应上的列；JSON 文档没有映射
+    func requestBody() -> JSON {
+        var m = JSONObject()
+        if !isDocFile { for t in targets where !t.generated { if let i = mapping[t.name], i >= 0 { m[t.name] = JSON(i) } } }
+        var body: JSON = ["import_id": preview["import_id"], "db": JSON(db), "table": JSON(table), "sheet": JSON(sheet),
+                          "header": JSON(header.state == .on), "mapping": .object(m), "empty_as_null": JSON(emptyNull.state == .on),
+                          "null_text": JSON(nullMarker.stringValue), "skip_errors": JSON(skipErrors.state == .on)]
+        if !catalog.isEmpty { body["catalog"] = JSON(catalog) }
+        return body
+    }
+
+    /// 只供自测：映射目标（字段名、类型）与当前映射
+    var selfTestTargets: [Target] { targets }
+    var selfTestMapping: [String: Int] { mapping }
 
     private func run() {
-        var m = JSONObject()
-        for (k, v) in mapping where v >= 0 { m[k] = JSON(v) }
-        guard !m.isEmpty else { msg.show(tr("dataio.noMapping")); return }
-        runBtn.isEnabled = false
+        guard hasPreview, !busy else { return }
+        if !isDocFile && mappedCount == 0 { msg.show(tr("dataio.noMapping")); return }
+        let body = requestBody()
+        busy = true
+        updateButtons()
         msg.show(tr("dataio.importing"), kind: "info")
-        let body: JSON = ["import_id": preview["import_id"], "db": JSON(db), "table": JSON(table), "sheet": JSON(sheetPopup.titleOfSelectedItem ?? ""),
-                          "header": JSON(header.state == .on), "mapping": .object(m), "empty_as_null": JSON(emptyNull.state == .on),
-                          "null_text": JSON(nullMarker.stringValue), "skip_errors": JSON(skipErrors.indexOfSelectedItem == 1)]
         Task { [weak self] in
             guard let self else { return }
             do {
                 let r = try await API.post(server, "/connections/\(conn.id)/import/run", body)
-                let n = r["inserted"].intValue, f = r["failed"].intValue
-                var text = f > 0 ? tr("dataio.importedWithFailed", ["n": String(n), "f": String(f)]) : tr("dataio.imported", n: n)
-                let errs = r["errors"].stringArray
-                if !errs.isEmpty { text += "\n" + errs.prefix(8).joined(separator: "\n") }
-                msg.show(text, kind: f > 0 ? "error" : "success")
+                busy = false
+                result = r
+                msg.clear()
+                step = 3
+                render()
                 onDone()
-                runBtn.title = tr("common.done")
-                runBtn.handler = { [weak self] in self?.dismiss() }
-                runBtn.isEnabled = true
             } catch let e as CoreError where e.code == "import_expired" {
+                // 服务端的临时文件过期了：回到第一步重新选文件
+                busy = false
+                preview = .null
+                fileURL = nil
+                fileName = ""
+                fileSize = 0
+                sheet = ""
+                step = 1
+                render()
                 msg.show(tr("dataio.expired"))
-                runBtn.isEnabled = false
             } catch {
+                busy = false
                 msg.show(errorText(error))
-                runBtn.isEnabled = true
+                updateButtons()
             }
+        }
+    }
+
+    /// 第一步的拖放区：虚线圆角框，中间放图标与按钮；把文件（可选的类型）拖进来等于选了它
+    private final class DropZone: NSView {
+        private let types: [String]
+        private let onFile: (URL) -> Void
+        var isEnabled = true
+        private var hovering = false { didSet { needsDisplay = true } }
+
+        init(content: NSView, types: [String], onFile: @escaping (URL) -> Void) {
+            self.types = types
+            self.onFile = onFile
+            super.init(frame: .zero)
+            content.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(content)
+            NSLayoutConstraint.activate([
+                content.centerXAnchor.constraint(equalTo: centerXAnchor),
+                content.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -8),
+                content.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 16),
+                content.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 16),
+            ])
+            registerForDraggedTypes([.fileURL])
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func draw(_ dirtyRect: NSRect) {
+            let p = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8)
+            let accent = Palette.color("accent")
+            if hovering {
+                accent.withAlphaComponent(0.08).setFill()
+                p.fill()
+            }
+            (hovering ? accent : NSColor.tertiaryLabelColor).setStroke()
+            p.lineWidth = 1.2
+            p.setLineDash([5, 4], count: 2, phase: 0)
+            p.stroke()
+        }
+
+        private func file(_ info: NSDraggingInfo) -> URL? {
+            guard isEnabled, let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+                  urls.count == 1, let u = urls.first, types.contains(u.pathExtension.lowercased()) else { return nil }
+            return u
+        }
+
+        override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+            hovering = file(sender) != nil
+            return hovering ? .copy : []
+        }
+        override func draggingExited(_ sender: NSDraggingInfo?) { hovering = false }
+        override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { file(sender) != nil }
+        override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+            hovering = false
+            guard let u = file(sender) else { return false }
+            onFile(u)
+            return true
+        }
+    }
+
+    /// 导入预览的只读小表格：表头 + 若干行文本，等宽字体，单行截断，悬停看全文；列宽按内容估算
+    private final class PreviewTable: NSView, NSTableViewDataSource, NSTableViewDelegate {
+        private let table = NSTableView()
+        private let scroll = NSScrollView()
+        private var rows: [[String]] = []
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            table.style = .plain
+            table.rowSizeStyle = .custom
+            table.rowHeight = Theme.s(22)
+            table.usesAlternatingRowBackgroundColors = true
+            table.columnAutoresizingStyle = .noColumnAutoresizing
+            table.allowsColumnReordering = false
+            table.allowsColumnSelection = false
+            table.selectionHighlightStyle = .none
+            table.gridStyleMask = [.solidVerticalGridLineMask]
+            table.intercellSpacing = NSSize(width: 0, height: 0)
+            table.dataSource = self
+            table.delegate = self
+            scroll.documentView = table
+            scroll.hasVerticalScroller = true
+            scroll.hasHorizontalScroller = true
+            scroll.autohidesScrollers = true
+            scroll.borderType = .noBorder
+            pin(scroll)
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        private var cellFont: NSFont { Theme.mono(11.5) }
+
+        func set(columns: [String], rows: [[String]]) {
+            self.rows = rows
+            for c in table.tableColumns { table.removeTableColumn(c) }
+            let hf = NSFont.systemFont(ofSize: Theme.smallSize, weight: .semibold)
+            for (i, name) in columns.enumerated() {
+                // 列宽：表头与前几行里最宽的，限制在 64～180（多看到几列，长值截断、悬停看全文）
+                var w = (name as NSString).size(withAttributes: [.font: hf]).width
+                for r in rows where i < r.count { w = max(w, (r[i] as NSString).size(withAttributes: [.font: cellFont]).width) }
+                let c = NSTableColumn(identifier: .init(String(i)))
+                c.title = name
+                c.headerToolTip = name
+                c.width = min(180, max(64, ceil(w) + 18))
+                c.minWidth = 40
+                table.addTableColumn(c)
+            }
+            table.reloadData()
+        }
+
+        func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+
+        func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+            guard let id = tableColumn?.identifier.rawValue, let i = Int(id), rows.indices.contains(row) else { return nil }
+            let text = i < rows[row].count ? rows[row][i] : ""
+            let l = NSTextField.label(text.replacingOccurrences(of: "\n", with: " "), font: cellFont)
+            l.toolTip = text.count > 24 ? text : nil
+            let cell = NSTableCellView()
+            l.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(l)
+            cell.textField = l
+            NSLayoutConstraint.activate([
+                l.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 8),
+                l.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -8),
+                l.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            ])
+            return cell
         }
     }
 }
@@ -510,10 +1215,15 @@ final class RunSQLFileDialog: SheetController {
         result.isHidden = true
         result.translatesAutoresizingMaskIntoConstraints = false
         result.heightAnchor.constraint(equalToConstant: 150).isActive = true
-        var rows: [[NSView]] = [labeled(tr("dataio.file"), hstack([choose, fileLabel], spacing: 8))]
+        // 支持的文件类型放进 i 气泡（界面不铺解释性小字）
+        var rows: [[NSView]] = [labeled(tr("dataio.file"), hstack([choose, InfoButton(tr("dataio.fileTypes")), fileLabel], spacing: 8))]
         if mysql { rows.append(labeled(tr("dataio.targetDb"), hstack([target, InfoButton(tr("dataio.targetDbHelp"))], spacing: 4))) }
         rows.append(labeled(tr("dataio.onError"), policy))
-        let content = vstack([formGrid(rows), NSTextField.secondary(tr("dataio.fileTypes")), progress, progressLabel, result], spacing: 10)
+        // 固定高度的对话框里多出的高度给末尾的占位，表单的行不被拉开
+        let filler = NSView()
+        filler.setContentHuggingPriority(.init(1), for: .vertical)
+        filler.setContentCompressionResistancePriority(.init(1), for: .vertical)
+        let content = vstack([formGrid(rows), progress, progressLabel, result, filler], spacing: 10)
         for x in content.arrangedSubviews { x.translatesAutoresizingMaskIntoConstraints = false; x.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true }
         cancelBtn.keyEquivalent = "\u{1b}"
         cancelBtn.handler = { [weak self] in

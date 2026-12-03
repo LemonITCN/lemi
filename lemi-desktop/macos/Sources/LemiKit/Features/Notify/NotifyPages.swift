@@ -21,7 +21,7 @@ final class ChannelsPage: PrefsPage {
     override func build() {
         let store = NotifyChannels.shared
         let canEdit = atLeast("admin")
-        var head: [NSView] = [NSTextField.wrapping(tr("notify.channelsIntro"), font: Theme.smallFont, color: .secondaryLabelColor, width: 480), spacer()]
+        var head: [NSView] = [NSTextField.label(tr("notify.channels"), font: Theme.font(13, .semibold)), InfoButton(tr("notify.channelsIntro") + "\n\n" + tr("notify.personal")), spacer()]
         if canEdit {
             let b = Button(title: tr("notify.new"), primary: true) { [weak self] in self?.openEditor(nil) }
             b.image = Icons.image("plus", size: Theme.s(12))
@@ -53,7 +53,6 @@ final class ChannelsPage: PrefsPage {
             }
             return listRow(icon: NotifyPages.icon(c["kind"].str), title: c["name"].str, titleColor: c["enabled"].boolValue ? .labelColor : .tertiaryLabelColor, sub: sub, trailing: trailing)
         }, empty: tr("notify.empty")))
-        desc(tr("notify.personal"))
         // 发送记录
         let refresh = IconButton(icon: "refresh", tooltip: tr("common.refresh")) { [weak self] in Task { await self?.loadLogs(reset: true) } }
         addFull(hstack([NSTextField.label(tr("notify.logs"), font: Theme.font(13, .semibold)), spacer(), refresh], spacing: 6))
@@ -261,8 +260,8 @@ final class SMTPPage: PrefsPage {
         }
         let configured = v["configured"].boolValue
         let passSet = v["secrets_set"].stringArray.contains("password")
-        addFull(hstack([Badge(configured ? tr("common.enabled") : tr("notify.smtpNotSet"), color: configured ? Palette.color("success") : .secondaryLabelColor),
-                        NSTextField.wrapping(tr("notify.smtpIntro"), font: Theme.smallFont, color: .secondaryLabelColor, width: 520)], spacing: 8))
+        addFull(hstack([NSTextField.label(tr("notify.smtp"), font: Theme.font(13, .semibold)), InfoButton(tr("notify.smtpIntro")),
+                        Badge(configured ? tr("common.enabled") : tr("notify.smtpNotSet"), color: configured ? Palette.color("success") : .secondaryLabelColor), spacer()], spacing: 6))
         let tls = popup([("ssl", tr("notify.tls.ssl")), ("starttls", tr("notify.tls.starttls")), ("none", tr("notify.tls.none"))], selected: f["tls"].string ?? "ssl") { [weak self] x in self?.f["tls"] = JSON(x) }
         add(grid([
             (tr("notify.smtpHost"), field(f["host"].str, placeholder: "smtp.example.com") { [weak self] x in self?.f["host"] = JSON(x) }),

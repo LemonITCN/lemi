@@ -135,7 +135,7 @@ final class NewUserSheet: ScrollSheet {
         let ok = Button(title: tr("common.create"), primary: true) { [weak self] in self?.create() }
         build(title: tr("settings.newUser"), buttons: [cancel, ok])
         for f in [username, displayName, email] { f.widthAnchor.constraint(equalToConstant: 280).isActive = true }
-        row(tr("auth.username"), username)
+        row(tr("auth.username"), username, help: tr("settings.tempPasswordHint"))
         row(tr("auth.displayName"), displayName)
         row(tr("auth.email"), email)
         role.addItem(withTitle: tr("settings.instanceUser")); role.lastItem?.representedObject = "user"
@@ -144,7 +144,6 @@ final class NewUserSheet: ScrollSheet {
         wsPopup.addItem(withTitle: tr("common.none")); wsPopup.lastItem?.representedObject = ""
         for w in workspaces { wsPopup.addItem(withTitle: w.name); wsPopup.lastItem?.representedObject = w.id }
         row(tr("settings.joinWorkspace"), wsPopup)
-        row("", NSTextField.wrapping(tr("settings.tempPasswordHint"), font: Theme.smallFont, color: .secondaryLabelColor, width: 300))
     }
 
     private func create() {
@@ -251,7 +250,7 @@ final class AuditPage: PrefsPage {
                     ("backup.", tr("settings.actBackup")), ("user.", tr("settings.actUser")), ("workspace.", tr("settings.actWs"))]
         let act = popup(acts, selected: action) { [weak self] v in self?.action = v; Task { await self?.load(more: false) } }
         for p in [src, act] { p.controlSize = .small }
-        let export = Button(title: tr("mac.audit.exportCSV")) { [weak self] in self?.exportCSV() }
+        let export = Button(title: tr("client.audit.export_csv")) { [weak self] in self?.exportCSV() }
         export.image = Icons.image("download", size: Theme.s(12))
         export.imagePosition = .imageLeading
         addFull(hstack([search, src, act, spacer(), export], spacing: 8))

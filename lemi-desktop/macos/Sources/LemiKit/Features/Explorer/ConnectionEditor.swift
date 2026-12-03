@@ -298,7 +298,7 @@ final class ConnectionEditor: SheetController {
         }
         let rows: [NSView] = zip(aiButtons, levels).map { (b, l) in vstack([b, NSTextField.label(l.2, font: Theme.smallFont, color: .tertiaryLabelColor)], spacing: 1) }
         aiAllow.string = conn?.raw["ai_allow"].stringArray.joined(separator: "\n") ?? ""
-        return vstack([NSTextField.wrapping(tr("conn.aiIntro"), font: Theme.smallFont, color: .secondaryLabelColor, width: 560)] + rows +
+        return vstack([hstack([NSTextField.label("AI", font: Theme.font(13, .semibold)), InfoButton(tr("conn.aiIntro"))], spacing: 4)] + rows +
                       [hstack([NSTextField.label(tr("conn.aiAllow"), font: Theme.font), InfoButton(tr("conn.aiAllowHelp"))], spacing: 4), textArea(aiAllow, height: 70, mono: true)], spacing: 8)
     }
 

@@ -204,12 +204,16 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
             return (v.sid, v.ws, v.connId)
         }()
         let catalog = (n as? NavNode)?.catalog ?? ""
+        // 非关系库的非根层：过滤框的内容交给服务端按名称过滤（Redis 键模式走 SCAN MATCH，docs/drivers.md §3）
+        let serverFilter = serverFilterFor(n, path: path)
+        if let nv = n as? NavNode { nv.navFilter = serverFilter }
         n.loading = true
         refreshRow(n)
         Task {
             var query = ["path": JSON(path).encoded(), "limit": "500"]
             if !catalog.isEmpty { query["catalog"] = catalog }
             if !cursor.isEmpty { query["cursor"] = cursor }
+            if !serverFilter.isEmpty { query["filter"] = serverFilter }
             var nodes: [JSON] = []
             var next = ""
             do {
@@ -322,6 +326,24 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
         }
     }
 
+    /// 只刷新某个库下面的层（例如 Redis 改名、删键后），不收起整条连接；找不到这个库的节点时按整条连接处理
+    static func refresh(server: String, connection: String, db: String) {
+        guard let s = shared else { return }
+        var found = false
+        for r in s.roots where r.id == server {
+            for c in s.allConnNodes(r) where c.connId == connection {
+                for case let n as NavNode in c.children ?? [] where n.kind == "database" && n.db == db {
+                    found = true
+                    guard n.children != nil else { continue }
+                    n.children = nil
+                    s.outline.reloadItem(n, reloadChildren: true)
+                    if s.outline.isItemExpanded(n) { s.load(n) }
+                }
+            }
+        }
+        if !found { invalidate(server: server, connection: connection) }
+    }
+
     private func allConnNodes(_ n: TreeNode) -> [ConnNode] {
         var out: [ConnNode] = []
         for c in n.children ?? [] {
@@ -348,6 +370,36 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
     func controlTextDidChange(_ obj: Notification) {
         outline.reloadData()
         if !filter.isEmpty { for r in roots { expandMatches(r) } } else { for r in roots where expandedKeys.contains(r.key) { outline.expandItem(r) } }
+        // 停下 300 ms 后：非关系库展开着的层按新的过滤条件重新取
+        filterDebounce.call { [weak self] in self?.refetchFiltered() }
+    }
+
+    private let filterDebounce = Debouncer(ms: 300)
+
+    /// 过滤框原文（不转小写，交给服务端）
+    private var rawFilter: String { search.stringValue.trimmingCharacters(in: .whitespaces) }
+
+    /// 这一层要带给服务端的过滤条件：非关系库的非根层用过滤框的内容，其余不带（同网页版 serverFilter）
+    private func serverFilterFor(_ n: TreeNode, path: [JSON]) -> String {
+        guard let v = n as? NavNode, !path.isEmpty, let conn = v.conn, !isRelational(v.sid, conn) else { return "" }
+        return rawFilter
+    }
+
+    /// 按别的过滤条件取过的层：展开着的重新取，没展开的清掉（下次展开再取）
+    private func refetchFiltered() {
+        func walk(_ n: TreeNode) {
+            for c in n.children ?? [] {
+                if let v = c as? NavNode, v.children != nil, v.expandable, v.navFilter != serverFilterFor(v, path: v.path.arrayValue) {
+                    v.children = nil
+                    v.nextCursor = ""
+                    outline.reloadItem(v, reloadChildren: true)
+                    if outline.isItemExpanded(v) { load(v) }
+                    continue
+                }
+                walk(c)
+            }
+        }
+        for r in roots { walk(r) }
     }
 
     private func matches(_ n: TreeNode) -> Bool {
@@ -526,6 +578,7 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
 
     private func navMenu(_ v: NavNode) -> [NSMenuItem] {
         guard let conn = v.conn else { return [] }
+        if !isRelational(v.sid, conn) { return vocabMenu(v, conn) }
         var out: [NSMenuItem] = []
         let acts = v.actions
         func add(_ a: String, _ title: String, _ icon: String, danger: Bool = false) {
@@ -567,10 +620,84 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
         return out
     }
 
+    /// 连接是不是关系库（驱动描述的 model）
+    func isRelational(_ sid: String, _ conn: Conn) -> Bool {
+        (Store.shared.server(sid)?.driver(conn.driver)?.model ?? "relational") == "relational"
+    }
+
+    /// 节点的上下文（驱动的菜单与动作用）
+    func nodeContext(_ v: NavNode, _ conn: Conn) -> NodeContext {
+        NodeContext(server: v.sid, ws: v.ws, conn: conn, node: v.node, window: view.window) { [weak self, weak v] in
+            guard let self, let v else { return }
+            self.refreshLevel(of: v)
+        }
+    }
+
+    /// 刷新节点所在的层（父节点重新取子节点）；节点自己展开着时也重新取
+    func refreshLevel(of v: NavNode) {
+        if let p = v.parent {
+            p.children = nil
+            outline.reloadItem(p, reloadChildren: true)
+            if outline.isItemExpanded(p) { load(p) }
+        }
+    }
+
+    /// 非关系库节点的右键菜单（同网页版 navMenu）：按动作词表分组，没有写权限时不显示写操作；驱动追加的菜单项插在危险操作之前
+    private func vocabMenu(_ v: NavNode, _ conn: Conn) -> [NSMenuItem] {
+        let have = Set(v.actions)
+        var groups = NavActions.groups.map { g in g.filter { have.contains($0) && (conn.canWrite || !NavActions.needsWrite($0)) && (conn.canManage || $0 != "users") } }.filter { !$0.isEmpty }
+        let extra = DriverUIRegistry.ui(conn.driver)?.menu?(nodeContext(v, conn)) ?? []
+        let dangerLast = groups.last.map { $0.allSatisfy { NavActions.danger.contains($0) } } ?? false
+        if !extra.isEmpty { groups.insert([], at: dangerLast ? groups.count - 1 : groups.count) }
+        var out: [NSMenuItem] = []
+        for (i, g) in groups.enumerated() {
+            if i > 0 { out.append(.separator()) }
+            if g.isEmpty { out += extra }
+            for a in g {
+                out.append(menuItem(tr("explorer.act." + a), icon: NavActions.icons[a], danger: NavActions.danger.contains(a)) { [weak self] in self?.perform(a, v) })
+            }
+        }
+        return out
+    }
+
     /// 执行 actions 词表里的一个动作（docs/drivers.md §3）。
     func perform(_ a: String, _ v: NavNode) {
         guard let conn = v.conn else { return }
         let s = v.sid, w = v.ws, win = view.window
+        if let custom = DriverUIRegistry.ui(conn.driver)?.actions[a] { custom(nodeContext(v, conn)); return }
+        if !isRelational(s, conn) {
+            switch a {
+            case "data": Open.table(s, w, conn, db: v.db, table: v.objectName, catalog: v.catalog); return
+            case "console": Open.console(s, w, conn, db: v.db, catalog: v.catalog); return
+            case "monitor": Monitor.open(s, w, conn); return
+            case "users": DbUsers.open(s, w, conn); return
+            case "backup": Backup.open(s, w, section: "plans", connection: conn.id); return
+            case "refresh":
+                if v.expandable {
+                    v.children = nil
+                    outline.reloadItem(v, reloadChildren: true)
+                    if outline.isItemExpanded(v) { load(v) }
+                } else { refreshLevel(of: v) }
+                return
+            default: break
+            }
+            if let sec = NavActions.structure[a] { Open.structure(s, w, conn, db: v.db, name: v.objectName, catalog: v.catalog, section: sec); return }
+            if NavActions.admin.contains(a), let win {
+                NavActionSheet(server: s, conn: conn, node: v.node, action: a) { [weak self, weak v] in
+                    guard let self, let v else { return }
+                    self.refreshLevel(of: v)
+                    if v.expandable, v.children != nil { v.children = nil; if self.outline.isItemExpanded(v) { self.load(v) } }
+                    // 删除、改名后关掉这个对象的标签
+                    if ["drop", "rename", "drop_database"].contains(a) {
+                        TabManager.shared.closeWhere { t in
+                            t.connectionId == conn.id && (t.params["database"].str == v.db) && (a == "drop_database" || t.params["table"].str == v.objectName || t.params["name"].str == v.objectName)
+                                && ["table", "structure"].contains(t.kind)
+                        }
+                    }
+                }.present(on: win, size: NSSize(width: 580, height: 440))
+                return
+            }
+        }
         switch a {
         case "data": Open.table(s, w, conn, db: v.db, table: v.objectName, catalog: v.catalog)
         case "console":
@@ -584,8 +711,8 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
         case "new_table": Open.designer(s, w, conn, db: v.db, catalog: v.catalog)
         case "ddl": Open.ddl(s, w, conn, db: v.db, kind: v.objectType, name: v.objectName, catalog: v.catalog)
         case "erd": Open.erd(s, w, conn, db: v.db, catalog: v.catalog)
-        case "export": ExportDialog.present(on: win, server: s, conn: conn, db: v.db, table: v.objectName, where_: nil, orderBy: nil, sql: nil)
-        case "import": ImportDialog.present(on: win, server: s, conn: conn, db: v.db, table: v.objectName) {}
+        case "export": ExportDialog.present(on: win, server: s, conn: conn, db: v.db, table: v.objectName, where_: nil, orderBy: nil, sql: nil, catalog: v.catalog)
+        case "import": ImportDialog.present(on: win, server: s, conn: conn, db: v.db, table: v.objectName, catalog: v.catalog) {}
         case "dump": DumpExportDialog.present(on: win, server: s, conn: conn, db: v.db, tables: v.kind == "database" ? nil : [v.objectName])
         case "run_sql_file": RunSQLFileDialog.present(on: win, server: s, workspace: w, conn: conn, db: v.db)
         case "truncate", "drop": TableOps.danger(a, server: s, workspace: w, conn: conn, db: v.db, table: v.objectName, window: win)

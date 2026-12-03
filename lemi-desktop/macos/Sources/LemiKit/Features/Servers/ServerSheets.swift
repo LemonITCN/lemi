@@ -69,7 +69,7 @@ private func row(_ label: String, _ v: NSView) -> [NSView] {
 // MARK: - 添加服务器
 
 final class AddServerSheet: SheetController {
-    private let name = NSTextField.input("", placeholder: tr("mac.server.namePh"))
+    private let name = NSTextField.input("", placeholder: tr("client.server.name_ph"))
     private let url = NSTextField.input("", placeholder: "https://lemi.example.com")
     private let msg = MessageBar()
     private let ok = Button(title: tr("common.add"), primary: true)
@@ -90,7 +90,7 @@ final class AddServerSheet: SheetController {
 
     private func submit() {
         var u = url.stringValue.trimmingCharacters(in: .whitespaces)
-        guard !u.isEmpty else { msg.show(tr("mac.server.urlRequired")); return }
+        guard !u.isEmpty else { msg.show(tr("client.server.url_required")); return }
         if !u.lowercased().hasPrefix("http://") && !u.lowercased().hasPrefix("https://") { u = "https://" + u }
         while u.hasSuffix("/") { u.removeLast() }
         let n = name.stringValue.trimmingCharacters(in: .whitespaces)
@@ -129,7 +129,7 @@ final class AddServerSheet: SheetController {
                 if let u = URL(string: e.extra["location"].str), let scheme = u.scheme, let host = u.host {
                     url.stringValue = scheme + "://" + host + (u.port.map { ":\($0)" } ?? "")
                 }
-                msg.show(tr("mac.server.redirected", ["url": e.extra["location"].str]), kind: "info")
+                msg.show(tr("client.server.redirected", ["url": e.extra["location"].str]), kind: "info")
             } catch {
                 msg.show(errorText(error))
             }
@@ -154,7 +154,7 @@ final class EditServerSheet: SheetController {
     override func loadView() {
         name.stringValue = server.name
         url.stringValue = server.url
-        let note = NSTextField.secondary(tr("mac.server.urlChangeHint"))
+        let note = NSTextField.secondary(tr("client.server.url_change_hint"))
         let content = vstack([grid([row(tr("common.name"), name), row(tr("server.url"), url)]), note], spacing: 10)
         let cancel = Button(title: tr("common.cancel")) { [weak self] in self?.dismiss() }
         cancel.keyEquivalent = "\u{1b}"

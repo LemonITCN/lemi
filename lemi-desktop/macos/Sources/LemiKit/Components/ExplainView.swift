@@ -107,7 +107,7 @@ final class ExplainView: NSView, NSOutlineViewDataSource, NSOutlineViewDelegate 
 
     private static func statName(_ k: String) -> String {
         if L10n.has("explain.stat." + k) { return tr("explain.stat." + k) }
-        if L10n.has("mac.explain." + k) { return tr("mac.explain." + k) }
+        if L10n.has("client.explain." + k) { return tr("client.explain." + k) }
         return k
     }
 

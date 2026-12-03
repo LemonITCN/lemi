@@ -17,7 +17,7 @@ final class ValuePanel: NSViewController {
     private let imageView = NSImageView()
     private let datePicker = NSDatePicker()
     private let message = MessageBar()
-    private let loadBtn = Button(title: tr("mac.value.loadFull"))
+    private let loadBtn = Button(title: tr("client.value.load_full"))
     private let body = NSView()
 
     static func present(on window: NSWindow, column: ResultColumn, value: JSON, editable: Bool,
@@ -60,7 +60,7 @@ final class ValuePanel: NSViewController {
         let title = NSTextField.label(column.name, font: Theme.boldFont)
         let type = NSTextField.secondary(column.type.lowercased())
         modeKeys = isBinary ? ["hex", "image"] : (isDateKind ? ["text", "date"] : ["text", "json"])
-        modes.items = modeKeys.map { k in k == "text" ? tr("grid.text") : (k == "json" ? "JSON" : (k == "hex" ? "HEX" : (k == "image" ? tr("mac.value.image") : tr("mac.value.date")))) }
+        modes.items = modeKeys.map { k in k == "text" ? tr("grid.text") : (k == "json" ? "JSON" : (k == "hex" ? "HEX" : (k == "image" ? tr("client.value.image") : tr("client.value.date")))) }
         modes.onChange = { [weak self] _ in self?.modeChanged() }
         nullBox.target = self
         nullBox.action = #selector(nullChanged)
@@ -70,7 +70,7 @@ final class ValuePanel: NSViewController {
             Clipboard.copy(self.textView.string)
             Toast.show(tr("common.copied"), in: self.view.window)
         }
-        let formatBtn = IconButton(icon: "format", tooltip: tr("mac.value.format")) { [weak self] in self?.prettyJSON() }
+        let formatBtn = IconButton(icon: "format", tooltip: tr("client.value.format")) { [weak self] in self?.prettyJSON() }
         let top = hstack([title, type, spacer(), loadBtn, modes, nullBox, formatBtn, copyBtn], spacing: 8)
         loadBtn.handler = { [weak self] in self?.loadAll() }
         loadBtn.isHidden = !(isTruncated && loadFull != nil)
@@ -162,7 +162,7 @@ final class ValuePanel: NSViewController {
 
     private func prettyJSON() {
         guard let j = try? JSON.parse(textView.string) else {
-            if mode == "json" && !textView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { message.show(tr("mac.value.jsonInvalid")) }
+            if mode == "json" && !textView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { message.show(tr("client.value.json_invalid")) }
             return
         }
         message.clear()
@@ -227,7 +227,7 @@ final class ValuePanel: NSViewController {
         if mode == "json" || column.kind == "json" || value["$json"].isObject || value["$json"].isArray {
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
-                guard let j = try? JSON.parse(trimmed) else { message.show(tr("mac.value.jsonInvalid")); return }
+                guard let j = try? JSON.parse(trimmed) else { message.show(tr("client.value.json_invalid")); return }
                 if !value["$json"].isNull { onSave(["$json": j]) } else { onSave(.string(j.encoded())) }
                 close()
                 return

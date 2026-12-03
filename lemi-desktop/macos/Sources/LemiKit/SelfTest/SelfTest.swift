@@ -220,12 +220,24 @@ enum SelfTest {
         await settle(1200)
         _ = snapshot(content, "14b-tasks-settings")
 
+        // 四种新库的专属界面：示例库是 SQLite，用构造的数据离屏出图
+        await PostgresUI.selfTest(content, server: local.id, ws: ws)
+        await MongoUI.selfTest(content, server: local.id, ws: ws)
+        await RedisUI.selfTest(content, server: local.id, ws: ws)
+        await ESUI.selfTest(content, server: local.id, ws: ws)
+        // 非关系库的导入导出对话框（构造的数据）
+        await DataIOSelfTest.run(content, server: local.id, ws: ws)
+        // 表格页的文档模型（MongoDB 集合、Elasticsearch 索引）：构造的查询结果，不连服务端
+        await TableTab.selfTestDocModels(server: local.id, ws: ws)
+
         // 账号与权限：MySQL 授权表单（示例库是 SQLite，没有账号能力，只画对话框，不预览不执行）
         let my = Conn(["id": "selftest-mysql", "name": "MySQL", "driver": "mysql", "access": "manage"])
         if let grant = DbUsers.mysqlInfo()["ops"].arrayValue.first(where: { $0["id"].str == "grant" }) {
             await sheetSnapshot(AccountOpSheet(server: local.id, conn: my, op: grant, keyParams: ["user": "report", "host": "%"], legacy: true, canExec: true) { _ in },
                                 size: NSSize(width: 600, height: 560), name: "13-dbusers-grant", wait: 400)
         }
+        // 运行 SQL 文件（示例 SQLite 连接，没有目标库下拉）
+        await sheetSnapshot(RunSQLFileDialog(server: local.id, workspace: ws, conn: c, db: "main"), size: NSSize(width: 600, height: 470), name: "15-run-sql-file", wait: 400)
 
         // 深色模式：先切外观再让运行循环转几圈（控件在外观变化后的下一轮才重画），再取图
         content.appearance = NSAppearance(named: .darkAqua)
@@ -281,25 +293,31 @@ enum SelfTest {
         let sftp: JSON = ["id": "selftest", "kind": "sftp", "name": "NAS（SFTP）", "secrets_set": ["password"],
                           "config": ["host": "nas.example.com", "port": 22, "username": "backup", "path": "/volume1/lemi"]]
         await sheetSnapshot(TargetEditorSheet(server: server, workspace: ws, target: sftp, kinds: kinds) {}, size: NSSize(width: 640, height: 600), name: "11g-backup-target")
-        // 百度网盘授权二维码（白底、按格放大）
-        if let img = TargetEditorSheet.qrImage("https://openapi.baidu.com/device?code=selftest", size: 168) {
-            let iv = NSImageView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
-            iv.image = img
-            let box = ColorView(color: .windowBackgroundColor)
-            box.frame = iv.frame
-            box.addSubview(iv)
-            _ = snapshot(box, "11h-backup-qr")
+        // 百度网盘授权二维码：核心 qr.encode 给位图，界面按格画
+        if let q = try? await Core.shared.call("qr.encode", ["text": "https://openapi.baidu.com/device?code=selftest"]) {
+            let v = QRView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
+            v.set(q)
+            _ = snapshot(v, "11h-backup-qr")
+        } else {
+            record("11h-backup-qr", ok: false, error: "qr.encode 不可用")
         }
     }
 
     /// 对话框离屏取图：放进一个从不上屏的窗口，等异步加载，再取内容视图
-    static func sheetSnapshot(_ vc: NSViewController, size: NSSize, name: String, wait ms: UInt64 = 1500) async {
+    /// setup 在内容加载后、取图前调用（例如加一行、改条件）；dark 时用深色外观
+    static func sheetSnapshot(_ vc: NSViewController, size: NSSize, name: String, wait ms: UInt64 = 1500, dark: Bool = false,
+                              setup: (() -> Void)? = nil) async {
         let win = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: true)
         win.isReleasedWhenClosed = false
+        if dark { win.appearance = NSAppearance(named: .darkAqua) }
         win.contentViewController = vc
         win.setContentSize(size)
         await settle(ms)
-        if let v = win.contentView { _ = snapshot(v, name) }
+        if let setup {
+            setup()
+            await settle(600)
+        }
+        if let v = win.contentView { _ = snapshot(v, name, dark: dark) }
         win.contentViewController = nil
     }
 
