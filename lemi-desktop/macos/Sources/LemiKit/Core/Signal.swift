@@ -1,21 +1,25 @@
 import Foundation
 
+/// 订阅项：非泛型的类，回调按 Any 擦除类型保存。
+/// Xcode 26.6（Swift 6.3.3）在 -O 下给泛型上下文里含 weak 引用的类型生成析构时，EarlyPerfInliner 会崩溃（signal 11），
+/// 订阅项放在泛型类里（结构体或类都一样）都会触发；挪到泛型之外就不再经过那段检查。
+final class SignalSubscription {
+    weak var owner: AnyObject?
+    let fn: (Any) -> Void
+    init(owner: AnyObject, fn: @escaping (Any) -> Void) { self.owner = owner; self.fn = fn }
+}
+
 /// 极简的观察者：订阅方以自身为 owner，owner 释放后自动失效（主线程使用）。
 public final class Signal<T> {
-    // 订阅项用类而不是结构体：Xcode 26.6（Swift 6.3.3）在 -O 下给「泛型类里含 weak 引用的嵌套结构体数组」
-    // 生成析构时，EarlyPerfInliner 会崩溃（signal 11）；换成类后析构只是释放引用，不再触发
-    private final class Sub {
-        weak var owner: AnyObject?
-        let fn: (T) -> Void
-        init(owner: AnyObject, fn: @escaping (T) -> Void) { self.owner = owner; self.fn = fn }
-    }
-    private var subs: [Sub] = []
+    private var subs: [SignalSubscription] = []
 
     public init() {}
 
     public func on(_ owner: AnyObject, _ fn: @escaping (T) -> Void) {
         subs.removeAll { $0.owner == nil }
-        subs.append(Sub(owner: owner, fn: fn))
+        subs.append(SignalSubscription(owner: owner, fn: { v in
+            if let v = v as? T { fn(v) }
+        }))
     }
 
     public func off(_ owner: AnyObject) {

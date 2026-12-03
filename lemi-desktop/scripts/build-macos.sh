@@ -94,8 +94,22 @@ UI_BINS=()
 for triple in arm64-apple-macosx12.0 x86_64-apple-macosx12.0; do
   # 每个架构单独的构建目录：新版 SwiftPM 不论目标架构都输出到同一个 Products 目录，共用会互相覆盖
   scratch="$MACOS/.build/${triple%%-*}"
-  (cd "$MACOS" && swift build -c "$CONFIG" --triple "$triple" --scratch-path "$scratch" --product Lemi)
-  bin="$(cd "$MACOS" && swift build -c "$CONFIG" --triple "$triple" --scratch-path "$scratch" --show-bin-path)/Lemi"
+  extra=()
+  log="$(mktemp)"
+  if ! (cd "$MACOS" && swift build -c "$CONFIG" --triple "$triple" --scratch-path "$scratch" --product Lemi) 2>&1 | tee "$log"; then
+    # 有的 Xcode 版本（例如 Xcode 26.6 / Swift 6.3.3）在 -O 优化时编译器自己崩溃（signal 11，EarlyPerfInliner）：
+    # 只在这种情况下关掉这一个优化步骤重编一次，其他编译错误照常失败
+    if grep -q "signal 11" "$log"; then
+      echo "编译器在优化阶段崩溃，关掉 EarlyPerfInliner 重编（${triple}）…"
+      extra=(-Xswiftc -Xllvm -Xswiftc -sil-disable-pass=early-inline)
+      (cd "$MACOS" && swift build -c "$CONFIG" --triple "$triple" --scratch-path "$scratch" --product Lemi ${extra[@]+"${extra[@]}"})
+    else
+      rm -f "$log"
+      exit 1
+    fi
+  fi
+  rm -f "$log"
+  bin="$(cd "$MACOS" && swift build -c "$CONFIG" --triple "$triple" --scratch-path "$scratch" --show-bin-path ${extra[@]+"${extra[@]}"})/Lemi"
   [ -x "$bin" ] || { echo "界面编译产物不存在：${bin}" >&2; exit 1; }
   UI_BINS+=("$bin")
 done
