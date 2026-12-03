@@ -375,7 +375,7 @@ type Completer  interface { Completion(ctx context.Context, catalog, db string) 
 type StructureReader interface { Collection(ctx context.Context, catalog, db, name string) (*CollectionInfo, error) }
 type Designer        interface { PlanDesign(ctx context.Context, req DesignRequest) (*Plan, error) }  // DesignRequest{Catalog, Database, Table, Spec json.RawMessage}
 type ObjectAdmin     interface { PlanAction(ctx context.Context, req ActionRequest) (*Plan, error) }  // ActionRequest{Action, Catalog, Database, Table, Params}
-type Plan     struct { Steps []PlanStep; Atomic bool; Count *int64; Warnings []string }
+type Plan     struct { Steps []PlanStep; Atomic bool; Count *int64; Warnings []string; Result any }  // Result：执行后只给执行者看一次的结果（新建 API Key 的密钥、reindex 任务 ID 等），不写审计
 type PlanStep struct { Text string; Run func(ctx context.Context) error }
 ```
 
