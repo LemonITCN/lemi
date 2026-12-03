@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Redis 驱动集成测试用的容器（docs/drivers/redis.md §16 测试）：单机 Redis 6 / 7 / 8 与 Valkey 8（带口令）、
+# Redis 驱动集成测试用的容器（docs/drivers/redis.md §17）：单机 Redis 6 / 7 / 8 与 Valkey 8（带口令）、
 # 一个容器里三个端口的 3 主集群、一个容器里的主节点 + 哨兵。
 #
 #   docker-redis.sh up      启动并等到可用，最后打印测试用的环境变量（eval "$(docker-redis.sh up)" 直接导出）
 #   docker-redis.sh down    删除全部容器与匿名卷
 #
-# 镜像默认加 docker.1panel.live 前缀，CI 里设 REDIS_IMAGE_PREFIX= （空）直接从 Docker Hub 拉。
+# 镜像默认加 docker.1panel.live 前缀，CI 里设 REDIS_IMAGE_PREFIX=docker.io/ 直接从 Docker Hub 拉。
 # 口令来自环境变量 LEMI_TEST_REDIS_PASSWORD，没有时随机生成（不写死在仓库里）。
 set -euo pipefail
 

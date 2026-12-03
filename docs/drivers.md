@@ -205,7 +205,7 @@
 每个驱动一个目录 `src/drivers/<id>/index.ts`，在入口里登记两样东西，主界面按连接的驱动取用，没有登记的走通用实现：
 
 - `registerLanguage(query_language, LanguageSpec)`：控制台与表格条件框用。字段：`extension(schema)`（CodeMirror 语言扩展与补全，schema 为补全快照）、`split` / `statementAt`（与服务端同一套切分用例）、`format?`、`example?`、`sql?`（是否 SQL 系，决定引号写法与 SQL 专属功能）、`danger?(stmt)`（返回非空说明时执行前一律弹确认，任何环境都弹，例如 dropDatabase、删除索引）、`browseTemplate?(table, filter)`（「浏览表」生成的查询）、`docView?`（结果区默认视图：table / json / tree）。
-- `registerDriverUI(driverId, DriverUI)`：驱动专属界面。字段：`structure?`（结构标签组件，非关系库的索引 / 校验规则 / 映射页）、`menu?(ctx)`（对象树节点追加的右键菜单项）、`actions?`（覆盖 /nav 动作词表里某个动作的处理，例如 Redis 的 new_key 打开专用对话框）、`rowMenu?(ctx)`（表格行右键追加项，例如「编辑整篇文档」）、`actionFields?(action, node)`（/actions 对话框的字段，可带自己的文案键与 raw 原文传值）。
+- `registerDriverUI(driverId, DriverUI)`：驱动专属界面。字段：`structure?`（结构标签组件，非关系库的索引 / 校验规则 / 映射页）、`menu?(ctx)`（对象树节点追加的右键菜单项）、`actions?`（覆盖 /nav 动作词表里某个动作的处理，例如 Redis 的 new_key 打开专用对话框）、`rowMenu?(ctx)`（表格行右键追加项，例如「编辑整篇文档」）、`actionFields?(action, node)`（/actions 对话框的字段，可带自己的文案键与 raw 原文传值）、`label?(node)`（对象树节点的显示名，例如 Redis 的库节点 `0` 显示为 `db0`；控制台库下拉、备份选库也按它显示）、`dataView?`（表格标签整个换成驱动的视图，例如 Redis 的键视图）、`monitorPanels?`（通用监控页里按分区 ID 换成驱动的面板，例如 Redis 的大键分析、慢日志）。
 
 原生客户端三端对应的专属视图按同样的划分实现（结构页、对象树菜单、行菜单、动作字段），行为以网页版为准。
 

@@ -145,7 +145,7 @@ Redis 键、哈希字段、集合成员都是二进制安全的字节串，接�
 
 ### 6.3 命令表与分类（`sqlclass.RegisterLanguage("redis")`）
 
-命令表在 `internal/driver/redis/commands.go`（Go）与 `lemi-console/src/drivers/redis/commands.ts`（前端，由 `LEMI_REDIS_GEN_TS=1 go test ./internal/driver/redis -run TestGenerateCommandsTS` 生成，vitest 检查两边一致），每条：命令名（带子命令的写成 `CONFIG GET`）、参数写法、分组、元数（arity）、键位置（first/last/step 或特殊规则）、类别、危险 / 禁止 / 必须确认、中英文简介。覆盖 Redis 8 的核心命令、JSON.*（RedisJSON / Redis 8 内置）以及 Redis Stack / Redis 8 的只读查询命令（FT.SEARCH、FT.AGGREGATE、FT.INFO、FT._LIST、TS.GET、TS.RANGE、TS.MRANGE、TS.INFO、BF.EXISTS、CF.EXISTS 等）。命令名不区分大小写。
+命令表在 `internal/driver/redis/commands.go`（Go）与 `lemi-console/src/drivers/redis/commands.ts`（前端，由 `LEMI_REDIS_GEN_TS=1 go test ./internal/driver/redis -run TestCommandsTS` 生成；不带环境变量时同一个测试检查生成文件是最新的），每条：命令名（带子命令的写成 `CONFIG GET`）、参数写法、分组、键位置（first/last/step 或特殊规则）、类别、危险 / 禁止 / 必须确认与原因、是否阻塞、中英文简介。覆盖 Redis 8 的核心命令、JSON.*（RedisJSON / Redis 8 内置）以及 Redis Stack / Redis 8 的只读查询命令（FT.SEARCH、FT.AGGREGATE、FT.INFO、FT._LIST、TS.GET、TS.RANGE、TS.MRANGE、TS.INFO、BF.EXISTS、CF.EXISTS 等）。命令名不区分大小写。
 
 分类结果（`sqlclass.Info`）：
 
@@ -181,6 +181,7 @@ Redis 键、哈希字段、集合成员都是二进制安全的字节串，接�
 
 - 阻塞命令（BLPOP、BRPOP、BLMOVE、BZPOPMIN、XREAD BLOCK、XREADGROUP BLOCK、WAIT…）可以执行，受会话超时约束，「取消」按钮立即生效（§6.6）。
 - 禁止项由主干在执行前拦截（drivers.md §12.5），会话里再检查一次；智能体、MCP、定时任务同样适用。
+- 「必须确认」的命令：网页版控制台执行前弹确认框（任何环境，§15）；智能体任何档位都弹审批，MCP 与定时任务拒绝。
 
 ### 6.5 结果编码（约定）
 
@@ -223,7 +224,7 @@ Redis 键、哈希字段、集合成员都是二进制安全的字节串，接�
 ## 7. 只读
 
 - 双重保证（drivers.md §6）：命令白名单（§6.3 的 `read` 类）+ 可选的只读账号。没有只读账号时连接表单下方提示「只读会话只按命令白名单限制」。
-- 一键只读账号（§12）生成的规则：`ACL SETUSER <用户> reset on ><口令> ~* &* -@all +@read +@connection +info -keys`：`@read` 读数据，`@connection` 是客户端握手需要的（HELLO、SELECT、CLIENT SETNAME、PING），`+info` 供对象树统计键数，`-keys` 防止阻塞服务器。
+- 一键只读账号（§12）生成的规则：`ACL SETUSER <用户> reset on ><口令> ~<键模式，默认 *> &* -@all +@read -keys +ping +echo +select +hello +info +command +client|setname +client|getname +client|id +cluster|info +cluster|slots +cluster|nodes +cluster|myid`，服务器 7.2+ 另加 `+client|setinfo`，7.0+ 另加 `+cluster|shards`：`@read` 读数据；不给整个 `@connection` 类（其中有 `CLIENT KILL`、`CLIENT PAUSE` 这类管理命令），只放行握手与连接池需要的几条；`+info` 供对象树统计键数；集群的几条只读子命令供客户端发现拓扑；`-keys` 防止阻塞服务器。
 - 表格浏览（`/data/query`、`/data/count`、`/data/cell`）、结构、补全只用读命令；只读池里的 `ApplyData`、动作执行、账号操作一律返回 `ErrReadOnly`。
 
 ## 8. 键视图（`/data/query`、`/data/apply`、`/data/cell`）
@@ -299,7 +300,7 @@ Redis 专用操作（`args` 为参数，值按 §5 的单元格写法）：
 
 - 原子性：单机、哨兵与集群（一次提交只涉及一个键，在同一个槽）都在 `WATCH k` 之后先核对类型与全部 `old`，再 `MULTI … EXEC` 一次执行，`atomic=true`；核对不符返回 `failed_at` 为那一处、`applied=0`、「该行已被别人修改或删除，请刷新后重试」；EXEC 因 WATCH 失败返回同样的错误。只有集群里的跨槽改名（`rename` 到另一个槽）不在同一事务里（`DUMP` + `RESTORE` + `DEL`，`atomic=false`）。
 - `dry_run` 只返回命令文本，不连服务器写任何东西。命令文本是能直接在控制台执行的写法（参数按需加引号），超过 512 字节的值截断显示为 `"前 512 字节…"(共 N 字节)`。
-- 键不存在时：insert / `hset` / `rpush` / `sadd` / `zadd` / `xadd` / `set` 会创建键；其余操作报「键不存在」。类型不符报「键的类型是 X，不能执行 Y」。
+- 键不存在时：Redis 专用操作 `set` / `hset` / `lpush` / `rpush` / `sadd` / `zadd` / `xadd` / `json_set` / `xgroup_create` 按自己的类型创建键（一次提交里第一处这样的修改决定类型）；通用的 insert / update / delete（按键现有的类型解释）与其余操作报「键不存在」。类型不符报「键的类型是 X，不能执行这处修改」。
 
 ### 8.3 `/data/cell`
 
@@ -390,7 +391,7 @@ Redis 专用操作（`args` 为参数，值按 §5 的单元格写法）：
 ### 13.1 键视图的导入导出（界面通用）
 
 - 导出：键视图工具栏的「导出」走通用 `/export`（`table` = 键名），按页调用 `BrowseData`，得到 CSV / TSV / JSON / NDJSON / Excel / Markdown（列与键视图相同）。
-- 导入：通用 `/import`（`table` = 键名，JSON / NDJSON / CSV / TSV / Excel），每 500 行一批调用 `ApplyData` 的 `insert`：hash 需要 `field`、`value` 列，list 需要 `value`，set 需要 `member`，zset 需要 `member`、`score`，stream 为 `id`（可空）+ 其余列作为字段。键不存在时按目标类型由第一批创建（导入前要在对象树里先建好键，类型由已有的键决定）。
+- 导入：通用 `/import`（`table` = 键名，JSON / NDJSON / CSV / TSV / Excel），每 500 行一批调用 `ApplyData` 的 `insert`：hash 需要 `field`、`value` 列，list 需要 `value`，set 需要 `member`，zset 需要 `member`、`score`，stream 为 `id`（可空）+ 其余列作为字段。通用的 insert 按键现有的类型解释，所以导入前要先在对象树里建好键（类型由已有的键决定），键不存在时报「键不存在」。
 
 ### 13.2 备份方式（`backup.Kit`，驱动 `redis`）
 
@@ -401,9 +402,10 @@ Redis 专用操作（`args` 为参数，值按 §5 的单元格写法）：
 
 - 计划可选逻辑库（`select_databases=true`），不选 = 全部有键的库。集群只有 0。
 - 一致性：SCAN 不是快照，备份期间被修改的键以读到时为准（与 redis-cli `--rdb` 以外的所有逻辑导出一致）；SCAN 保证备份开始时就存在、全程没被删除的键一定被导出。
-- 还原：`database_map` 可以把源库映射到别的库号（`{"0": "5"}`）；目标库非空时需要输入 `db<库号>` 确认，确认后同名键被覆盖（RESTORE … REPLACE / 先 DEL），其他键保留。TTL：按备份时剩余的毫秒数重新设置（备份里同时记了到期时刻，`lemi` 格式的导入接口可选按原到期时刻还原，已过期的键跳过）。
+- 还原：`database_map` 可以把源库映射到别的库号（`{"0": "5"}`）；目标库非空时需要输入 `db<库号>` 确认，确认后同名键被覆盖（RESTORE … REPLACE / 先 DEL），其他键保留。TTL：按备份时剩余的毫秒数重新设置（备份里同时记了到期时刻；Go 接口 `RestoreOptions.AbsTTL` 可按原到期时刻还原并跳过已过期的键，备份还原界面固定按剩余毫秒数）。按批流水线执行（每批最多 100 个键或 32 MB）。
 - 跨版本：`RESTORE` 报 DUMP 版本或校验和错误（目标服务器比源旧，例如 Redis 8 的备份还原到 Valkey 8 / Redis 7）时，驱动自己解码 DUMP（§13.4）按类型重建；模块类型（ReJSON）用备份里另存的 JSON 文本 `JSON.SET`，其他模块类型无法重建时记为失败并继续下一个键（还原结果里列出）。
-- 还原校验：需要空间备份设置里的 Redis 校验连接（`verify_connections.redis`，必须是本空间非只读的 Redis 连接）。在校验连接上找一个空逻辑库（从最大的库号往下找 `DBSIZE=0` 的；集群要求整个集群为空），按源库逐个还原进去，比对键数与内容哈希（§13.5），比对完删除还原进去的键（记下每个还原的键，逐批 UNLINK；即使取消也执行），结果写 `temp_db_dropped`。
+- 还原校验：需要空间备份设置里的 Redis 校验连接（`verify_connections.redis`，必须是本空间非只读的 Redis 连接）。在校验连接上找一个空逻辑库（从最大的库号往下找 `DBSIZE=0` 的；集群要求整个集群为空），按源库逐个还原进去，比对键数与内容哈希（§13.5），比对完删除还原进去的键（还原时把每个键名记进临时文件，逐批 500 个 UNLINK；即使取消也执行），结果写 `temp_db_dropped`。
+- 扫描去重：SCAN 可能把同一个键返回多次，导出时按键名的 MD5 去重（每千万个键约占 250 MB 内存）。
 
 ### 13.3 `.lemiredis` 格式（NDJSON，每行一个 JSON 对象，UTF-8）
 
@@ -423,17 +425,21 @@ Redis 专用操作（`args` 为参数，值按 §5 的单元格写法）：
 
 ### 13.4 DUMP 解码（`internal/datadump/redis/rdb.go`）
 
-解码 DUMP 负载（`类型字节 + 对象 + RDB 版本(2 字节 LE) + CRC64(8 字节 LE)`），支持 RDB 版本 9–12 的全部内置类型：string（整数编码、LZF 压缩）、list（linkedlist、ziplist、quicklist、quicklist 2 的 PLAIN / PACKED 节点）、set（hashtable、intset、listpack）、zset（ZSET、ZSET_2、ziplist、listpack）、hash（hashtable、ziplist、listpack、Redis 7.4+ 的字段过期 `HASH_METADATA` / `HASH_LISTPACK_EX` 及其 RC 版本）、stream（STREAM_LISTPACKS 1–3：条目、删除标记、首末 ID、`entries_added`、`max_deleted_entry_id`、消费组、PEL、消费者及 `active_time`）；模块类型只取出模块名（`ReJSON-RL` 等）。用途：跨版本还原时按类型重建、命令文本导出、还原校验的内容哈希。用 Redis 6、7、8 与 Valkey 8 的真实 DUMP 输出做往返测试。
+解码 DUMP 负载（`类型字节 + 对象 + RDB 版本(2 字节 LE) + CRC64(8 字节 LE)`），覆盖 Redis 6 到 8.x（RDB 版本 9–17）与 Valkey 的全部内置类型：string（整数编码、LZF 压缩）、list（linkedlist、ziplist、quicklist、quicklist 2 的 PLAIN / PACKED 节点）、set（hashtable、intset、listpack）、zset（ZSET、ZSET_2、ziplist、listpack）、hash（hashtable、ziplist、listpack、Redis 7.4+ 的字段过期 `HASH_METADATA` / `HASH_LISTPACK_EX` 及其 RC 版本）、stream（类型 15 / 19 / 21：条目、删除标记、首末 ID、`entries_added`、`max_deleted_entry_id`、消费组、PEL、消费者及 `active_time`；Redis 8.8+ 的类型 27 另有每个消费组的「放回列表」（XNACK）与流的幂等写入（IDMP）设置、跟踪中的生产者记录）；模块类型只取出模块名（`ReJSON-RL` 等）。
+
+- 整个负载必须正好解析完，多出或缺少字节都报「不支持的格式」，更新的服务器格式不会被静默误读；不认识的类型（例如没有发布过的类型 26）同样报错。解码失败的键：还原时记为失败并继续，命令文本里原样写 `RESTORE`。
+- listpack、ziplist 必须以 0xFF 结尾，intset、LZF 越界都报错。
+- 用途：跨版本还原时按类型重建、命令文本导出、内容哈希。用 Redis 6、7、8（8.12）与 Valkey 8 的真实 DUMP 输出逐类型逐编码比对（与命令读出的值一致）。
 
 ### 13.5 内容哈希（约定）
 
-每个键的逻辑摘要 = SHA-256(类型 ‖ 规范化的值 ‖ 是否有过期时间)，与编码、RDB 版本、条目顺序无关的部分做了规范化：string 为字节；list 按顺序；set 成员排序；hash 字段排序（不含字段过期时间）；zset 按成员排序（分数用最短往返文本）；stream 为条目（ID 与字段值，按 ID）+ 最后 ID + 消费组（名字与 last-delivered-id，不含 PEL 与消费者，命令文本无法还原它们）；模块类型为 DUMP 去掉 10 字节尾部后的字节。库的内容哈希 = 全部键的 SHA-256(键名 ‖ 逻辑摘要) 按 256 位无符号整数求和（与扫描顺序无关），写进清单（`hash_algorithm = "lemi-redis-sum256/1"`）与 `.lemiredis` 的 `end` 行。校验时对还原进去的库同样计算并比对；键数不同、哈希不同都记入 `mismatches`。
+每个键的逻辑摘要 = SHA-256(类型 ‖ 规范化的值 ‖ 是否有过期时间)，与编码、RDB 版本、条目顺序无关的部分做了规范化：string 为字节；list 按顺序；set 成员排序；hash 字段排序（不含字段过期时间）；zset 按成员排序（分数用最短往返文本）；stream 为条目（ID 与字段值，按 ID）+ 最后 ID（0-0 不计）+ 消费组（名字与 last-delivered-id；不含 PEL、放回列表、消费者与幂等写入记录，按类型重建时还原不了它们）；模块类型为 DUMP 去掉 10 字节尾部后的字节。库的内容哈希 = 全部键的 SHA-256(键名 ‖ 逻辑摘要) 按 256 位无符号整数求和（与扫描顺序无关），写进清单（`hash_algorithm = "lemi-redis-sum256/1"`）与 `.lemiredis` 的 `end` 行。校验时对还原进去的库同样计算并比对；键数不同、哈希不同都记入 `mismatches`。
 
 ### 13.6 命令文本（`.redis`）
 
 ```
 # Lemi Redis 命令导出（lemiredis-commands/1）
-# 来源：Redis 8.0.2 standalone，2026-12-02 03:00:00 UTC
+# 来源：Redis 8.12.0 standalone，2026-12-02 03:00:00 UTC
 SELECT 0
 DEL user:1
 HSET user:1 name alice age 30
@@ -444,15 +450,17 @@ DEL events
 XADD events 1764633600000-0 type login uid 1
 XSETID events 1764633600000-0 ENTRIESADDED 1 MAXDELETEDID 0-0
 XGROUP CREATE events workers 0-0 ENTRIESREAD 0
-# 消费组 workers 有 1 条待确认消息（PEL），命令文本无法还原
+# 流的消费组里待确认的消息（PEL）不能按类型重建，已跳过
 DEL mod:1
 RESTORE mod:1 0 "<模块类型的 DUMP，\x 转义>" REPLACE
+# end db 0 keys=4 hash=<64 位十六进制>
 # done 4
 ```
 
-- 参数按 §6.2 的写法加引号（只在需要时）；每条命令最多 500 个元素，大集合拆成多条。浮点分数用最短往返文本，`inf` 写 `+inf` / `-inf`。
-- 字段过期时间（Redis 7.4+）写成 `HPEXPIRE k <毫秒> FIELDS n f…`；目标服务器不支持时这一行报错、不影响其余命令。
-- 还原只执行这些命令：SELECT、DEL、SET、HSET、RPUSH、SADD、ZADD、XADD、XSETID、XGROUP CREATE、XGROUP CREATECONSUMER、JSON.SET、PEXPIRE、HPEXPIRE、RESTORE（白名单，防止被篡改的备份文件执行任意命令）；`SELECT` 按库名映射改写；按 100 条一批流水线执行。最后一行 `# done N` 缺失说明文件被截断。
+- 参数按 §6.2 的写法加引号（只在需要时）；每条命令最多 500 个元素，大集合拆成多条。浮点分数用最短往返文本，`inf` 写 `+inf` / `-inf`。不能完整重建的部分（PEL 等）写成注释，同一种提醒只写一次。
+- 空的流：从没写过消息的（`XGROUP CREATE … MKSTREAM` 建的）借一个临时消费组 `__lemi_restore__` 建流再删掉，最后 ID 保持 0-0；消息删光了的写 `XADD k MAXLEN 0 <最后 ID> _ _` 再 `XSETID`。
+- 按导出时的服务器版本写选项，还原时按目标服务器的版本调整：`XSETID` 的 `ENTRIESADDED` / `MAXDELETEDID` 与 `XGROUP CREATE` 的 `ENTRIESREAD` 在 7.0 以下去掉；`XGROUP CREATECONSUMER` 在 6.2 以下跳过；字段过期时间 `HPEXPIREAT k <毫秒时刻> FIELDS n f…` 在 7.4 以下（含 Valkey 8）跳过；幂等写入设置 `XCFGSET k IDMP-DURATION d IDMP-MAXSIZE m` 在 8.6 以下跳过（不是默认值时提醒）。跳过的部分记入还原结果的提醒。
+- 还原只执行这些命令（白名单，防止被篡改的备份文件执行任意命令）：SELECT、DEL、UNLINK、SET、HSET、RPUSH、SADD、ZADD、XADD、XSETID、XGROUP CREATE、XGROUP CREATECONSUMER、XGROUP DESTROY（只许删 `__lemi_restore__`）、XCFGSET、JSON.SET、EXPIRE、PEXPIRE、PEXPIREAT、HPEXPIRE、HPEXPIREAT、RESTORE；参数个数不够的行直接拒绝。`SELECT` 按库号映射改写；按 100 条一批流水线执行；`RESTORE` 报版本不兼容时解码后按类型重建。最后一行 `# done N` 缺失说明文件被截断。
 
 ### 13.7 安全
 
@@ -467,10 +475,13 @@ RESTORE mod:1 0 "<模块类型的 DUMP，\x 转义>" REPLACE
 
 ## 15. 网页版（`lemi-console/src/drivers/redis`）
 
-- 语言：CodeMirror 的 Redis 命令语言（命令名、引号字符串、数字、注释着色），命令名补全（带分组、只读 / 写 / 危险标记与简介）、键名补全（补全接口的键与前缀）、hash 字段补全（`HGET k ` 之后），命令参数提示（光标所在命令的参数写法，当前参数高亮）；切分与服务端一致（共用 `split_cases.json`）；`browseTemplate` 按类型生成查看命令（`HGETALL k`、`LRANGE k 0 99`…）。
-- 键视图：在表格页按数据模型登记的专用视图（`registerDataView('keyvalue', …)`，`src/drivers/registry.ts`）。上方键信息（类型、TTL 可改、编码、内存、长度、刷新、改名、删除、在控制台打开），下方按类型：string 值编辑器（文本 / JSON / 十六进制 / 图片，大值按需加载）；hash / list / set / zset / stream 表格（增删改、字段 / 成员模式过滤、zset 按分数正倒序、list 插入首尾、stream 消费组侧栏）；ReJSON 树编辑。
-- 对象树：库节点显示为 `db0`，文件夹与键按 §4；「新建键」「按模式删除」「清空库」用 Redis 专用对话框（先显示匹配数量、输入 `db<n>` 确认）；名称过滤传给 `/nav`（explorer 的通用改动：非关系库的已展开层按过滤条件重新取，所有驱动受益）。
-- 监控：通用监控页，`bigkeys` 与 `slow` 两个分区用 Redis 专用面板（开始 / 取消扫描、进度、按类型汇总；慢日志的参数展开与清空）。账号：通用账号页。
+界面部分都经 `registerLanguage('redis', …)` 与 `registerDriverUI('redis', …)` 登记（drivers.md §11.1）。
+
+- 语言：CodeMirror 的 Redis 命令语言（命令名、引号字符串、数字、注释着色），命令名补全（带分组、只读 / 写 / 需确认 / 禁止标记与简介）、键名补全（补全接口的键与前缀）、hash 字段补全（`HGET k ` 之后），命令参数提示（光标所在命令的参数写法，当前参数高亮）；切分与服务端一致（共用 `split_cases.json`）；`danger` 对命令表里「必须确认」的命令（§6.4）返回「命令（简介）」，控制台执行前在任何环境都先确认；`browseTemplate` 为 `TYPE <键>`（键视图自己按类型生成查看命令）。命令表 `commands.ts` 由 Go 侧生成。
+- 键视图（`DriverUI.dataView`，表格标签整个换掉）：上方键信息（类型、TTL 可改、编码、内存、长度、刷新、改名、删除、在控制台打开），下方按类型：string 值编辑器（文本 / JSON / 十六进制 / 图片，大值先加载完整值再编辑）；hash / list / set / zset / stream 表格（增删改、字段 / 成员模式过滤、zset 按分数正倒序、list 插入首尾、stream 消费组侧栏）；ReJSON 树编辑。string、ReJSON 的保存走通用 update（带旧值做乐观并发），list 删除走通用 delete（带旧值），stream 新增 / 删除与消费组用 §8.2 的扩展操作，TTL 用 `expire` / `persist`，改名用 `rename`，删除键走 `/actions` 的 `drop`。
+- 对象树：库节点显示为 `db0`（`DriverUI.label`，控制台库下拉、备份选库与还原映射同样显示），文件夹与键按 §4；「新建键」「按模式删除」「清空库」接管为专用对话框（`DriverUI.actions`）：按模式删除先统计匹配数量、输入数量确认，请求里总带明确的 `params.pattern`；清空库输入 `db<n>` 确认。名称过滤传给 `/nav`（explorer 的通用改动：非关系库的非根层按过滤条件重新取，防抖 300 毫秒；「加载更多」合并分页里重复出现的文件夹并累加数量）。
+- 监控：通用监控页，`bigkeys` 与 `slow` 两个分区换成 Redis 专用面板（`DriverUI.monitorPanels`：开始 / 取消扫描、1.5 秒取一次进度、按类型汇总；慢日志的参数展开与清空）。账号：通用账号页。
+- 备份：沿用通用备份页（按 `/backups/methods` 选库与校验连接）；方式名称与说明、还原方式、校验连接说明在 `backup` 词条里（`method.commands`、`methodHelp.lemi_redis`、`methodHelp.commands`、`restore.methodCommands`、`form.verifyConnHelpRedis`）；还原向导对 Redis 按逻辑库号映射，命令文本备份用 `commands` 还原。
 
 ## 16. 约定汇总（契约没写清、由本驱动决定）
 
@@ -486,3 +497,24 @@ RESTORE mod:1 0 "<模块类型的 DUMP，\x 转义>" REPLACE
 10. 新增备份方式 `commands`（可读的命令文本）；还原到非空库在确认后用 REPLACE 语义；内容哈希按 §13.5 规范化。
 11. 校验连接上自动选一个空逻辑库，校验结束只删除还原进去的键。
 12. 大键分析为后台任务，经 `GET /monitor/bigkeys?op=start|cancel` 控制；慢日志分区带 `reset` 动作（清空整个慢日志）。
+13. 控制台事务中连接断开：在新连接建立时（go-redis 的 OnConnect）发现会话在事务或 WATCH 中，就放弃这条连接并报「连接已断开，未提交的事务已被服务器放弃」，不会把后面的命令发到不在事务里的新连接上。
+14. 只读账号不给整个 `@connection` 类，只放行握手、连接池与集群拓扑需要的子命令（§7）。
+15. 命令文本对目标服务器版本不支持的选项与命令按 §13.6 去掉或跳过，并记入还原提醒；空的流按 §13.6 重建，最后 ID 与原来一致。
+16. DUMP 解码要求整个负载解析完（§13.4），解码不了的键按失败处理而不是猜测格式。
+
+## 17. 测试
+
+- 不连服务器的单元测试随 `go test ./...` 运行：切分与参数解析（与前端共用 `testdata/split_cases.json`）、命令表与分类、只读矩阵、键名编码、DUMP 解码的边界（LZF、listpack、ziplist、intset、模块名、截断与未知类型）、内容哈希的顺序无关性、备份方式与驱动描述一致。
+- 集成测试连真实服务器，没有设置环境变量时跳过。本机用 `internal/driver/redis/testdata/docker-redis.sh up` 起容器（单机 Redis 6 / 7 / 8 与 Valkey 8 带口令、一个容器里的 3 主集群、主节点 + 哨兵，容器名 `lemi-redis-*`），它最后打印 `LEMI_TEST_REDIS`、`LEMI_TEST_REDIS_PASSWORD`、`LEMI_TEST_REDIS_CLUSTER`、`LEMI_TEST_REDIS_SENTINEL`；测完 `docker-redis.sh down` 删除容器与匿名卷。CI 的 `redis-test` 任务同样用这个脚本。
+
+```
+go test -count=1 -p 1 ./internal/driver/redis/... ./internal/datadump/redis/...
+```
+
+| 测试 | 内容 |
+|---|---|
+| `internal/driver/redis` `TestStandalone` | 每台单机服务器：对象树（分组、分页、过滤）、控制台（编码、事务、SCAN 续取、取消、只读会话）、键视图各类型的浏览与编辑（乐观并发、整体原子、预览）、对象动作、结构与补全、监控、ACL 与只读账号 |
+| `TestCluster` / `TestSentinel` | 集群的槽路由、无键命令分发、跨槽改名、SCAN 游标；哨兵发现主节点 |
+| `TestRedisHTTP` | 完整 HTTP 栈：驱动描述、连接、对象树过滤与分页、控制台（KEYS / 脚本被拒、SELECT）、查看者只读、键视图编辑与取完整值、导出导入、对象动作、监控、ACL、备份 → 还原校验 → 还原（确认覆盖）、命令文本下载 |
+| `TestRedisAITools` / `TestRedisAIConfirm` | 智能体工具：白名单（库号.键模式）、只读查询、禁止与必须确认的命令、MCP 拒绝 |
+| `internal/datadump/redis` | 真实 DUMP 逐类型逐编码解码比对（含字段过期、流的消费组与 8.8+ 的类型 27）、两种格式往返（TTL、大键、二进制键、覆盖还原、截断与篡改的文件）、Redis 8 的备份还原到 6 / 7 / Valkey 8（按类型重建）、还原校验与清理 |
