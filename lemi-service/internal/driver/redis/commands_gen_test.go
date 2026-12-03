@@ -72,6 +72,8 @@ func TestCommandsTS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Windows 上 git 可能按 CRLF 检出前端文件：比较前统一成 LF
+	got = bytes.ReplaceAll(got, []byte("\r\n"), []byte("\n"))
 	if !bytes.Equal(got, want) {
 		t.Fatal("前端命令表与 commands.go 不一致，请运行：LEMI_REDIS_GEN_TS=1 go test ./internal/driver/redis -run TestCommandsTS")
 	}
