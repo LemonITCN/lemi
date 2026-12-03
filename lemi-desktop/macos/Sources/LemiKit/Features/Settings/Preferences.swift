@@ -674,6 +674,8 @@ final class AccountPrefsPage: PrefsPage {
         let u = s.user
         var name = u["display_name"].str, email = u["email"].str, locale = u["locale"].str
         section(tr("settings.profile"))
+        // 本机所有者的说明放进小节标题后面的 i 气泡
+        if s.isLocal { desc(tr("client.prefs.local_owner")) }
         let msg = MessageBar()
         add(grid([
             (tr("auth.username"), NSTextField.label(u["username"].str, font: Theme.font)),
@@ -681,7 +683,6 @@ final class AccountPrefsPage: PrefsPage {
             (tr("auth.email"), field(email) { email = $0 }),
             (tr("settings.language"), popup([("", tr("client.settings.lang.system")), ("zh-CN", "中文"), ("en", "English")], selected: locale) { locale = $0 }),
         ]))
-        if s.isLocal { add(NSTextField.secondary(tr("client.prefs.local_owner"))) }
         add(hstack([Button(title: tr("common.save")) { [weak self] in
             guard let self else { return }
             Task {

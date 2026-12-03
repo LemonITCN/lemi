@@ -1215,10 +1215,15 @@ final class RunSQLFileDialog: SheetController {
         result.isHidden = true
         result.translatesAutoresizingMaskIntoConstraints = false
         result.heightAnchor.constraint(equalToConstant: 150).isActive = true
-        var rows: [[NSView]] = [labeled(tr("dataio.file"), hstack([choose, fileLabel], spacing: 8))]
+        // 支持的文件类型放进 i 气泡（界面不铺解释性小字）
+        var rows: [[NSView]] = [labeled(tr("dataio.file"), hstack([choose, InfoButton(tr("dataio.fileTypes")), fileLabel], spacing: 8))]
         if mysql { rows.append(labeled(tr("dataio.targetDb"), hstack([target, InfoButton(tr("dataio.targetDbHelp"))], spacing: 4))) }
         rows.append(labeled(tr("dataio.onError"), policy))
-        let content = vstack([formGrid(rows), NSTextField.secondary(tr("dataio.fileTypes")), progress, progressLabel, result], spacing: 10)
+        // 固定高度的对话框里多出的高度给末尾的占位，表单的行不被拉开
+        let filler = NSView()
+        filler.setContentHuggingPriority(.init(1), for: .vertical)
+        filler.setContentCompressionResistancePriority(.init(1), for: .vertical)
+        let content = vstack([formGrid(rows), progress, progressLabel, result, filler], spacing: 10)
         for x in content.arrangedSubviews { x.translatesAutoresizingMaskIntoConstraints = false; x.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true }
         cancelBtn.keyEquivalent = "\u{1b}"
         cancelBtn.handler = { [weak self] in

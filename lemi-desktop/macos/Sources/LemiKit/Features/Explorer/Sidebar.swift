@@ -326,6 +326,24 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
         }
     }
 
+    /// 只刷新某个库下面的层（例如 Redis 改名、删键后），不收起整条连接；找不到这个库的节点时按整条连接处理
+    static func refresh(server: String, connection: String, db: String) {
+        guard let s = shared else { return }
+        var found = false
+        for r in s.roots where r.id == server {
+            for c in s.allConnNodes(r) where c.connId == connection {
+                for case let n as NavNode in c.children ?? [] where n.kind == "database" && n.db == db {
+                    found = true
+                    guard n.children != nil else { continue }
+                    n.children = nil
+                    s.outline.reloadItem(n, reloadChildren: true)
+                    if s.outline.isItemExpanded(n) { s.load(n) }
+                }
+            }
+        }
+        if !found { invalidate(server: server, connection: connection) }
+    }
+
     private func allConnNodes(_ n: TreeNode) -> [ConnNode] {
         var out: [ConnNode] = []
         for c in n.children ?? [] {

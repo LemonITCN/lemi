@@ -677,7 +677,7 @@ final class RedisKeyTab: TabController {
         setParam("table", JSON(name))
         tab.title = name
         tab.key = "table:\(tab.server):\(c.id)::\(db):\(name)"
-        Sidebar.invalidate(server: tab.server, connection: c.id)
+        Sidebar.refresh(server: tab.server, connection: c.id, db: db)
         await doLoad(keep: false, force: true)
         return true
     }
@@ -698,7 +698,7 @@ final class RedisKeyTab: TabController {
                     return
                 }
                 Toast.success(tr("redis.key.deleted", ["name": name]), in: view.window)
-                Sidebar.invalidate(server: tab.server, connection: c.id)
+                Sidebar.refresh(server: tab.server, connection: c.id, db: db)
                 await TabManager.shared.close(tab.id, force: true)
             } catch { Toast.error(error, in: view.window) }
         }

@@ -236,6 +236,8 @@ enum SelfTest {
             await sheetSnapshot(AccountOpSheet(server: local.id, conn: my, op: grant, keyParams: ["user": "report", "host": "%"], legacy: true, canExec: true) { _ in },
                                 size: NSSize(width: 600, height: 560), name: "13-dbusers-grant", wait: 400)
         }
+        // 运行 SQL 文件（示例 SQLite 连接，没有目标库下拉）
+        await sheetSnapshot(RunSQLFileDialog(server: local.id, workspace: ws, conn: c, db: "main"), size: NSSize(width: 600, height: 470), name: "15-run-sql-file", wait: 400)
 
         // 深色模式：先切外观再让运行循环转几圈（控件在外观变化后的下一轮才重画），再取图
         content.appearance = NSAppearance(named: .darkAqua)
