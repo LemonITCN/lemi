@@ -735,9 +735,10 @@ final class ReportShareSheet: SheetController {
                 l.isSelectable = true
                 l.lineBreakMode = .byCharWrapping
                 l.maximumNumberOfLines = 3
-                let copy = IconButton(icon: "copy", tooltip: tr("common.copy")) { [weak self] in
+                let win = view.window
+                let copy = IconButton(icon: "copy", tooltip: tr("common.copy")) { [weak win] in
                     Clipboard.copy(link)
-                    Toast.show(tr("common.copied"), in: self?.view.window)
+                    Toast.show(tr("common.copied"), in: win)
                 }
                 linkBox.addArrangedSubview(hstack([l, copy], spacing: 6, align: .top))
                 linkBox.addArrangedSubview(NSTextField.wrapping(tr("reports.linkOnce"), font: Theme.smallFont, color: .secondaryLabelColor, width: 440))
