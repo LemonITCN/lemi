@@ -105,6 +105,13 @@ async fn open_table(server: &str, args: &Value) -> Result<Value, String> {
             let _ = p;
         }
     }
+    // 驱动登记了数据视图（Redis 键视图）：打开它，状态取视图登记的 read_state
+    if let Some(v) = crate::features::drivers::hosts::dataview::open(server, &c, api::s(args, "catalog"), &db, table, true) {
+        let dyn_page: Rc<dyn crate::app::workbench::TabPage> = v.clone();
+        let mut out = dyn_page.read_state(20);
+        out["tab_id"] = json!(find_tab_id(&dyn_page));
+        return Ok(out);
+    }
     let page = crate::features::table::open(server, &c, &db, table, &params, true).ok_or_else(|| tr("wstools.tabClosed"))?;
     page.wait_loaded().await;
     let want = strs(args, "columns");
