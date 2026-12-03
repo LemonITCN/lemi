@@ -10,7 +10,7 @@ export default {
     schemas: 'Schemas', databases: 'Databases', sequences: 'Sequences', types: 'Types', extensions: 'Extensions', matviews: 'Materialized views', partitions: 'Partitions', roles: 'Roles', users: 'Users',
   },
   act: {
-    data: 'Open data', console: 'New query console', design: 'View structure', indexes: 'Indexes', mapping: 'Mapping', settings: 'Settings', stats: 'Statistics',
+    data: 'Open data', console: 'New query console', ddl: 'View definition', design: 'View structure', indexes: 'Indexes', mapping: 'Mapping', settings: 'Settings', stats: 'Statistics',
     export: 'Export data…', import: 'Import data…', new_table: 'New table…', new_collection: 'New collection…', new_key: 'New key…', new_index: 'New index…', create_database: 'New database…',
     rename: 'Rename…', ttl: 'Set expiry…', monitor: 'Server monitor', users: 'Users & privileges', backup: 'Backup plans', copy_name: 'Copy name', refresh: 'Refresh',
     truncate: 'Empty…', delete_keys: 'Delete keys by pattern…', flush: 'Flush database…', drop: 'Delete…', drop_database: 'Drop database…',

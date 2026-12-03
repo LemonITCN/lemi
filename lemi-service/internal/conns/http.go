@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -131,14 +132,16 @@ func (s *Service) hList(srv *web.Server, w http.ResponseWriter, r *http.Request)
 	}
 	u := web.UserOf(r)
 	out := []map[string]any{}
+	var seen []Connection // 文件夹只从看得见的连接里取（本机文件连接等对其他人不可见的不能经文件夹名露出来）
 	for i := range list {
 		lvl := s.Access(r.Context(), u, &list[i])
 		if lvl == LevelNone {
 			continue
 		}
+		seen = append(seen, list[i])
 		out = append(out, s.View(&list[i], lvl))
 	}
-	return web.OK(w, map[string]any{"connections": out, "folders": Folders(list)})
+	return web.OK(w, map[string]any{"connections": out, "folders": Folders(seen)})
 }
 
 func (s *Service) hCreate(srv *web.Server, w http.ResponseWriter, r *http.Request) error {
@@ -154,7 +157,9 @@ func (s *Service) hCreate(srv *web.Server, w http.ResponseWriter, r *http.Reques
 	if err != nil {
 		return err
 	}
-	srv.AuditR(r, audit.Entry{Action: "connection.create", WorkspaceID: ws, ConnectionID: c.ID, Target: c.Name}, map[string]any{"driver": c.Driver, "ai_level": c.AILevel})
+	if !c.Reused {
+		srv.AuditR(r, audit.Entry{Action: "connection.create", WorkspaceID: ws, ConnectionID: c.ID, Target: c.Name}, map[string]any{"driver": c.Driver, "ai_level": c.AILevel, "local_only": c.LocalOnly})
+	}
 	return web.OK(w, s.View(c, LevelManage))
 }
 
@@ -191,7 +196,8 @@ func (s *Service) hDelete(srv *web.Server, w http.ResponseWriter, r *http.Reques
 	if err := s.Delete(r.Context(), c); err != nil {
 		return err
 	}
-	srv.AuditR(r, audit.Entry{Action: "connection.delete", WorkspaceID: c.WorkspaceID, ConnectionID: c.ID, Target: c.Name}, nil)
+	// 连接已经删了，审计按连接 ID 判断不出是不是本机文件连接：直接标上
+	srv.AuditR(r, audit.Entry{Action: "connection.delete", WorkspaceID: c.WorkspaceID, ConnectionID: c.ID, Target: c.Name, LocalOnly: c.LocalOnly}, nil)
 	return web.OK(w, map[string]any{"ok": true})
 }
 
@@ -414,8 +420,12 @@ func (s *Service) Collection(ctx context.Context, c *Connection, catalog, db, na
 	return ci, nil
 }
 
-// Completion 结构快照：表 → 列（编辑器补全、智能体用）。
+// Completion 结构快照：表 → 列（编辑器补全、智能体用）。驱动实现了 driver.Completer（PostgreSQL）时交给驱动，
+// 连接池已经按 catalog 选好，这里不再传 catalog。
 func (s *Service) Completion(ctx context.Context, sc driver.SQLConn, db string) (map[string][]string, error) {
+	if cp, ok := sc.(driver.Completer); ok {
+		return cp.Completion(ctx, "", db)
+	}
 	if sc.Dialect() == "mysql" {
 		return mysql.Completion(ctx, sc.DB(), db)
 	}
@@ -1062,7 +1072,12 @@ func (s *Service) hUserSQL(srv *web.Server, w http.ResponseWriter, r *http.Reque
 	return web.OK(w, map[string]any{"statements": masked, "ok": true})
 }
 
+// rePasswordClause PostgreSQL 的 PASSWORD '…'（CREATE / ALTER ROLE）。
+var rePasswordClause = regexp.MustCompile(`(?i)\bPASSWORD\s+'(?:[^']|'')*'`)
+
+// maskPassword 把语句里的口令换成星号：MySQL 的 IDENTIFIED BY '…'，PostgreSQL 的 PASSWORD '…'。
 func maskPassword(st string) string {
+	st = rePasswordClause.ReplaceAllString(st, "PASSWORD '******'")
 	i := strings.Index(strings.ToUpper(st), "IDENTIFIED BY ")
 	if i < 0 {
 		return st

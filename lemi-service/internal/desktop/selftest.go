@@ -22,7 +22,8 @@ import (
 
 // selftest.seed（docs/desktop.md §10）：在本机内核里建一个示例 SQLite 库与连接（多种类型的表、外键、视图、触发器、
 // 几千行数据），再造一张示例图表、一张 ER 图、一个查询结果、一份报告与一段可回放的智能体对话（不调用模型，直接写进会话存储），
-// 供三端 --selftest 离屏渲染各页面。数据由固定种子生成，每次一样。每调用一次建一套新的。
+// 并配置一个只用于自测的静态模型供应商（AI 面板显示模型而不是「未配置」），供三端 --selftest 离屏渲染各页面。
+// 数据由固定种子生成，每次一样。每调用一次建一套新的数据；自测模型供应商已有时复用。
 
 // SeedResult 是 selftest.seed 的返回。
 type SeedResult struct {
@@ -38,7 +39,67 @@ type SeedResult struct {
 	DiagramID      string   `json:"diagram_id"`
 	ReportID       string   `json:"report_id"`
 	ConversationID string   `json:"conversation_id"`
-	Rows           int      `json:"rows"` // 示例库的总行数
+	Rows           int      `json:"rows"`        // 示例库的总行数
+	ProviderID     string   `json:"provider_id"` // 自测模型供应商
+	ModelRef       string   `json:"model_ref"`   // 自测模型的引用（<供应商 ID>/<模型 ID>）
+}
+
+// 自测模型供应商：自定义供应商，地址用保留域名 .invalid（RFC 2606，永远解析不到），手填一个模型、不自动拉取列表，
+// 所以列模型不会联网；真有人用它发消息也只会得到「连不上」的错误，不会把任何内容发到外面。
+const (
+	SelftestLLMBaseURL = "https://llm.invalid"
+	SelftestModelID    = "lemi-selftest"
+)
+
+// seedModel 配置自测模型供应商（已有同地址的自定义供应商就复用），实例还没有默认模型时把它设为默认。
+func (c *Core) seedModel(ctx context.Context, ep *endpoint, t func(cn, en string) string) (providerID, ref string, err error) {
+	data, err := c.doJSON(ctx, ep, http.MethodGet, "/api/v1/admin/ai", nil, nil, false)
+	if err != nil {
+		return "", "", err
+	}
+	var cur struct {
+		Providers []struct {
+			ID      string `json:"id"`
+			Kind    string `json:"kind"`
+			BaseURL string `json:"base_url"`
+		} `json:"providers"`
+		DefaultModel string `json:"default_model"`
+	}
+	_ = json.Unmarshal(data, &cur)
+	for _, p := range cur.Providers {
+		if p.Kind == "custom" && p.BaseURL == SelftestLLMBaseURL {
+			providerID = p.ID
+			break
+		}
+	}
+	if providerID == "" {
+		enabled := true
+		data, err = c.doJSON(ctx, ep, http.MethodPost, "/api/v1/admin/ai/providers", nil, map[string]any{
+			"kind": "custom", "name": t("自测模型（不会调用）", "Self-test model (never called)"), "base_url": SelftestLLMBaseURL,
+			"protocol": "chat-completions", "auto_models": false, "enabled": enabled,
+			"models": []map[string]any{{"id": SelftestModelID, "name": t("Lemi 自测模型", "Lemi self-test model"), "context": 128000,
+				"max_output": 16000, "vision": false, "efforts": []string{"low", "medium", "high"}}},
+		}, false)
+		if err != nil {
+			return "", "", err
+		}
+		var out struct {
+			Provider struct {
+				ID string `json:"id"`
+			} `json:"provider"`
+		}
+		_ = json.Unmarshal(data, &out)
+		if providerID = out.Provider.ID; providerID == "" {
+			return "", "", Errf(CodeInternal, "建自测模型供应商失败")
+		}
+	}
+	ref = providerID + "/" + SelftestModelID
+	if cur.DefaultModel == "" {
+		if _, err := c.doJSON(ctx, ep, http.MethodPut, "/api/v1/admin/ai/settings", nil, map[string]any{"default_model": ref}, false); err != nil {
+			return "", "", err
+		}
+	}
+	return providerID, ref, nil
 }
 
 const seedSchema = `
@@ -331,6 +392,9 @@ func (c *Core) mSelftestSeed(ctx context.Context, p json.RawMessage) (any, error
 		return en
 	}
 	out := SeedResult{Database: "main", Tables: seedTables, Views: seedViews, Triggers: seedTriggers}
+	if out.ProviderID, out.ModelRef, err = c.seedModel(ctx, ep, t); err != nil {
+		return nil, err
+	}
 
 	// 工作空间：本机所有者自己的第一个空间
 	data, err := c.doJSON(ctx, ep, http.MethodGet, "/api/v1/workspaces", nil, nil, false)
@@ -501,7 +565,7 @@ func seedConversation(ctx context.Context, k *localKernel, s SeedResult, statusS
 	}
 	state := map[string]any{"todos": todos, "last_context": 5230, "env": map[string]any{"date": now.Format("2006-01-02"), "mode": "normal"}}
 	usage := map[string]any{"input": 18420, "output": 1366, "cache_read": 12800, "cache_write": 2048, "reasoning": 310, "requests": 5}
-	sb, _ := json.Marshal(map[string]any{"model": "", "effort": "", "mode": "normal"})
+	sb, _ := json.Marshal(map[string]any{"model": s.ModelRef, "effort": "medium", "mode": "normal"})
 	stb, _ := json.Marshal(state)
 	ub, _ := json.Marshal(usage)
 	if _, err := k.app.Store.Exec(ctx, `INSERT INTO agent_conversations (id, workspace_id, user_id, kind, task_id, parent_id, title, settings, state, usage, system_prompt, created_at, updated_at, archived_at)
@@ -509,6 +573,9 @@ func seedConversation(ctx context.Context, k *localKernel, s SeedResult, statusS
 		return "", err
 	}
 	type part map[string]any
+	// 工具卡片的标题（界面显示 call.title）：按界面语言
+	planTitle, queryTitle := t("计划清单", "Plan"), t("执行查询", "Run query")
+	chartTitle, diagramTitle := t("生成图表", "Create chart"), t("生成图", "Create diagram")
 	sample := make([][]any, 0, len(rows))
 	sample = append(sample, rows...)
 	call := func(id, name string, args map[string]any, title string) part {
@@ -518,7 +585,7 @@ func seedConversation(ctx context.Context, k *localKernel, s SeedResult, statusS
 		return part{"type": "tool_result", "call_id": id, "name": name, "text": text, "title": title, "data": data, "status": "done", "duration": dur}
 	}
 	meta := func(step int) map[string]any {
-		return map[string]any{"model": "", "stop": "tool_use", "step": step, "usage": map[string]any{"input": 3600, "output": 240}}
+		return map[string]any{"model": s.ModelRef, "stop": "tool_use", "step": step, "usage": map[string]any{"input": 3600, "output": 240}}
 	}
 	msgs := []struct {
 		role  string
@@ -529,25 +596,25 @@ func seedConversation(ctx context.Context, k *localKernel, s SeedResult, statusS
 		{"assistant", []part{
 			{"type": "reasoning", "text": t("先按状态分组统计，再用 monthly_revenue 视图画图。", "Group by status first, then chart the monthly_revenue view.")},
 			{"type": "text", "text": t("我先列个计划。", "Let me plan this first.")},
-			call("call_1", "todo_write", map[string]any{"todos": todos}, "计划清单"),
+			call("call_1", "todo_write", map[string]any{"todos": todos}, planTitle),
 		}, meta(1)},
-		{"tool", []part{result("call_1", "todo_write", "ok", "计划清单", map[string]any{"todos": todos}, 3)}, nil},
-		{"assistant", []part{call("call_2", "run_query", map[string]any{"connection_id": s.ConnectionID, "db": "main", "sql": statusSQL, "title": t("各状态订单", "Orders by status")}, "执行查询")}, meta(2)},
-		{"tool", []part{result("call_2", "run_query", results.TextTable(cols, rows, 100), "执行查询", map[string]any{
+		{"tool", []part{result("call_1", "todo_write", "ok", planTitle, map[string]any{"todos": todos}, 3)}, nil},
+		{"assistant", []part{call("call_2", "run_query", map[string]any{"connection_id": s.ConnectionID, "db": "main", "sql": statusSQL, "title": t("各状态订单", "Orders by status")}, queryTitle)}, meta(2)},
+		{"tool", []part{result("call_2", "run_query", results.TextTable(cols, rows, 100), queryTitle, map[string]any{
 			"result_id": s.ResultID, "connection_id": s.ConnectionID, "db": "main", "sql": statusSQL, "title": t("各状态订单", "Orders by status"),
 			"columns": cols, "rows": sample, "row_count": len(rows), "truncated": false, "duration_ms": 12}, 15)}, nil},
 		{"assistant", []part{call("call_3", "create_chart", map[string]any{"sql": "SELECT month, orders, revenue FROM monthly_revenue", "connection_id": s.ConnectionID,
-			"title": t("月度收入", "Monthly revenue")}, "生成图表")}, meta(3)},
-		{"tool", []part{result("call_3", "create_chart", t("已生成图表 ", "Chart created: ")+s.ChartID, "生成图表", map[string]any{"chart_id": s.ChartID, "title": t("月度收入", "Monthly revenue"), "rows": chartRows}, 21)}, nil},
-		{"assistant", []part{call("call_4", "create_diagram", map[string]any{"code": "erDiagram ...", "title": t("示例库 ER 图", "Sample ER diagram")}, "生成图")}, meta(4)},
-		{"tool", []part{result("call_4", "create_diagram", t("已生成图 ", "Diagram created: ")+s.DiagramID, "生成图", map[string]any{"diagram_id": s.DiagramID, "title": t("示例库 ER 图", "Sample ER diagram")}, 4)}, nil},
+			"title": t("月度收入", "Monthly revenue")}, chartTitle)}, meta(3)},
+		{"tool", []part{result("call_3", "create_chart", t("已生成图表 ", "Chart created: ")+s.ChartID, chartTitle, map[string]any{"chart_id": s.ChartID, "title": t("月度收入", "Monthly revenue"), "rows": chartRows}, 21)}, nil},
+		{"assistant", []part{call("call_4", "create_diagram", map[string]any{"code": "erDiagram ...", "title": t("示例库 ER 图", "Sample ER diagram")}, diagramTitle)}, meta(4)},
+		{"tool", []part{result("call_4", "create_diagram", t("已生成图 ", "Diagram created: ")+s.DiagramID, diagramTitle, map[string]any{"diagram_id": s.DiagramID, "title": t("示例库 ER 图", "Sample ER diagram")}, 4)}, nil},
 		{"assistant", []part{{"type": "text", "text": t(
 			"**结论**\n\n- 已完成的订单最多，取消与退款合计约占四分之一。\n- 收入按月波动不大，可以对照下图看趋势。\n\n",
 			"**Findings**\n\n- Completed orders dominate; cancelled and refunded make up about a quarter.\n- Monthly revenue is fairly steady; see the trend below.\n\n") +
 			"```lemi-table " + s.ResultID + "\n" + t("各状态订单数与收入", "Orders and revenue by status") + "\n```\n\n" +
 			"```lemi-chart " + s.ChartID + "```\n\n```lemi-diagram " + s.DiagramID + "```\n\n" +
 			t("完整的报告已保存为「示例报告：订单与收入」。", "The full write-up is saved as \"Sample report: orders and revenue\".")}},
-			map[string]any{"model": "", "stop": "stop", "step": 5, "usage": map[string]any{"input": 4200, "output": 520}}},
+			map[string]any{"model": s.ModelRef, "stop": "stop", "step": 5, "usage": map[string]any{"input": 4200, "output": 520}}},
 	}
 	for i, m := range msgs {
 		pb, _ := json.Marshal(m.parts)

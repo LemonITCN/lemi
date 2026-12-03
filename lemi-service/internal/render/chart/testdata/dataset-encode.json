@@ -1,0 +1,81 @@
+{
+ "id": "01testchart0000000000000000",
+ "kind": "echarts",
+ "title": "销售与成本",
+ "option": {
+  "tooltip": {
+   "renderMode": "richText",
+   "trigger": "axis"
+  },
+  "legend": {},
+  "dataset": {
+   "source": [
+    [
+     "month",
+     "sales",
+     "cost"
+    ],
+    [
+     "1月",
+     100.5,
+     80
+    ],
+    [
+     "2月",
+     120,
+     null
+    ],
+    [
+     "3月",
+     140.2,
+     95
+    ],
+    [
+     "4月",
+     110,
+     70
+    ],
+    [
+     "5月",
+     160,
+     120
+    ],
+    [
+     "6月",
+     190.5,
+     130
+    ]
+   ]
+  },
+  "xAxis": {
+   "type": "category"
+  },
+  "yAxis": {},
+  "series": [
+   {
+    "type": "line",
+    "smooth": true,
+    "name": "sales",
+    "encode": {
+     "x": "month",
+     "y": "sales"
+    },
+    "label": {
+     "show": true
+    }
+   },
+   {
+    "type": "line",
+    "smooth": true,
+    "name": "cost",
+    "connectNulls": true,
+    "encode": {
+     "x": "month",
+     "y": "cost"
+    }
+   }
+  ]
+ },
+ "gl": false,
+ "rows": 0
+}

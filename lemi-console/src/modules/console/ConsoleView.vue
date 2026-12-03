@@ -18,9 +18,9 @@ import type { Tab } from '@/modules/registry'
 import type { QueryResult } from '@/lib/meta'
 import { fetchCompletion } from '@/lib/meta'
 import { editorBasics } from '@/lib/cm'
-import { dialectOf, isRelational, languageOf, modelOf } from '@/lib/dialect'
+import { dialectOf, hasCatalogs, isRelational, languageOf, modelOf } from '@/lib/dialect'
 import { cellsToDoc, compactJSON, rowsToDocs } from '@/lib/cells'
-import { dbDisplayName, languageFor } from '@/drivers'
+import { dbDisplayName, driverUI, languageFor } from '@/drivers'
 import { api, ApiError } from '@/api/client'
 import { useConns } from '@/stores/conns'
 import { useTabs } from '@/stores/tabs'
@@ -28,7 +28,7 @@ import { useToast } from '@/stores/toast'
 import { useUI } from '@/stores/ui'
 import { confirmDialog } from '@/lib/confirm'
 import { registerTabState, unregisterTabState } from '@/stores/tabstate'
-import { errorText, i18n } from '@/i18n'
+import { errorText, i18n, isZh } from '@/i18n'
 import { plainText } from '@/modules/grid/model'
 import ExplainTree from '@/components/code/ExplainTree.vue'
 import { openExport } from '@/modules/dataio/open'
@@ -46,6 +46,8 @@ const relational = computed(() => isRelational(conn.value))
 const catalog = computed<string>(() => props.tab.params.catalog || '')
 const database = ref<string>(props.tab.params.database || '')
 const dbList = ref<string[]>([])
+/** 有 catalog 层（PostgreSQL）且连接设置了「显示全部数据库」时可以切换数据库：换数据库要换一个会话 */
+const catList = ref<string[]>([])
 const sid = ref('')
 /** 会话返回的查询语言（与驱动描述一致，以会话为准） */
 const sessionLang = ref('')
@@ -66,7 +68,11 @@ const splitH = ref<number>(props.tab.params.splitH || 0.5)
 const gridRef = ref<InstanceType<typeof DataGrid>>()
 const changes = ref(0)
 /** 文档类结果的视图：表格 / JSON / 树 */
-const docView = ref<string>(props.tab.params.docView || 'table')
+const docView = ref<string>(props.tab.params.docView || lang.value.docView || 'table')
+// 标签页没记住视图时按语言的默认视图（例如 MongoDB 默认 JSON）；连接的驱动描述可能稍后才取到
+if (!props.tab.params.docView) {
+  const stop = watch(() => lang.value.docView, (v) => { if (v) docView.value = v; stop() })
+}
 const docModal = ref<{ value: unknown } | null>(null)
 let view: EditorView | null = null
 const langConf = new Compartment()
@@ -82,7 +88,10 @@ async function openSession() {
   readOnly.value = r.read_only
   inTx.value = false
   if (r.language) sessionLang.value = r.language
-  if (r.database && !database.value) database.value = r.database
+  if (r.database && !database.value) {
+    database.value = r.database
+    loadCompletion() // 补全按会话所在的库取（ES 的库固定为 _）
+  }
 }
 
 async function withSession<T>(fn: () => Promise<T>): Promise<T> {
@@ -119,9 +128,12 @@ async function run(all = false, sqlOverride?: string) {
     const dangerous = stmts.some((s) => /^\s*(drop|truncate)\b/i.test(s.text) || /^\s*(update|delete)\b(?![\s\S]*\bwhere\b)/i.test(s.text))
     if (dangerous && !(await confirmDialog({ title: t('console.prodDanger'), message: t('console.prodDangerHint', { name: conn.value.name }), danger: true, okText: t('console.runAnyway') }))) return
   }
-  // 语言自己声明的必须确认的命令
-  const ask = lang.value.confirm?.(lang.value.split(sql), conn.value?.env === 'prod')
-  if (ask && !(await confirmDialog({ ...ask, danger: true, okText: t('console.runAnyway') }))) return
+  // 语言登记了需要确认的语句（例如 ES 删除索引）：任何环境都先确认
+  const danger = lang.value.danger
+  if (danger) {
+    const reasons = [...new Set(lang.value.split(sql).map((s) => danger(s.text)).filter(Boolean))]
+    if (reasons.length && !(await confirmDialog({ title: t('console.dangerTitle'), message: t('console.dangerHint', { name: conn.value?.name || '', reasons: reasons.join(isZh() ? '；' : '; ') }), danger: true, okText: t('console.runAnyway') }))) return
+  }
   running.value = true
   explain.value = null
   try {
@@ -175,6 +187,22 @@ const explainJSON = computed(() => {
 })
 
 async function tx(stmt: 'BEGIN' | 'COMMIT' | 'ROLLBACK') { await run(false, stmt) }
+
+/** 换数据库（catalog）：结束当前会话（未提交的事务先确认），之后的语句在新数据库的会话里执行。 */
+async function switchCatalog(cat: string) {
+  if (cat === catalog.value) return
+  if (inTx.value && !(await confirmDialog({ title: t('console.switchCatalogTitle'), message: t('console.switchCatalogHint'), danger: true, okText: t('common.confirm') }))) {
+    return
+  }
+  if (sid.value) api.del(`/sessions/${sid.value}`).catch(() => {})
+  sid.value = ''
+  inTx.value = false
+  database.value = ''
+  tabs.setParams(props.tab.id, { catalog: cat, database: '' })
+  tabs.update(props.tab.id, { title: `${conn.value?.name}${cat ? ' · ' + cat : ''}` })
+  try { await loadDbList() } catch (e) { toast.error(errorText(e)) }
+  loadCompletion()
+}
 
 async function useDB(db: string) {
   database.value = db
@@ -239,8 +267,17 @@ const lastRowsResult = computed(() => {
   return -1
 })
 function docMenu(row: number): MenuItem[] {
-  if (!isDocRows.value || activeResult.value !== lastRowsResult.value) return []
-  return [{ label: t('console.viewDocument'), icon: 'code', run: () => showDocument(row) }]
+  const items: MenuItem[] = []
+  if (isDocRows.value && activeResult.value === lastRowsResult.value) items.push({ label: t('console.viewDocument'), icon: 'code', run: () => showDocument(row) })
+  // 驱动的行菜单（例如 ES 的整篇文档编辑）
+  const r = cur.value
+  const hook = conn.value ? driverUI(conn.value.driver)?.rowMenu : undefined
+  if (hook && r?.kind === 'rows' && r.rows && row < r.rows.length) {
+    const cells = Object.fromEntries((r.columns || []).map((c, i) => [c.name, r.rows![row][i]]))
+    items.push(...hook({ conn: conn.value!, db: r.editable?.db || database.value, table: r.editable?.table || '', catalog: catalog.value || undefined, row: cells,
+      keyCols: r.editable?.key || [], editable: !!r.editable?.ok && !readOnly.value, reload: () => { run(false, r.statement) } }))
+  }
+  return items
 }
 async function showDocument(row: number) {
   try {
@@ -266,14 +303,20 @@ async function loadCompletion() {
   } catch {}
 }
 
-/** 数据库下拉：关系库取 /databases，其他按对象树根层的库 */
+/** 数据库下拉：关系库取 /databases（PostgreSQL 是当前 catalog 里的模式），其他按对象树根层的库 */
 async function loadDbList() {
   const c = conn.value
   if (!c) return
   if (relational.value) {
-    const list = await conns.loadDatabases(c.id)
+    const list = await conns.loadDatabases(c.id, false, catalog.value)
     dbList.value = list.map((d) => d.name)
     if (!database.value && dialect.value === 'sqlite') database.value = 'main'
+    if (hasCatalogs(c) && c.params?.show_all_databases) {
+      try {
+        const root = await conns.loadNav(c.id, { path: [], catalog: '' })
+        catList.value = root.nodes.filter((n) => n.kind === 'catalog').map((n) => n.ref?.catalog || n.name)
+      } catch { catList.value = [] }
+    }
     return
   }
   const lv = await conns.loadNav(c.id, { path: [], catalog: catalog.value })
@@ -370,6 +413,10 @@ function startSplit(e: PointerEvent) {
       <IconBtn v-if="showExplain" icon="explain" :label="$t('console.explain')" :size="16" @click="doExplain" />
       <IconBtn v-if="lang.format" icon="format" :label="$t('console.format')" :size="16" @click="doFormat" />
       <span class="sep" />
+      <select v-if="catList.length > 1" class="dbsel" :value="catalog || conn?.params?.database || ''" :title="$t('console.catalog')"
+        @change="switchCatalog(($event.target as HTMLSelectElement).value)">
+        <option v-for="d in catList" :key="d" :value="d">{{ d }}</option>
+      </select>
       <select v-if="dbList.length > 1" class="dbsel" :value="database" @change="useDB(($event.target as HTMLSelectElement).value)">
         <option value="">{{ $t('console.noDb') }}</option>
         <option v-for="d in dbList" :key="d" :value="d">{{ dbDisplayName(conn?.driver, d) }}</option>

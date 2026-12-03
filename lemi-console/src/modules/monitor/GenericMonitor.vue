@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 通用监控页（非 MySQL / SQLite 的驱动）：按 GET /monitor 返回的分区元数据渲染——表格（进程、大小排行、慢查询，可对行执行动作）、
 // 键值（设置、全部状态值）、指标曲线（按 refresh_sec 取样，计数器换算成每秒速率）。分区说明放在「i」气泡里。
-// 驱动登记了专用面板的分区（src/drivers/registry.ts 的 registerMonitorPanel，例如 Redis 的大键分析）用它代替通用渲染。
+// 驱动登记了专用面板的分区（registerDriverUI 的 monitorPanels，例如 Redis 的大键分析）用它代替通用渲染。
 import { computed, ref, watch } from 'vue'
 import type { Tab } from '@/modules/registry'
 import Segmented from '@/components/ui/Segmented.vue'
@@ -12,7 +12,7 @@ import GenericMetricsPane from './GenericMetricsPane.vue'
 import { useTabs } from '@/stores/tabs'
 import { useConns } from '@/stores/conns'
 import { isZh } from '@/i18n'
-import { lazyComponent, monitorPanelFor } from '@/drivers'
+import { driverMonitorPanel } from '@/drivers'
 import { loc, type MonitorSection } from './generic'
 
 const props = defineProps<{ tab: Tab; connId: string; connName: string; sections: MonitorSection[]; active: boolean; canManage: boolean; prod: boolean; mobile: boolean }>()
@@ -27,10 +27,7 @@ watch(current, (s) => tabs.setParams(props.tab.id, { gsection: s }))
 const sec = computed(() => props.sections.find((s) => s.id === current.value))
 // 驱动登记的专用面板（src/drivers/<id>/，例如 Redis 的大键分析与慢日志）
 const conns = useConns()
-const panel = computed(() => {
-  const loader = sec.value ? monitorPanelFor(conns.byId[props.connId]?.driver, sec.value.id) : undefined
-  return loader ? lazyComponent(loader) : null
-})
+const panel = computed(() => (sec.value ? driverMonitorPanel(conns.byId[props.connId]?.driver, sec.value.id) : undefined))
 const help = computed(() => (sec.value ? (!isZh() && sec.value.help_en) || sec.value.help || '' : ''))
 </script>
 

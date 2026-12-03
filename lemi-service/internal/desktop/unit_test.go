@@ -276,7 +276,8 @@ func TestEmbeddedStrings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, k := range []string{"common.ok", "settings.close.quit", "settings.close.tray", "server.local", "errors.auth_required", "auth.login"} {
+		for _, k := range []string{"common.ok", "settings.close.quit", "settings.close.tray", "server.local", "errors.auth_required", "auth.login",
+			"client.open_sqlite", "client.local_file", "conn.local_only", "conn.local_only_help", "errors.not_sqlite_file"} {
 			if s.Strings[k] == "" {
 				t.Errorf("%s 缺少 %s", lang, k)
 			}
@@ -303,6 +304,15 @@ func TestEmbeddedStrings(t *testing.T) {
 	for k := range en {
 		if _, ok := zh[k]; !ok {
 			t.Errorf("desktop.zh-CN.json 缺少 %s", k)
+		}
+	}
+	// 客户端文案不能与网页版词条重名（合并时会悄悄盖掉网页版的文字）
+	for _, lang := range Langs {
+		web, desk := read("web."+lang+".json"), read("desktop."+lang+".json")
+		for k := range desk {
+			if _, ok := web[k]; ok {
+				t.Errorf("desktop.%s.json 的 %s 与网页版词条重名", lang, k)
+			}
 		}
 	}
 }

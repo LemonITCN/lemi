@@ -45,6 +45,8 @@ func (s *Service) hDumpExport(srv *web.Server, w http.ResponseWriter, r *http.Re
 		CreateDatabase bool     `json:"create_database"`
 		Gzip           bool     `json:"gzip"`
 		Catalog        string   `json:"catalog"`
+		// PGCopy PostgreSQL 的数据用 COPY … FROM stdin（默认）；false 时用 INSERT
+		PGCopy *bool `json:"pg_copy"`
 	}
 	if err := web.ReadJSON(r, &req); err != nil {
 		return err
@@ -99,7 +101,8 @@ func (s *Service) hDumpExport(srv *web.Server, w http.ResponseWriter, r *http.Re
 		defer conn.Close()
 		start := time.Now()
 		m, err := sqldump.Export(ctx, conn, bw, sqldump.ExportOptions{Dialect: d, Databases: req.Databases, Tables: req.Tables, NoData: req.NoData, NoStructure: req.NoStructure,
-			NoDrop: req.NoDrop, ExtendedInsert: req.ExtendedInsert, KeepDefiner: req.KeepDefiner, CreateDatabase: req.CreateDatabase, ConnectionName: c.Name, HostLabel: host})
+			NoDrop: req.NoDrop, ExtendedInsert: req.ExtendedInsert, KeepDefiner: req.KeepDefiner, CreateDatabase: req.CreateDatabase, ConnectionName: c.Name, HostLabel: host,
+			PGCopy: d == sqldump.Postgres && (req.PGCopy == nil || *req.PGCopy)})
 		if err == nil {
 			err = bw.Flush()
 		}

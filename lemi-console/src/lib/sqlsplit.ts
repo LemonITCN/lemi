@@ -1,6 +1,7 @@
 // SQL 语句切分（控制台找光标所在语句、执行选中或全部用）。规则与后端 lemi-service/internal/sqlsplit 完全一致，
 // 两边共用 lemi-service/internal/sqlsplit/testdata/cases.json 里的用例。偏移是 JS 字符串下标（UTF-16），src.slice(start, end) === text。
-export type Dialect = 'mysql' | 'sqlite'
+// PostgreSQL 的规则见 splitPostgres（对应后端 sqlsplit/postgres.go）。
+export type Dialect = 'mysql' | 'sqlite' | 'postgres'
 
 export interface Statement {
   text: string
@@ -27,6 +28,7 @@ const isSpace = (c: string) => c === ' ' || c === '\t' || c === '\n' || c === '\
 const isIdent = (c: string) => /[A-Za-z0-9_$]/.test(c) || c.charCodeAt(0) >= 0x80
 
 export function splitSQL(src: string, dialect: Dialect, opts: { noBackslashEscapes?: boolean } = {}): Statement[] {
+  if (dialect === 'postgres') return splitPostgres(src)
   const mysql = dialect !== 'sqlite'
   const out: Statement[] = []
   let pos = 0
@@ -207,4 +209,144 @@ export function statementAt(src: string, dialect: Dialect, cursor: number): Stat
     if (between.includes('\n') && src.slice(cursor, next.start).trim() === '') return next
   }
   return best
+}
+
+const isDollarTagStart = (c: string) => /[A-Za-z_]/.test(c) || c.charCodeAt(0) >= 0x80
+const isDollarTagCont = (c: string) => isDollarTagStart(c) || (c >= '0' && c <= '9')
+const PG_TRACKED = ['create', 'function', 'procedure', 'or', 'replace']
+
+/**
+ * PostgreSQL 切分（与 psql 一致，见后端 sqlsplit/postgres.go）：单引号字符串只认双写，E'…' 另认反斜杠转义；
+ * 双引号标识符；美元引号 $tag$…$tag$；-- 行注释；可嵌套的块注释；括号里的分号不切断；
+ * CREATE [OR REPLACE] FUNCTION|PROCEDURE 括号外的 BEGIN … END（含其中的 CASE … END）里的分号不切断；
+ * 语句开头的反斜杠到行尾是一条 psql 元命令（单独一条语句）。
+ */
+export function splitPostgres(src: string): Statement[] {
+  const out: Statement[] = []
+  const n = src.length
+  let pos = 0
+  let line = 1
+  let stmtStart = -1
+  let stmtLine = 0
+  let lastSig = 0
+  let paren = 0
+  let begin = 0
+  let words = 0
+  let idents = ['', '', '', '']
+  const reset = () => { paren = 0; begin = 0; words = 0; idents = ['', '', '', ''] }
+  const mark = () => { if (stmtStart < 0) { stmtStart = pos; stmtLine = line } }
+  const sig = () => { lastSig = pos }
+  const emit = (terminated: boolean) => {
+    out.push({ text: src.slice(stmtStart, lastSig), startLine: stmtLine, start: stmtStart, end: lastSig, terminated })
+    stmtStart = -1
+  }
+  const word = (w: string) => {
+    if (words < 4 && PG_TRACKED.includes(w)) idents[words] = w[0]
+    words++
+    const id = idents
+    if (id[0] === 'c' && (id[1] === 'f' || id[1] === 'p' || (id[1] === 'o' && id[2] === 'r' && (id[3] === 'f' || id[3] === 'p'))) && paren === 0) {
+      if (w === 'begin') begin++
+      else if (w === 'case') { if (begin >= 1) begin++ }
+      else if (w === 'end') { if (begin > 0) begin-- }
+    }
+  }
+  const scanQuoted = (q: string, backslash: boolean) => {
+    pos++
+    while (pos < n) {
+      const c = src[pos]
+      if (backslash && c === '\\') {
+        pos++
+        if (pos < n) { if (src[pos] === '\n') line++; pos++ }
+        continue
+      }
+      if (c === q) {
+        pos++
+        if (src[pos] === q) { pos++; continue }
+        return
+      }
+      if (c === '\n') line++
+      pos++
+    }
+  }
+  const skipNested = () => {
+    pos += 2
+    let depth = 1
+    while (pos < n) {
+      const c = src[pos]
+      if (c === '\n') { line++; pos++; continue }
+      if (c === '*' && src[pos + 1] === '/') { pos += 2; if (--depth === 0) return; continue }
+      if (c === '/' && src[pos + 1] === '*') { pos += 2; depth++; continue }
+      pos++
+    }
+  }
+  const scanDollar = () => {
+    const nx = src[pos + 1]
+    if (nx === undefined) { pos++; return }
+    if (nx >= '0' && nx <= '9') {
+      pos++
+      while (pos < n && src[pos] >= '0' && src[pos] <= '9') pos++
+      return
+    }
+    let tagLen = 0
+    if (nx !== '$') {
+      if (!isDollarTagStart(nx)) { pos++; return }
+      let i = 1
+      for (;;) {
+        const c = src[pos + i]
+        if (c === undefined) { pos++; return }
+        if (c === '$') break
+        if (!isDollarTagCont(c)) { pos++; return }
+        i++
+      }
+      tagLen = i - 1
+    }
+    const tag = src.slice(pos, pos + tagLen + 2)
+    pos += tag.length
+    while (pos < n) {
+      const c = src[pos]
+      if (c === '\n') { line++; pos++; continue }
+      if (c === '$' && src.startsWith(tag, pos)) { pos += tag.length; return }
+      pos++
+    }
+  }
+  while (true) {
+    if (pos >= n) {
+      if (stmtStart >= 0) { reset(); emit(false) }
+      return out
+    }
+    const c = src[pos]
+    if (pos === 0 && c === '﻿') { pos++; continue }
+    if (isSpace(c)) { if (c === '\n') line++; pos++; continue }
+    if (c === ';' && paren === 0 && begin === 0) {
+      pos++
+      reset()
+      if (stmtStart >= 0) emit(true)
+      continue
+    }
+    if (c === '-' && src[pos + 1] === '-') { while (pos < n && src[pos] !== '\n') pos++; continue }
+    if (c === '/' && src[pos + 1] === '*') { skipNested(); continue }
+    if (c === '\\' && stmtStart < 0) {
+      mark()
+      while (pos < n && src[pos] !== '\n') { const ch = src[pos++]; if (!isSpace(ch)) sig() }
+      reset()
+      emit(true)
+      continue
+    }
+    mark()
+    if (c === "'") scanQuoted("'", false)
+    else if (c === '"') scanQuoted('"', false)
+    else if (c === '$') scanDollar()
+    else if (c === '(') { paren++; pos++ }
+    else if (c === ')') { if (paren > 0) paren--; pos++ }
+    else if (c >= '0' && c <= '9') { while (pos < n && (isIdent(src[pos]) || src[pos] === '.')) pos++ }
+    else if (isIdent(c)) {
+      const s0 = pos
+      while (pos < n && isIdent(src[pos])) pos++
+      // 与后端一致：只看不超过 10 个字符的词（要跟踪的关键字都是短 ASCII 词）
+      const w = pos - s0 <= 10 ? src.slice(s0, pos).toLowerCase() : ''
+      word(w)
+      if (w === 'e' && src[pos] === "'") scanQuoted("'", true)
+    } else pos++
+    sig()
+  }
 }

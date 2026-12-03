@@ -28,7 +28,7 @@ export function insertTemplate(table: string, cols: ColumnInfo[], d: Dialect): s
 
 /** 清空 / 删除表的语句（SQLite 没有 TRUNCATE，用 DELETE）。 */
 export function dangerSQL(op: 'truncate' | 'drop', db: string, table: string, d: Dialect): string {
-  const name = d === 'mysql' && db ? quoteIdent(db, d) + '.' + quoteIdent(table, d) : quoteIdent(table, d)
+  const name = (d === 'mysql' || d === 'postgres') && db ? quoteIdent(db, d) + '.' + quoteIdent(table, d) : quoteIdent(table, d)
   if (op === 'drop') return `DROP TABLE ${name}`
   return d === 'sqlite' ? `DELETE FROM ${name}` : `TRUNCATE TABLE ${name}`
 }

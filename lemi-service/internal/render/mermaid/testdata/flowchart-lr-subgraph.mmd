@@ -1,0 +1,12 @@
+flowchart LR
+    subgraph 前端
+        a[网页] --> b[原生客户端]
+    end
+    subgraph 后端服务
+        c[API] --> d[(MySQL)]
+        c --> e[(Redis)]
+        c -.-> c
+    end
+    b --> c
+    a -->|HTTPS| c
+    后端服务 --> f[监控告警]

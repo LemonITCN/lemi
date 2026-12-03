@@ -6,9 +6,10 @@ import { defineModule } from '@/modules/registry'
 import { registerTreeAction } from '@/modules/explorer/actions'
 import { api } from '@/api/client'
 import { useSession } from '@/stores/session'
+import { useConns } from '@/stores/conns'
 import { useToast } from '@/stores/toast'
 import { errorText, i18n } from '@/i18n'
-import { backupConns, watchProgress } from './api'
+import { watchProgress } from './api'
 
 let router: Router | null = null
 
@@ -40,7 +41,8 @@ async function backupNow(connId: string) {
 
 registerTreeAction(['connection'], (ctx) => {
   const { conn } = ctx
-  if (!backupConns([conn]).length) return []
+  // 有备份方式的驱动（驱动描述的 methods）才有备份菜单，与计划里可选的连接一致
+  if (!useConns().driver(conn.driver)?.methods?.length) return []
   const t = i18n.global.t
   const items = [{ label: t('backup.tree.plans'), icon: 'archive', run: () => go('/backups/plans', { connection: conn.id }) }]
   if (useSession().atLeast('member') && (conn.access === 'write' || conn.access === 'manage') && !conn.read_only) {

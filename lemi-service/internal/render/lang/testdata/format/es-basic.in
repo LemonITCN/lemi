@@ -1,0 +1,11 @@
+# 搜索
+get   my-index/_search?size=5
+{"query":{"bool":{"must":[{"match":{"title":"lemi"}}],"filter":[{"range":{"date":{"gte":"now-7d"}}}]}},"sort":[{"date":"desc"}],"_source":["title","date"]}
+
+PUT my-index
+{"settings":{"number_of_shards":1},"mappings":{"properties":{"title":{"type":"text"},"date":{"type":"date"}}}}
+POST _bulk
+{"index":{"_index":"my-index","_id":"1"}}
+{"title":"a"}
+// 健康
+GET _cluster/health

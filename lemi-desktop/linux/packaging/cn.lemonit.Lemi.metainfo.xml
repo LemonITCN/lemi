@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream 元数据（软件中心显示用）。@VERSION@ 与 @DATE@ 由 lemi-desktop/scripts/build-linux.sh 替换。 -->
+<component type="desktop-application">
+  <id>cn.lemonit.Lemi</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Lemi</name>
+  <summary>Manage databases and backups, with an AI assistant</summary>
+  <summary xml:lang="zh_CN">数据库管理、备份与 AI 助手</summary>
+  <description>
+    <p>Lemi is a database workbench with a native SQL console, spreadsheet-style data editing, a table designer, ER diagrams, import and export, scheduled backups and an AI assistant that works inside your workspace.</p>
+    <p xml:lang="zh_CN">Lemi 是数据库工作台：原生的 SQL 控制台、像表格软件一样编辑数据、表结构设计器、ER 图、导入导出、定时备份，以及在工作区里直接帮你查询与分析的 AI 助手。</p>
+    <p>Databases on this computer are managed without signing in. Lemi can also share them with browsers and other Lemi clients, and connect to Lemi servers.</p>
+    <p xml:lang="zh_CN">这台电脑上的数据库直接管理，不需要登录；也可以通过对外服务共享给浏览器与其他 Lemi 客户端，或者连接 Lemi 服务器。</p>
+  </description>
+  <launchable type="desktop-id">cn.lemonit.Lemi.desktop</launchable>
+  <url type="homepage">https://github.com/LemonITCN/lemi</url>
+  <url type="bugtracker">https://github.com/LemonITCN/lemi/issues</url>
+  <developer id="cn.lemonit">
+    <name>LemonIT.CN</name>
+  </developer>
+  <content_rating type="oars-1.1"/>
+  <provides>
+    <binary>lemi</binary>
+    <mediatype>application/vnd.sqlite3</mediatype>
+    <mediatype>application/sql</mediatype>
+  </provides>
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+  <recommends>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </recommends>
+  <categories>
+    <category>Development</category>
+    <category>Database</category>
+  </categories>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>

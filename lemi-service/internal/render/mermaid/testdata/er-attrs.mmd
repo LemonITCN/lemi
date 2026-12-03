@@ -1,0 +1,23 @@
+erDiagram
+    users {
+        bigint id PK
+        varchar_255 email UK "登录邮箱"
+        int org_id FK
+    }
+    orgs {
+        int id PK
+        varchar_64 name
+    }
+    orders {
+        bigint id PK
+        bigint user_id FK
+        decimal amount
+        string status "new / paid"
+    }
+    orgs |o--o{ users : "fk_users_org"
+    users ||--o{ orders : "fk_orders_user"
+    p[Product] {
+        int id PK
+    }
+    orders }o--|| p : contains
+    users one or zero to many(0) p : likes

@@ -1,6 +1,5 @@
 // Redis driver UI strings (src/drivers/redis).
 export default {
-  console: { confirmTitle: 'Run the following commands?' },
   lang: { read: 'read', write: 'write', danger: 'confirm', forbidden: 'blocked' },
   kind: { string: 'String', hash: 'Hash', list: 'List', set: 'Set', zset: 'Sorted set', stream: 'Stream', json: 'JSON', other: '{type}' },
   key: {
@@ -51,13 +50,4 @@ export default {
     byType: 'By type', keysN: '{n} keys', key: 'Key', bytes: 'Memory', length: 'Elements', node: 'Node', empty: 'No keys found',
   },
   slow: { reset: 'Clear slow log', resetTitle: 'Clear the slow log?', resetHint: 'All slow log entries on the server are removed (SLOWLOG RESET).', resetDone: 'Slow log cleared', empty: 'No slow log entries' },
-  backup: {
-    method: { lemi: 'Lemi key package (DUMP)', commands: 'Command text' },
-    methodHelp: {
-      lemi: 'Scans each database and stores every key as its DUMP payload, remaining TTL and type (.lemiredis). Restoring to an older server rebuilds keys by type automatically.',
-      commands: 'Writes every key as SET, HSET, RPUSH… plus PEXPIRE commands (.redis): readable, and runnable with redis-cli.',
-    },
-    restore: { lemi: 'RESTORE', commands: 'Run command text' },
-    verifyConnHelp: 'Redis backups are verified by restoring them into an empty logical database on this connection and comparing key counts and content hashes; the restored keys are deleted afterwards. The whole workspace shares one Redis verification connection; use a test server.',
-  },
 }

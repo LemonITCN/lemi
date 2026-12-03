@@ -6,16 +6,15 @@ import Icon from '@/components/icons/Icon.vue'
 import ProgressBar from './ProgressBar.vue'
 import { api } from '@/api/client'
 import { useSession } from '@/stores/session'
-import { useConns } from '@/stores/conns'
 import { useToast } from '@/stores/toast'
 import { formatDate } from '@/lib/time'
-import { errorText } from '@/i18n'
-import { formatDuration, live, onProgress, restoreMethodName, statusClass } from './api'
+import { errorText, i18n } from '@/i18n'
+import { formatDuration, live, onProgress, statusClass } from './api'
 
 const emit = defineEmits<{ openRun: [id: string] }>()
 const session = useSession()
-const conns = useConns()
 const toast = useToast()
+const t = i18n.global.t
 const list = ref<any[]>([])
 const cursor = ref('')
 const loading = ref(false)
@@ -42,7 +41,8 @@ function mapText(m: Record<string, string> | null) {
   if (!m) return ''
   return Object.entries(m).map(([a, b]) => (a === b ? a : `${a} → ${b}`)).join(', ')
 }
-const methodLabel = (m: string, driver?: string) => restoreMethodName(driver, m)
+const methodLabel = (m: string) => ({ mysql: t('backup.restore.methodMysql'), psql: t('backup.restore.methodPsql'), lemi: t('backup.restore.methodLemi'),
+  sqlite_file: t('backup.restore.methodFile'), commands: t('backup.restore.methodCommands') } as Record<string, string>)[m] || m
 async function cancel(id: string) {
   try { await api.post(`/workspaces/${session.current?.id}/backups/tasks/${id}/cancel`) } catch (e) { toast.error(errorText(e)) }
 }
@@ -56,7 +56,7 @@ async function cancel(id: string) {
         <span class="lm-badge st" :class="statusClass[r.status]">{{ $t('backup.status.' + r.status) }}</span>
         <div class="main">
           <div class="t1 lm-ellipsis"><Icon name="arrow-right" :size="12" /> {{ r.connection_name }}<span v-if="mapText(r.database_map)" class="lm-faint lm-mono"> · {{ mapText(r.database_map) }}</span></div>
-          <div class="t2">{{ formatDate(r.started_at, true) }} · {{ methodLabel(r.method, r.driver || conns.byId[r.connection_id]?.driver) }}<template v-if="r.finished_at"> · {{ formatDuration(r.finished_at - r.started_at) }}</template></div>
+          <div class="t2">{{ formatDate(r.started_at, true) }} · {{ methodLabel(r.method) }}<template v-if="r.finished_at"> · {{ formatDuration(r.finished_at - r.started_at) }}</template></div>
           <ProgressBar v-if="r.status === 'running' && live[r.id]" :p="live[r.id]" compact class="prog" />
           <div v-if="r.error" class="err">{{ r.error }}</div>
           <div v-if="r.result?.previous_file" class="t2">{{ $t('backup.restore.previous', { f: r.result.previous_file }) }}</div>

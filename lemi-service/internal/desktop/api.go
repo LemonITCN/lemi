@@ -150,6 +150,11 @@ func (c *Core) newRequest(ctx context.Context, ep *endpoint, method, path string
 // send 发请求并处理网络层错误；状态码 ≥ 400 时读错误体转成 RPC 错误（authFlow：登录流程里的 401 是口令或验证码错误，
 // 不当成会话失效）。成功时返回的响应由调用方关闭。
 func (c *Core) send(ep *endpoint, req *http.Request, authFlow bool) (*http.Response, error) {
+	// 这个请求带的会话令牌：回 401 / 403 时据此判断失效的是不是现在的会话（期间重新登录过就不动新会话）
+	var tok string
+	if ep.remote != nil {
+		tok = ep.remote.sessionToken()
+	}
 	resp, err := ep.client.Do(req)
 	if err != nil {
 		return nil, c.netError(ep, req.Context(), err)
@@ -157,7 +162,7 @@ func (c *Core) send(ep *endpoint, req *http.Request, authFlow bool) (*http.Respo
 	if resp.StatusCode >= 400 {
 		defer resp.Body.Close()
 		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		return nil, c.httpError(ep, resp.StatusCode, data, authFlow)
+		return nil, c.httpError(ep, resp.StatusCode, data, authFlow, tok)
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotModified {
 		resp.Body.Close()
@@ -198,8 +203,8 @@ func shortNetErr(err error) string {
 // 会话失效类的错误码（服务端 401）：远程服务器状态改为 auth_required。
 var sessionCodes = map[string]bool{"unauthorized": true, "session_invalid": true, "mfa_required": true}
 
-// httpError 把服务端错误体 {"error":{"code","message","extra"}} 转成 RPC 错误。
-func (c *Core) httpError(ep *endpoint, status int, data []byte, authFlow bool) *Error {
+// httpError 把服务端错误体 {"error":{"code","message","extra"}} 转成 RPC 错误。tok 是请求带的会话令牌。
+func (c *Core) httpError(ep *endpoint, status int, data []byte, authFlow bool, tok string) *Error {
 	var eb struct {
 		Error *struct {
 			Code    string `json:"code"`
@@ -220,12 +225,12 @@ func (c *Core) httpError(ep *endpoint, status int, data []byte, authFlow bool) *
 	if ep.remote != nil && !authFlow {
 		switch {
 		case status == 401 && sessionCodes[e.Code]:
-			ep.remote.authLost(e.Message)
+			ep.remote.authLost(e.Message, tok)
 			return &Error{Code: CodeAuthRequired, Message: e.Message, Status: 401, Extra: map[string]any{"server_code": e.Code}}
 		case status == 403 && e.Code == "must_change_password":
-			ep.remote.needStage(stageMustChange)
+			ep.remote.needStage(stageMustChange, tok)
 		case status == 403 && e.Code == "totp_setup_required":
-			ep.remote.needStage(stageTOTPSetup)
+			ep.remote.needStage(stageTOTPSetup, tok)
 		}
 	}
 	return e

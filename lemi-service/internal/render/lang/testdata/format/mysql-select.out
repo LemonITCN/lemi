@@ -1,0 +1,41 @@
+-- 最近 30 天的订单统计
+SELECT u.id,
+       u.name,
+       count(o.id) AS order_count,
+       sum(o.amount) total,
+       max(o.created_at) last_order_at
+FROM users u
+LEFT JOIN orders o ON o.user_id = u.id AND o.status IN (1, 2, 3)
+WHERE u.created_at >= date_sub(now(), INTERVAL 30 DAY)
+  AND (u.email LIKE '%@example.com' OR u.phone IS NOT NULL)
+  AND u.age BETWEEN 18 AND 60
+GROUP BY u.id, u.name
+HAVING count(o.id) > 0
+ORDER BY total DESC, u.id
+LIMIT 20 OFFSET 40;
+
+SELECT *
+FROM t
+WHERE id = 1;
+
+SELECT id,
+       CASE
+         WHEN score >= 90 THEN 'A'
+         WHEN score >= 80 THEN 'B'
+         ELSE 'C'
+       END AS grade,
+       (SELECT count(*) FROM logs l WHERE l.user_id = users.id) AS log_count
+FROM users
+WHERE id IN (SELECT user_id FROM vip); -- 只看会员
+
+SELECT a.*, b.title
+FROM `order items` a
+JOIN (
+  SELECT id, title, status
+  FROM products
+  WHERE status = 'on'
+    AND deleted_at IS NULL
+    AND stock > 0
+    AND price BETWEEN 10 AND 100
+) b ON b.id = a.product_id
+WHERE a.qty > -1;

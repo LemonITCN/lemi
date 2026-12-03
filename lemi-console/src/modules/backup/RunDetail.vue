@@ -14,7 +14,7 @@ import { useToast } from '@/stores/toast'
 import { confirmDialog } from '@/lib/confirm'
 import { formatDate } from '@/lib/time'
 import { errorText, i18n } from '@/i18n'
-import { formatBytes, formatDuration, live, methodName, onProgress, statusClass, type Run, type Target } from './api'
+import { formatBytes, formatDuration, live, onProgress, statusClass, type Run, type Target } from './api'
 
 const open = defineModel<boolean>('open', { default: false })
 const props = defineProps<{ runId: string; targets: Target[] }>()
@@ -122,7 +122,7 @@ async function remove() {
 
       <dl class="facts">
         <div class="wide"><dt>{{ $t('backup.run.file') }}</dt><dd class="lm-mono break">{{ run.file_name || '—' }}</dd></div>
-        <div><dt>{{ $t('backup.run.method') }}</dt><dd>{{ methodName(run.driver, run.method) }}<span v-if="run.tool" class="lm-faint"> · {{ run.tool }}</span></dd></div>
+        <div><dt>{{ $t('backup.run.method') }}</dt><dd>{{ $t('backup.method.' + run.method) }}<span v-if="run.tool" class="lm-faint"> · {{ run.tool }}</span></dd></div>
         <div><dt>{{ $t('backup.run.server') }}</dt><dd>{{ run.server_version || '—' }}</dd></div>
         <div><dt>{{ $t('backup.run.databases') }}</dt><dd>{{ run.databases.join(', ') || '—' }}</dd></div>
         <div><dt>{{ $t('backup.run.size') }}</dt><dd>{{ formatBytes(run.size) }}<span class="lm-faint"> · {{ $t('backup.run.rawSize') }} {{ formatBytes(run.raw_size) }}</span></dd></div>

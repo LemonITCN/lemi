@@ -17,4 +17,5 @@ export default {
   createdHint: 'Account created. The password is shown only here; store it safely.', account: 'Account',
   err: { user: 'Enter a user name', password: 'The password needs at least {n} characters', privs: 'Choose at least one privilege', field: 'Fill in “{field}”' },
   detail: 'Grants and rules', noDetail: 'No grants or rules', copyDetail: 'Copy grants and rules', opDone: 'Done: {op}', stepFailed: 'Step {n} failed ({applied} earlier steps were applied): {err}',
+  resultTitle: 'Result', resultHint: 'This is shown only once and cannot be viewed again after you close it. Copy it now.',
 }

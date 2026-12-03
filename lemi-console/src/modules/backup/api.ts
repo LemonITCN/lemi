@@ -1,39 +1,10 @@
-// 备份模块共用：接口类型、格式化、实时进度，以及按驱动取连接、方式名称与库的显示名。
+// 备份模块共用：接口类型、格式化、实时进度、库的显示名。
 import { reactive } from 'vue'
 import { on } from '@/lib/realtime'
 import type { Spec } from '@/modules/agent-tasks/schedule'
-import { useConns, type Conn } from '@/stores/conns'
-import { i18n } from '@/i18n'
 import { dbDisplayName } from '@/drivers'
 
-/** 能做备份的连接：驱动的能力清单里有 backup（驱动描述还没取到时按 MySQL / SQLite）。 */
-export function backupConns(list: Conn[]): Conn[] {
-  const conns = useConns()
-  return list.filter((c) => {
-    const d = conns.driver(c.driver)
-    return d ? d.capabilities.includes('backup') : c.driver === 'mysql' || c.driver === 'sqlite'
-  })
-}
-
-/** 同一个方式 ID 在不同驱动里含义不同（例如 lemi）：驱动可以在自己的词条命名空间 <驱动>.backup.method / methodHelp / restore 里覆盖。 */
-function driverText(driver: string | undefined, sub: string, id: string, fallback: string): string {
-  const { t, te } = i18n.global
-  const k = `${driver}.backup.${sub}.${id}`
-  if (driver && te(k)) return t(k)
-  return te(fallback) ? t(fallback) : id
-}
-
-export const methodName = (driver: string | undefined, id: string) => driverText(driver, 'method', id, 'backup.method.' + id)
-export const methodHelp = (driver: string | undefined, id: string) => driverText(driver, 'methodHelp', id, 'backup.methodHelp.' + id)
-
-/** 还原方式的名称（空 = 由服务端选第一个可用的还原方式）。 */
-export function restoreMethodName(driver: string | undefined, id: string): string {
-  const legacy: Record<string, string> = { mysql: 'backup.restore.methodMysql', lemi: 'backup.restore.methodLemi', sqlite_file: 'backup.restore.methodFile' }
-  if (!id) return i18n.global.t('backup.restore.auto')
-  return driverText(driver, 'restore', id, legacy[id] || 'backup.restore.' + id)
-}
-
-/** 库的显示名（Redis 的逻辑库 0 显示为 db0，见 src/drivers 的 registerNavLabel）。 */
+/** 库的显示名（Redis 的逻辑库 0 显示为 db0，见 src/drivers 的 DriverUI.label）。 */
 export const dbLabel = (driver: string | undefined, name: string): string => dbDisplayName(driver, name)
 
 export interface Retention { mode: '' | 'count' | 'days' | 'gfs'; count?: number; days?: number; hourly?: number; daily?: number; weekly?: number; monthly?: number; yearly?: number }

@@ -232,6 +232,28 @@ func TestServiceAndNetworkSecurity(t *testing.T) {
 	mustCall(t, c2, "service.set", map[string]any{"enabled": false})
 }
 
+// TestSelftestSeedEnglish 英文界面：回放对话里的文字与工具卡片标题都是英文。
+func TestSelftestSeedEnglish(t *testing.T) {
+	c, _ := startCore(t, t.TempDir(), nil)
+	mustCall(t, c, "core.hello", map[string]any{"ui": "linux", "lang": "en", "theme": "light"})
+	var seed desktop.SeedResult
+	if err := c.CallInto(ctxT(t), "selftest.seed", nil, &seed); err != nil {
+		t.Fatal(err)
+	}
+	conv := api(t, c, "local", "GET", "/api/v1/agent/conversations/"+seed.ConversationID, nil)
+	b, _ := json.Marshal(conv["messages"])
+	for _, title := range []string{"Plan", "Run query", "Create chart", "Create diagram"} {
+		if !bytes.Contains(b, []byte(`"title":"`+title+`"`)) {
+			t.Errorf("缺少英文工具卡片标题 %q", title)
+		}
+	}
+	for _, zh := range []string{"计划清单", "执行查询", "生成图表", "生成图"} {
+		if bytes.Contains(b, []byte(zh)) {
+			t.Errorf("英文界面里不应出现 %q", zh)
+		}
+	}
+}
+
 // TestSelftestSeedAndComplete selftest.seed 的示例数据可用；lang.complete 缓存结构快照，lang.invalidate 清除。
 func TestSelftestSeedAndComplete(t *testing.T) {
 	var mu sync.Mutex
@@ -257,6 +279,23 @@ func TestSelftestSeedAndComplete(t *testing.T) {
 	}
 	if seed.ConnectionID == "" || seed.ChartID == "" || seed.ReportID == "" || seed.ConversationID == "" || seed.ResultID == "" || seed.DiagramID == "" || seed.Rows < 5000 {
 		t.Fatalf("seed 结果不完整：%+v", seed)
+	}
+	// 自测模型供应商：AI 面板显示模型而不是「未配置」，列模型不联网
+	if seed.ProviderID == "" || seed.ModelRef != seed.ProviderID+"/"+desktop.SelftestModelID {
+		t.Fatalf("自测模型：%+v", seed)
+	}
+	if boot := api(t, c, "local", "GET", "/api/v1/bootstrap", nil); boot["ai"].(map[string]any)["configured"] != true {
+		t.Fatalf("AI 应显示为已配置：%v", boot["ai"])
+	}
+	models := api(t, c, "local", "GET", "/api/v1/workspaces/"+seed.WorkspaceID+"/ai/models", nil)
+	ml := models["models"].([]any)
+	errs, _ := models["errors"].([]any) // 没有错误时为 null
+	if len(ml) != 1 || ml[0].(map[string]any)["ref"] != seed.ModelRef || models["default"] != seed.ModelRef || len(errs) != 0 {
+		t.Fatalf("空间可用模型：%v", models)
+	}
+	prov := api(t, c, "local", "GET", "/api/v1/admin/ai", nil)
+	if p0 := prov["providers"].([]any)[0].(map[string]any); p0["base_url"] != desktop.SelftestLLMBaseURL || p0["auto_models"] != false {
+		t.Fatalf("自测供应商：%v", p0)
 	}
 	sess := api(t, c, "local", "POST", "/api/v1/connections/"+seed.ConnectionID+"/sessions", map[string]any{"db": "main"})
 	sid, _ := sess["id"].(string)
@@ -290,8 +329,14 @@ func TestSelftestSeedAndComplete(t *testing.T) {
 	if msgs := conv["messages"].([]any); len(msgs) < 8 {
 		t.Fatalf("对话消息：%d", len(msgs))
 	}
+	if b, _ := json.Marshal(conv["messages"]); !bytes.Contains(b, []byte(`"title":"执行查询"`)) || !bytes.Contains(b, []byte(`"title":"生成图"`)) {
+		t.Fatalf("中文界面的工具卡片标题：%.300s", b)
+	}
 	if len(conv["todos"].([]any)) != 3 {
 		t.Fatalf("计划清单：%v", conv["todos"])
+	}
+	if m := conv["conversation"].(map[string]any)["settings"].(map[string]any)["model"]; m != seed.ModelRef {
+		t.Fatalf("回放对话的模型：%v", m)
 	}
 	list := api(t, c, "local", "GET", "/api/v1/workspaces/"+seed.WorkspaceID+"/agent/conversations", nil)
 	if len(list["conversations"].([]any)) != 1 {
@@ -310,9 +355,21 @@ func TestSelftestSeedAndComplete(t *testing.T) {
 	mustCall(t, c, "lang.invalidate", map[string]any{"server": "local", "connection_id": seed.ConnectionID})
 	comp()
 	mu.Lock()
-	defer mu.Unlock()
 	if len(schemas) != 3 || schemas[0] != schemas[1] || schemas[1] == schemas[2] {
 		t.Fatalf("结构快照缓存不对：%v", schemas)
+	}
+	mu.Unlock()
+
+	// 再调一次：数据另建一套，自测模型供应商复用
+	var seed2 desktop.SeedResult
+	if err := c.CallInto(ctxT(t), "selftest.seed", nil, &seed2); err != nil {
+		t.Fatal(err)
+	}
+	if seed2.ProviderID != seed.ProviderID || seed2.ModelRef != seed.ModelRef || seed2.ConnectionID == seed.ConnectionID {
+		t.Fatalf("第二次 seed：%+v", seed2)
+	}
+	if n := len(api(t, c, "local", "GET", "/api/v1/admin/ai", nil)["providers"].([]any)); n != 1 {
+		t.Fatalf("不应重复建自测供应商：%d", n)
 	}
 }
 

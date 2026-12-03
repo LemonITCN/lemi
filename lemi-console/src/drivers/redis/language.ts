@@ -6,7 +6,6 @@ import { EditorView, showTooltip, type Tooltip } from '@codemirror/view'
 import type { Completion, CompletionContext, CompletionResult } from '@codemirror/autocomplete'
 import { REDIS_COMMANDS, type RedisCommandDef } from './commands'
 import { argAt, keyArg, parseArgs, statementAround, type Token } from './syntax'
-import type { Statement } from '../registry'
 import { i18n, isZh } from '@/i18n'
 
 // ---------- 命令表索引 ----------
@@ -43,17 +42,12 @@ const summaryOf = (d: RedisCommandDef) => (!isZh() && d.summary_en) || d.summary
 
 /**
  * 控制台执行前要确认的命令（docs/drivers/redis.md §6.4）：命令表里「必须确认」的（FLUSHALL、FLUSHDB、CONFIG SET、SWAPDB…）
- * 任何环境都问；只有危险提示的（XGROUP DESTROY、ACL SETUSER…）只在生产库问。禁止的命令由服务端拒绝，这里不管。
+ * 返回「命令（简介）」，控制台在任何环境都先确认；其余返回空串。禁止的命令由服务端拒绝，这里不管。
  */
-export function confirmNeeded(stmts: Statement[], prod: boolean): { title: string; message: string } | undefined {
-  const hits: RedisCommandDef[] = []
-  for (const s of stmts) {
-    const f = findCommand(parseArgs(s.text).tokens)
-    if (f && (f.def.danger === 'confirm' || (prod && f.def.danger === 'dangerous')) && !hits.includes(f.def)) hits.push(f.def)
-  }
-  if (!hits.length) return undefined
-  const t = i18n.global.t
-  return { title: t('redis.console.confirmTitle'), message: hits.map((d) => `${d.name}  ${summaryOf(d)}`).join('\n') }
+export function dangerReason(stmt: string): string {
+  const f = findCommand(parseArgs(stmt).tokens)
+  if (!f || f.def.danger !== 'confirm') return ''
+  return isZh() ? `${f.def.name}（${summaryOf(f.def)}）` : `${f.def.name} (${summaryOf(f.def)})`
 }
 
 // ---------- 参数写法 ----------

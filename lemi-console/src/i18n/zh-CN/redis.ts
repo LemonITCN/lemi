@@ -1,6 +1,5 @@
 // Redis 驱动的界面词条（src/drivers/redis）。
 export default {
-  console: { confirmTitle: '确认执行下列命令？' },
   lang: { read: '读', write: '写', danger: '需确认', forbidden: '禁止' },
   kind: { string: '字符串', hash: '哈希', list: '列表', set: '集合', zset: '有序集合', stream: 'Stream', json: 'JSON', other: '{type}' },
   key: {
@@ -51,13 +50,4 @@ export default {
     byType: '按类型汇总', keysN: '{n} 个键', key: '键', bytes: '内存', length: '元素数', node: '节点', empty: '没有找到键',
   },
   slow: { reset: '清空慢日志', resetTitle: '清空慢日志？', resetHint: '会清空服务器上全部慢日志记录（SLOWLOG RESET）。', resetDone: '已清空慢日志', empty: '没有慢日志记录' },
-  backup: {
-    method: { lemi: 'Lemi 键包（DUMP）', commands: '命令文本' },
-    methodHelp: {
-      lemi: '逐库扫描，每个键保存 DUMP 序列化值、剩余 TTL 与类型（.lemiredis）。还原到较旧版本的服务器时自动按类型重建。',
-      commands: '每个键写成 SET、HSET、RPUSH 等命令加 PEXPIRE（.redis），可以直接阅读，也能用 redis-cli 执行。',
-    },
-    restore: { lemi: 'RESTORE 还原', commands: '执行命令文本' },
-    verifyConnHelp: 'Redis 备份的校验会在这个连接上找一个空的逻辑库还原并比对键数与内容哈希，结束后删除还原进去的键。整个空间共用一个 Redis 校验连接，建议用一台测试服务器。',
-  },
 }

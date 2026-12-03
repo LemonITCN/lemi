@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// Redis 键视图（docs/drivers/redis.md §8）：表格页对 keyvalue 模型的专用视图（registerDataView）。
+// Redis 键视图（docs/drivers/redis.md §8）：表格标签的专用视图（registerDriverUI 的 dataView）。
 // 上方键信息（类型、TTL 可改、编码、内存、长度）与键操作（刷新、改名、删除、在控制台打开、导出导入），下方按类型：
 // string 值编辑器；hash / list / set / zset 表格编辑（字段 / 成员模式过滤、按分数排序、列表插入首尾）；
 // stream 条目表格 + 消费组侧栏；ReJSON 树编辑；其他类型只读说明。修改一律走 /data/apply（WATCH + MULTI，带旧值核对）。

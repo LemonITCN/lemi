@@ -2,7 +2,7 @@
 // 对象树：连接（按文件夹分组）→ GET /connections/{cid}/nav 逐层取的节点（docs/drivers.md §3）。
 // 关系库（MySQL、SQLite）的库、分组、对象的外观、默认展开、单击 / 双击、右键菜单与改用 /nav 之前一致：
 // 库与对象的菜单仍由 openData / copyName 与各模块登记的 treeActions 组成；非关系库节点的菜单与双击按 /nav 给的动作词表生成，
-// 驱动可以接管个别动作与节点显示名（src/drivers/registry.ts 的 registerNavAction、registerNavLabel）。
+// 驱动可以接管个别动作、追加菜单、改节点的显示名（src/drivers/registry.ts 的 registerDriverUI）。
 // 名称过滤：关系库在本地过滤；非关系库的非根层把过滤条件（防抖 300 毫秒）传给 /nav，按别的条件取的层自动重新取。
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -28,8 +28,9 @@ import { openExport, openImport } from '@/modules/dataio/open'
 import { openMonitor } from '@/modules/monitor'
 import { openDbUsers } from '@/modules/dbusers'
 import { openStructure } from '@/modules/structure'
+import { openDDL } from '@/modules/ddl'
+import { driverUI, navLabelFor, type DriverNodeContext } from '@/drivers'
 import { treeActions } from './actions'
-import { navActionFor, navLabelFor } from '@/drivers'
 
 const conns = useConns()
 const tabs = useTabs()
@@ -190,9 +191,7 @@ function openNode(c: Conn, n: NavNode, level?: LevelRef) {
   selected.value = nk(c, n)
   if (!n.open) return
   if (legacy(c, n) && n.open === 'ddl') {
-    const db = dbOf(n)
-    const name = objOf(n)
-    tabs.open('ddl', { connectionId: c.id, database: db, kind: n.kind, name, ...catParams(n) }, { title: name, key: `ddl:${c.id}:${db}:${n.kind}:${name}`, connectionId: c.id })
+    openDDL(c, dbOf(n), n.kind, objOf(n), catOf(n))
     return
   }
   runAction(c, n, n.open, level)
@@ -202,18 +201,20 @@ function copyName(n: NavNode) {
   copyText(copyNameOf(n)).then((ok) => { if (ok) toast.success(t('common.copied')) })
 }
 
-/** 执行动作词表里的一个动作（非关系库节点的菜单与双击）。 */
+/** 驱动界面扩展（registerDriverUI）用的节点上下文。 */
+function driverCtx(c: Conn, n: NavNode, level?: LevelRef): DriverNodeContext {
+  return { conn: c, node: n, level, canWrite: canWriteConn(c), canManage: c.access === 'manage', refresh: () => afterAction(c, n, '', level) }
+}
+
+/** 执行动作词表里的一个动作（非关系库节点的菜单与双击）。驱动接管了的动作交给驱动。 */
 function runAction(c: Conn, n: NavNode, a: string, level?: LevelRef) {
-  // 驱动接管的动作（例如 Redis 的新建键、按模式删除、清空库用专用对话框）
-  const custom = navActionFor(c.driver, a)
-  if (custom) {
-    Promise.resolve(custom({ conn: c, node: n, level, done: () => afterAction(c, n, a, level) })).catch((e) => toast.error(errorText(e)))
-    return
-  }
   const db = dbOf(n)
+  const custom = driverUI(c.driver)?.actions?.[a]
+  if (custom) { custom(driverCtx(c, n, level)); return }
   switch (a) {
     case 'data': openers.table(tabs, c, db, objOf(n), catParams(n)); return
     case 'console': openers.console(tabs, c, db, catParams(n)); return
+    case 'ddl': openDDL(c, db, n.kind, objOf(n), catOf(n)); return
     case 'copy_name': copyName(n); return
     case 'refresh':
       if (n.expandable) refreshNode(c, n)
@@ -237,7 +238,8 @@ function runAction(c: Conn, n: NavNode, a: string, level?: LevelRef) {
 /** 管理动作执行完：刷新节点所在的层与节点自己的下一层；删除、改名后关掉这个对象的标签。 */
 function onActionDone() {
   const a = act.value
-  if (a) afterAction(a.conn, a.node, a.action, a.level)
+  if (!a) return
+  afterAction(a.conn, a.node, a.action, a.level)
 }
 
 function afterAction(c: Conn, n: NavNode, action: string, level?: LevelRef) {
@@ -256,17 +258,22 @@ function afterAction(c: Conn, n: NavNode, action: string, level?: LevelRef) {
 }
 
 const ACTION_ICONS: Record<string, string> = {
-  data: 'table', console: 'terminal', design: 'columns', indexes: 'index', mapping: 'schema', settings: 'settings', stats: 'chart',
+  data: 'table', console: 'terminal', ddl: 'code', design: 'columns', indexes: 'index', mapping: 'schema', settings: 'settings', stats: 'chart',
   export: 'download', import: 'upload', new_table: 'plus', new_collection: 'plus', new_key: 'plus', new_index: 'plus', create_database: 'plus',
   rename: 'edit', ttl: 'clock', monitor: 'pulse', users: 'users', backup: 'archive', copy_name: 'copy', refresh: 'refresh',
   truncate: 'filter-x', delete_keys: 'trash', flush: 'trash', drop: 'trash', drop_database: 'trash',
 }
 
-/** 非关系库节点的右键菜单：按动作词表分组生成，没有写权限时不显示写操作。 */
+/** 非关系库节点的右键菜单：按动作词表分组生成，没有写权限时不显示写操作；驱动追加的菜单项插在危险操作之前。 */
 function navMenu(c: Conn, n: NavNode, level: LevelRef): MenuItem[] {
   const items: MenuItem[] = []
-  menuGroups(n, { canWrite: canWriteConn(c), canManage: c.access === 'manage' }).forEach((g, i) => {
+  const groups = menuGroups(n, { canWrite: canWriteConn(c), canManage: c.access === 'manage' })
+  const extra = driverUI(c.driver)?.menu?.(driverCtx(c, n, level)) || []
+  const dangerLast = groups.length > 0 && groups[groups.length - 1].every((a) => DANGER_ACTIONS.has(a))
+  if (extra.length) groups.splice(dangerLast ? groups.length - 1 : groups.length, 0, [])
+  groups.forEach((g, i) => {
     if (i) items.push({ separator: true })
+    if (!g.length) items.push(...extra)
     for (const a of g) items.push({ label: t('explorer.act.' + a), icon: ACTION_ICONS[a], danger: DANGER_ACTIONS.has(a), run: () => runAction(c, n, a, level) })
   })
   return items

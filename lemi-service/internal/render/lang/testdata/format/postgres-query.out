@@ -1,0 +1,26 @@
+WITH RECURSIVE tree(id, parent_id, depth) AS (
+  SELECT id, parent_id, 0
+  FROM nodes
+  WHERE parent_id IS NULL
+  UNION ALL
+  SELECT n.id, n.parent_id, t.depth + 1
+  FROM nodes n
+  JOIN tree t ON t.id = n.parent_id
+)
+SELECT id,
+       depth,
+       row_number() OVER (PARTITION BY depth ORDER BY id DESC NULLS LAST) AS rn,
+       created_at::DATE AS day,
+       payload->>'name' AS name
+FROM tree
+WHERE depth < 5 AND payload @> '{"a": 1}'::JSONB
+ORDER BY depth;
+
+INSERT INTO counters (key, n)
+VALUES ('a', 1)
+ON CONFLICT (key) DO UPDATE
+SET n = counters.n + excluded.n
+RETURNING *;
+
+SELECT e'it\'s', $$dollar 'quoted'$$, $tag$ body; with ; semicolons $tag$
+FROM generate_series(1, 3);

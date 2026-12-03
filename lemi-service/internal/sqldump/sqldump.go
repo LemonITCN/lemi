@@ -86,7 +86,9 @@ type ExportOptions struct {
 	// MaxStatementBytes 合并插入单条上限，默认 1 MiB。
 	MaxStatementBytes int
 	// KeepDefiner 默认去掉视图、例程、触发器、事件的 DEFINER。
-	KeepDefiner               bool
+	KeepDefiner bool
+	// PGCopy PostgreSQL：数据写成 COPY … FROM stdin 段（快，psql 能导入；Navicat 不认），默认 INSERT。
+	PGCopy                    bool
 	ConnectionName, HostLabel string // 写进注释头
 	Progress                  func(Progress)
 	Now                       func() time.Time
@@ -139,6 +141,9 @@ type ImportOptions struct {
 	// TotalBytes 文件总大小，只用于进度。
 	TotalBytes int64
 	Progress   func(ImportProgress)
+	// CreateExtensions PostgreSQL：目标库没有文件里的扩展时创建它（只拼 CREATE EXTENSION IF NOT EXISTS 名字 [WITH SCHEMA 模式]，
+	// 绕过驱动的禁止项）。只给备份的还原校验用（文件由 Lemi 自己生成、目标是新建的临时库），界面上的导入不开。
+	CreateExtensions bool
 }
 
 // ImportProgress 是导入进度。
@@ -185,6 +190,8 @@ func Export(ctx context.Context, conn *sql.Conn, w io.Writer, opts ExportOptions
 		return exportMySQL(ctx, conn, w, opts)
 	case SQLite:
 		return exportSQLite(ctx, conn, w, opts)
+	case Postgres:
+		return exportPostgres(ctx, conn, w, opts)
 	}
 	return nil, fmt.Errorf("不支持的方言 %q", opts.Dialect)
 }
@@ -197,6 +204,8 @@ func TableChecksum(ctx context.Context, conn *sql.Conn, d Dialect, db, table str
 		return mysqlChecksum(ctx, conn, db, table)
 	case SQLite:
 		return sqliteChecksum(ctx, conn, table)
+	case Postgres:
+		return pgChecksum(ctx, conn, db, table)
 	}
 	return 0, "", fmt.Errorf("不支持的方言 %q", d)
 }

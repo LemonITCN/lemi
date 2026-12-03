@@ -10,7 +10,7 @@ import { useConns } from '@/stores/conns'
 import { useToast } from '@/stores/toast'
 import { formatDate } from '@/lib/time'
 import { errorText } from '@/i18n'
-import { backupConns, formatBytes, formatDuration, live, methodName, onProgress, statusClass, type Plan, type Run } from './api'
+import { formatBytes, formatDuration, live, onProgress, statusClass, type Plan, type Run } from './api'
 
 const props = defineProps<{ plans: Plan[]; connFilter: string; planFilter: string }>()
 const emit = defineEmits<{ openRun: [id: string]; filter: [f: { connection?: string; plan?: string }] }>()
@@ -59,7 +59,7 @@ onBeforeUnmount(() => { off(); if (timer) clearTimeout(timer) })
     <div class="filters">
       <select :value="connFilter" class="lm-select" @change="emit('filter', { connection: ($event.target as HTMLSelectElement).value, plan: '' })">
         <option value="">{{ $t('backup.allConns') }}</option>
-        <option v-for="c in backupConns(conns.list)" :key="c.id" :value="c.id">{{ c.name }}</option>
+        <option v-for="c in conns.list.filter((x) => (conns.driver(x.driver)?.methods?.length || 0) > 0)" :key="c.id" :value="c.id">{{ c.name }}</option>
       </select>
       <select :value="planFilter" class="lm-select" @change="emit('filter', { connection: connFilter, plan: ($event.target as HTMLSelectElement).value })">
         <option value="">{{ $t('common.all') }} · {{ $t('backup.sections.plans') }}</option>
@@ -77,7 +77,7 @@ onBeforeUnmount(() => { off(); if (timer) clearTimeout(timer) })
         <span class="st"><span class="lm-badge" :class="statusClass[r.status]">{{ $t('backup.status.' + r.status) }}</span></span>
         <span class="main">
           <span class="t1 lm-ellipsis">{{ r.connection_name }}<span v-if="r.plan_name" class="lm-faint"> · {{ r.plan_name }}</span></span>
-          <span class="t2 lm-ellipsis">{{ formatDate(r.started_at, true) }} · {{ $t('backup.trigger.' + r.trigger) }} · {{ methodName(r.driver, r.method) }}<template v-if="r.encrypted"> · <Icon name="lock" :size="11" /></template></span>
+          <span class="t2 lm-ellipsis">{{ formatDate(r.started_at, true) }} · {{ $t('backup.trigger.' + r.trigger) }} · {{ $t('backup.method.' + r.method) }}<template v-if="r.encrypted"> · <Icon name="lock" :size="11" /></template></span>
           <ProgressBar v-if="r.status === 'running' && live[r.id]" :p="live[r.id]" compact class="prog" />
           <span v-else-if="r.error" class="t3 lm-ellipsis">{{ r.error }}</span>
         </span>

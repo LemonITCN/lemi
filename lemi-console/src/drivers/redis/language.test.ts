@@ -1,8 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { EditorState } from '@codemirror/state'
 import { CompletionContext } from '@codemirror/autocomplete'
-import { argRole, completionSource, confirmNeeded, findCommand, itemAt, syntaxItems } from './language'
-import { splitRedis } from './syntax'
+import { argRole, completionSource, dangerReason, findCommand, itemAt, syntaxItems } from './language'
 import type { RedisCommandDef } from './commands'
 
 const def = (name: string, args: string, group = 'generic'): RedisCommandDef => ({ name, args, group, kind: 'read', danger: '', summary: '', summary_en: '' })
@@ -67,13 +66,12 @@ describe('补全', () => {
 })
 
 describe('执行前确认', () => {
-  it('必须确认的命令任何环境都问，危险提示的只在生产库问', () => {
-    const ask = (text: string, prod = false) => confirmNeeded(splitRedis(text), prod)
-    expect(ask('GET a\nHGETALL h')).toBeUndefined()
-    const r = ask('get a\nflushdb\nconfig set maxmemory 1gb\nFLUSHDB')
-    expect(r?.message.split('\n').map((l) => l.split(' ')[0] + (l.startsWith('CONFIG') ? ' SET' : ''))).toEqual(['FLUSHDB', 'CONFIG SET'])
-    expect(ask('XGROUP DESTROY s g')).toBeUndefined()
-    expect(ask('XGROUP DESTROY s g', true)?.message).toContain('XGROUP DESTROY')
-    expect(ask('# FLUSHALL\nPING')).toBeUndefined()
+  it('命令表里必须确认的命令给出原因，其余为空', () => {
+    expect(dangerReason('GET a')).toBe('')
+    expect(dangerReason('flushdb')).toMatch(/^FLUSHDB/)
+    expect(dangerReason('config set maxmemory 1gb')).toMatch(/^CONFIG SET/)
+    expect(dangerReason('CONFIG GET maxmemory')).toBe('')
+    expect(dangerReason('XGROUP DESTROY s g')).toBe('')
+    expect(dangerReason('"unterminated')).toBe('')
   })
 })

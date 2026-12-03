@@ -1,0 +1,102 @@
+{
+ "id": "01testchart0000000000000000",
+ "kind": "echarts",
+ "title": "",
+ "option": {
+  "title": {
+   "text": "访问来源"
+  },
+  "legend": {},
+  "tooltip": {
+   "trigger": "axis"
+  },
+  "xAxis": {
+   "type": "category",
+   "boundaryGap": false,
+   "data": [
+    "周一",
+    "周二",
+    "周三",
+    "周四",
+    "周五",
+    "周六",
+    "周日"
+   ]
+  },
+  "yAxis": {
+   "type": "value"
+  },
+  "series": [
+   {
+    "name": "邮件",
+    "type": "line",
+    "stack": "总量",
+    "smooth": true,
+    "areaStyle": {},
+    "showSymbol": false,
+    "data": [
+     120,
+     132,
+     101,
+     134,
+     90,
+     230,
+     210
+    ]
+   },
+   {
+    "name": "联盟广告",
+    "type": "line",
+    "stack": "总量",
+    "smooth": true,
+    "areaStyle": {},
+    "showSymbol": false,
+    "data": [
+     220,
+     182,
+     191,
+     234,
+     290,
+     330,
+     310
+    ]
+   },
+   {
+    "name": "视频广告",
+    "type": "line",
+    "stack": "总量",
+    "smooth": true,
+    "areaStyle": {},
+    "showSymbol": false,
+    "data": [
+     150,
+     232,
+     201,
+     154,
+     190,
+     330,
+     410
+    ]
+   },
+   {
+    "name": "搜索引擎",
+    "type": "line",
+    "stack": "总量",
+    "smooth": true,
+    "areaStyle": {},
+    "showSymbol": false,
+    "data": [
+     320,
+     332,
+     301,
+     334,
+     390,
+     330,
+     320
+    ]
+   }
+  ]
+ },
+ "gl": false,
+ "rows": 0
+}

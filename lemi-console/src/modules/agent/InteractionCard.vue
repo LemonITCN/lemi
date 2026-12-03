@@ -19,7 +19,7 @@ const busy = ref(false)
 const showDDL = ref(false)
 
 const isApproval = computed(() => props.it.kind === 'approval')
-const dialect = computed(() => (props.it.driver === 'sqlite' ? 'sqlite' : 'mysql'))
+const dialect = computed(() => (props.it.driver === 'sqlite' ? 'sqlite' : props.it.driver === 'postgres' ? 'postgres' : 'mysql'))
 const tables = computed(() => (props.it.tables || []).map((t: any) => [t.database, t.table].filter(Boolean).join('.')))
 const ddl = computed(() => Object.entries(props.it.related_ddl || {}) as [string, string][])
 
