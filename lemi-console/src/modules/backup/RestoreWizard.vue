@@ -1,5 +1,6 @@
 <script setup lang="ts">
 // 还原向导：选目标连接与读取的存储目标 → 库名映射 → 预检（目标非空要输入库名确认）→ 执行（实时进度）→ 结果。
+// Elasticsearch：映射按索引、数据流与别名逐个填写，预检按对象列出，已有的同名对象统一输入连接名确认（esrestore.ts）。
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import Modal from '@/components/ui/Modal.vue'
 import Btn from '@/components/ui/Btn.vue'
@@ -11,6 +12,7 @@ import { useSession } from '@/stores/session'
 import { useConns } from '@/stores/conns'
 import { errorText, i18n, isZh } from '@/i18n'
 import { dbLabel, live, onProgress, type Run, type Target } from './api'
+import { esItemOf, esMappable, type EsKind } from './esrestore'
 
 const open = defineModel<boolean>('open', { default: false })
 const props = defineProps<{ run: Run; targets: Target[]; defaultConn?: string }>()
@@ -39,6 +41,14 @@ const isMySQL = computed(() => props.run.driver === 'mysql')
 const isPg = computed(() => props.run.driver === 'postgres')
 const isMongo = computed(() => props.run.driver === 'mongodb')
 const isRedis = computed(() => props.run.driver === 'redis')
+const isES = computed(() => props.run.driver === 'elasticsearch')
+/** Elasticsearch：能改名的对象（取自备份清单）与类型 */
+const esObjs = computed(() => (isES.value ? esMappable(props.run.manifest) : []))
+const esKinds = computed(() => Object.fromEntries(esObjs.value.map((o) => [o.name, o.kind])) as Record<string, EsKind>)
+const esKindLabel = (k: EsKind) => ({ index: t('es.st.kind.index'), data_stream: t('es.st.kind.datastream'), alias: t('es.st.kind.alias'),
+  component_template: t('es.template.component_template'), index_template: t('es.template.index_template'), template: t('es.template.legacy_template') })[k]
+/** Elasticsearch：已有同名对象时统一输入一次连接名 */
+const esConfirm = ref('')
 
 /** 这种备份的还原方式：取自 GET /backups/methods（目标连接）里与备份方式同名的一项；取不到时为 null，按内置规则 */
 interface RestoreMethod { id: string; name: string; name_en: string; available: boolean; reason?: string; rename: boolean }
@@ -58,7 +68,7 @@ const methodOptions = computed(() => serverRestores.value ? serverRestores.value
 const canMap = computed(() => {
   const s = restoreInfo(method.value)
   if (s) return s.rename
-  return isMySQL.value || isMongo.value || isRedis.value || (isPg.value && method.value === 'lemi')
+  return isMySQL.value || isMongo.value || isRedis.value || isES.value || (isPg.value && method.value === 'lemi')
 })
 const builtinLabels = computed<Record<string, string>>(() => ({ mysql: t('backup.restore.methodMysql'), psql: t('backup.restore.methodPsql'), mongorestore: t('backup.restore.methodMongorestore'),
   lemi: t('backup.restore.methodLemi'), sqlite_file: t('backup.restore.methodFile'), commands: t('backup.restore.methodCommands') }))
@@ -89,9 +99,10 @@ watch(open, (o) => {
   source.value = ''
   serverRestores.value = null
   method.value = fallbackOptions.value[0]
-  mapping.value = Object.fromEntries(props.run.databases.map((d) => [d, d]))
+  mapping.value = isES.value ? Object.fromEntries(esObjs.value.map((o) => [o.name, o.name])) : Object.fromEntries(props.run.databases.map((d) => [d, d]))
   items.value = []
   confirm.value = {}
+  esConfirm.value = ''
   err.value = ''
   rec.value = null
   loadRestoreMethods()
@@ -100,7 +111,8 @@ watch(open, (o) => {
 watch(connId, (n, o) => { if (open.value && o !== undefined && n !== o) loadRestoreMethods() })
 
 function body() {
-  return { connection_id: connId.value, database_map: canMap.value ? mapping.value : {}, method: method.value, target_id: source.value, confirm: confirm.value }
+  const c = isES.value ? Object.fromEntries(esPending.value.map((it) => [it.target, esConfirm.value.trim()])) : confirm.value
+  return { connection_id: connId.value, database_map: canMap.value ? mapping.value : {}, method: method.value, target_id: source.value, confirm: c }
 }
 async function precheck() {
   checking.value = true
@@ -112,7 +124,12 @@ async function precheck() {
     step.value = 2
   } catch (e) { err.value = errorText(e) } finally { checking.value = false }
 }
-const confirmed = computed(() => items.value.every((it) => !it.need_confirm || (confirm.value[it.target] || '').trim() === it.confirm_text))
+const esPending = computed(() => items.value.filter((it) => it.need_confirm))
+/** Elasticsearch 的预检条目：要确认的排在前面 */
+const esItems = computed(() => [...items.value].sort((a, b) => Number(b.need_confirm) - Number(a.need_confirm)))
+const confirmed = computed(() => isES.value
+  ? esPending.value.every((it) => esConfirm.value.trim() === it.confirm_text)
+  : items.value.every((it) => !it.need_confirm || (confirm.value[it.target] || '').trim() === it.confirm_text))
 
 async function start() {
   starting.value = true
@@ -167,7 +184,17 @@ async function cancelRestore() {
           <option v-for="m in methodOptions" :key="m" :value="m" :disabled="restoreInfo(m)?.available === false" :title="restoreInfo(m)?.reason || undefined">{{ methodLabel(m) }}</option>
         </select>
       </div>
-      <div v-if="canMap" class="lm-field full">
+      <div v-if="canMap && isES && esObjs.length" class="lm-field full">
+        <span class="lm-label">{{ $t('backup.restore.mappingEs') }}<InfoTip :width="320" :text="$t('backup.restore.mappingHelpEs')" /></span>
+        <div class="map es">
+          <div v-for="o in esObjs" :key="o.name" class="mr">
+            <span class="esrc"><span class="kind">{{ esKindLabel(o.kind) }}</span><span class="lm-mono lm-ellipsis">{{ o.name }}</span></span>
+            <Icon name="arrow-right" :size="14" class="ar" />
+            <input v-model="mapping[o.name]" class="lm-select lm-mono" spellcheck="false" />
+          </div>
+        </div>
+      </div>
+      <div v-else-if="canMap && !isES" class="lm-field full">
         <span class="lm-label">{{ isPg ? $t('backup.restore.mappingPg') : $t('backup.restore.mapping') }}<InfoTip :width="300" :text="isPg ? $t('backup.restore.mappingHelpPg') : $t('backup.restore.mappingHelp')" /></span>
         <div class="map">
           <div v-for="d in run.databases" :key="d" class="mr">
@@ -177,7 +204,22 @@ async function cancelRestore() {
           </div>
         </div>
       </div>
-      <p v-else class="full hint">{{ method === 'sqlite_file' ? $t('backup.restore.sqliteReplace') : $t('backup.restore.noRename') }}</p>
+      <p v-else-if="!canMap" class="full hint">{{ method === 'sqlite_file' ? $t('backup.restore.sqliteReplace') : $t('backup.restore.noRename') }}</p>
+    </div>
+
+    <div v-else-if="step === 2 && isES" class="pc">
+      <div class="eslist">
+        <div v-for="it in esItems" :key="it.source" class="er" :class="{ warn: it.need_confirm }">
+          <Icon :name="it.need_confirm ? 'warning' : 'success'" :size="14" />
+          <span class="kind">{{ esKindLabel(esItemOf(it.source, esKinds).kind) }}</span>
+          <span class="lm-mono lm-ellipsis nm">{{ esItemOf(it.target, esKinds).name }}<span v-if="it.source !== it.target" class="lm-faint"> ← {{ it.source }}</span></span>
+          <span class="lm-faint st">{{ !it.exists ? $t('backup.restore.notExists') : it.tables ? $t('backup.restore.docs', { n: it.tables.toLocaleString() }) : $t('backup.restore.exists') }}</span>
+        </div>
+      </div>
+      <template v-if="esPending.length">
+        <p class="cm">{{ $t('backup.restore.esConfirm', { n: esPending.length, name: esPending[0].confirm_text }) }}</p>
+        <input v-model="esConfirm" class="lm-select lm-mono" :placeholder="$t('backup.restore.confirmPh', { name: esPending[0].confirm_text })" spellcheck="false" autocomplete="off" />
+      </template>
     </div>
 
     <div v-else-if="step === 2" class="pc">
@@ -239,6 +281,17 @@ async function cancelRestore() {
 .map { display: flex; flex-direction: column; gap: 6px; }
 .mr { display: grid; grid-template-columns: minmax(0, 1fr) 20px minmax(0, 1.2fr); align-items: center; gap: 8px; }
 .src { font-size: 12.5px; }
+.map.es { max-height: 300px; overflow: auto; padding-right: 2px; }
+.esrc { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12.5px; }
+.kind { flex: none; font-size: 11px; line-height: 17px; padding: 0 5px; border: 1px solid var(--border); border-radius: 4px; color: var(--text-3); }
+.eslist { display: flex; flex-direction: column; max-height: 340px; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-m); }
+.er { display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 12.5px; border-top: 1px solid var(--border); }
+.er:first-child { border-top: none; }
+.er.warn { background: rgba(194, 124, 14, .06); }
+.er :deep(svg) { flex: none; color: var(--success); }
+.er.warn :deep(svg) { color: var(--warning); }
+.er .nm { flex: 1; min-width: 0; }
+.er .st { flex: none; }
 .ar { color: var(--text-3); }
 .pc { display: flex; flex-direction: column; gap: 8px; }
 .item { border: 1px solid var(--border); border-radius: var(--radius-m); padding: 10px 12px; }
