@@ -213,5 +213,17 @@
     "statements": [
       "POST _scripts/s\n{\"script\": {\"lang\": \"painless\", \"source\": \"\"\"\n\n// 脚本注释\nreturn 1;\n\n\"\"\"}}"
     ]
+  },
+  {
+    "name": "请求体括号没配平时下一个方法行照样开始新请求",
+    "input": "POST idx/_search\n{\"query\": {\"match_all\": {}\n\nDELETE idx",
+    "statements": [
+      "POST idx/_search\n{\"query\": {\"match_all\": {}",
+      "DELETE idx"
+    ],
+    "startLines": [
+      1,
+      4
+    ]
   }
 ]
