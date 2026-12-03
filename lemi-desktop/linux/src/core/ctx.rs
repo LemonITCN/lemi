@@ -71,6 +71,11 @@ impl Ctx {
         id
     }
 
+    /// 取消订阅（页面关闭时）。
+    pub fn off(&self, id: u64) {
+        self.observers.borrow_mut().retain(|(i, _, _)| *i != id);
+    }
+
     pub fn notify(&self, topic: Topic) {
         let list: Vec<Rc<dyn Fn()>> = self.observers.borrow().iter().filter(|(_, t, _)| *t == topic).map(|(_, _, f)| f.clone()).collect();
         for f in list {
@@ -289,6 +294,17 @@ impl Ctx {
         let rc = Rc::new(ConnList { conns, folders });
         self.conns.borrow_mut().insert((server.to_string(), ws.to_string()), rc.clone());
         self.notify(Topic::Conns);
+        // 对象树的健康状态点：先读一次当前状态，之后靠实时 health 消息（同网页版 loadHealth；没有权限时不显示）
+        if let Ok(h) = api::get(server, &format!("/workspaces/{}/health", api::enc(ws))).await {
+            for it in api::arr(&h, "connections") {
+                if api::b(it, "enabled") {
+                    let cid = api::s(it, "connection_id").to_string();
+                    let v = json!({"connection_id": cid, "status": api::s(it, "status"), "latency_ms": it.get("last_latency_ms").cloned().unwrap_or(Value::Null), "error": api::s(it, "last_error")});
+                    self.health.borrow_mut().insert((server.to_string(), cid), v);
+                }
+            }
+            self.notify(Topic::Health);
+        }
         Ok(rc)
     }
 
@@ -329,6 +345,12 @@ impl Ctx {
     // ---------- 健康状态（实时 `health` 消息） ----------
     pub fn health(&self, server: &str, conn: &str) -> Option<Value> {
         self.health.borrow().get(&(server.to_string(), conn.to_string())).cloned()
+    }
+
+    /// 连接关闭了健康检查：去掉它的状态（对象树不再显示状态点，同网页版）。
+    pub fn remove_health(&self, server: &str, conn: &str) {
+        self.health.borrow_mut().remove(&(server.to_string(), conn.to_string()));
+        self.notify(Topic::Health);
     }
 
     pub fn set_health(&self, server: &str, conn: &str, v: Value) {

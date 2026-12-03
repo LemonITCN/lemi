@@ -41,6 +41,8 @@ pub struct FormRenderer {
     widgets: RefCell<HashMap<String, Field>>,
     rows: RefCell<HashMap<String, Vec<gtk::Widget>>>,
     secrets_set: Vec<String>,
+    /// 用户点了「清除」的已设置密钥（保存时作为 `clear` 列表发给服务端）
+    cleared: RefCell<Vec<String>>,
 }
 
 fn full_width(f: &FormField) -> bool {
@@ -70,6 +72,7 @@ impl FormRenderer {
             widgets: RefCell::new(HashMap::new()),
             rows: RefCell::new(HashMap::new()),
             secrets_set: secrets_set.to_vec(),
+            cleared: RefCell::new(Vec::new()),
         });
         for (row, f) in list.iter().enumerate() {
             let row = row as i32;
@@ -154,6 +157,31 @@ impl FormRenderer {
                         (Field::Entry(e.clone()), e.upcast())
                     }
                 },
+            };
+            let widget: gtk::Widget = if kept && !f.required && matches!(field, Field::Password(_) | Field::Entry(_) | Field::Text(_)) {
+                let bx = util::hbox(6);
+                widget.set_hexpand(true);
+                bx.append(&widget);
+                let clear = gtk::Button::with_label(&tr("notify.clearSecret"));
+                clear.add_css_class("flat");
+                clear.set_valign(gtk::Align::Start);
+                let (w, key, target) = (Rc::downgrade(&me), f.key.clone(), widget.clone());
+                clear.connect_clicked(move |b| {
+                    let Some(me) = w.upgrade() else { return };
+                    if !me.cleared.borrow().contains(&key) {
+                        me.cleared.borrow_mut().push(key.clone());
+                    }
+                    if let Some(e) = target.downcast_ref::<gtk::PasswordEntry>() {
+                        e.set_placeholder_text(None);
+                    } else if let Some(e) = target.downcast_ref::<gtk::Entry>() {
+                        e.set_placeholder_text(None);
+                    }
+                    b.set_visible(false);
+                });
+                bx.append(&clear);
+                bx.upcast()
+            } else {
+                widget
             };
             let mut row_widgets: Vec<gtk::Widget> = Vec::new();
             if f.kind == "bool" {
@@ -252,6 +280,12 @@ impl FormRenderer {
 
     pub fn is_visible(&self, key: &str) -> bool {
         self.rows.borrow().get(key).and_then(|ws| ws.first().map(|w| w.is_visible())).unwrap_or(false)
+    }
+
+    /// 点了「清除」的已设置密钥（之后又填了新值的不算）。
+    pub fn cleared(&self) -> Vec<String> {
+        let vals = self.values();
+        self.cleared.borrow().iter().filter(|k| vals.get(k.as_str()).and_then(Value::as_str).map(str::is_empty).unwrap_or(true)).cloned().collect()
     }
 
     /// 当前值：数字转成数，列表拆成数组；空着的已设置密钥不传（保持原值）。

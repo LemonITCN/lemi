@@ -271,6 +271,13 @@ impl DataGrid {
                 let key_rows: Vec<Value> = rows.iter().map(|r| Value::Array(m.key_values(*r))).collect();
                 p["key"] = json!(m.key_cols);
                 p["key_rows"] = Value::Array(key_rows);
+                // 键列的描述（至少带 kind）：数值键在条件里不加引号
+                let key_columns: Vec<Value> = m
+                    .key_cols
+                    .iter()
+                    .map(|k| m.cols.iter().find(|c| c.origin == *k).map(|c| serde_json::to_value(&c.raw).unwrap_or(Value::Null)).unwrap_or_else(|| json!({"name": k})))
+                    .collect();
+                p["key_columns"] = Value::Array(key_columns);
             }
             p
         };
@@ -518,7 +525,7 @@ impl DataGrid {
             }
         }
         let sec6 = gio::Menu::new();
-        sec6.append(Some(&tr("linux.grid.transpose")), Some("grid.transpose"));
+        sec6.append(Some(&tr("client.grid.transpose")), Some("grid.transpose"));
         menu.append_section(None, &sec6);
         self.popup(&menu, x, y);
     }
@@ -529,7 +536,7 @@ impl DataGrid {
             self.menu_col.set(c);
             if self.hooks.borrow().sort.is_some() {
                 let s = gio::Menu::new();
-                for (dir, key) in [("asc", "linux.grid.sortAsc"), ("desc", "linux.grid.sortDesc"), ("none", "linux.grid.sortNone")] {
+                for (dir, key) in [("asc", "client.grid.sort_asc"), ("desc", "client.grid.sort_desc"), ("none", "client.grid.sort_none")] {
                     let it = gio::MenuItem::new(Some(&tr(key)), None);
                     it.set_action_and_target_value(Some("grid.sort"), Some(&format!("{dir}:{c}").to_variant()));
                     s.append_item(&it);
@@ -537,19 +544,19 @@ impl DataGrid {
                 menu.append_section(None, &s);
             }
             let s2 = gio::Menu::new();
-            let it = gio::MenuItem::new(Some(&tr("linux.grid.hideColumn")), None);
+            let it = gio::MenuItem::new(Some(&tr("client.grid.hide_column")), None);
             it.set_action_and_target_value(Some("grid.hide"), Some(&c.to_string().to_variant()));
             s2.append_item(&it);
-            let it = gio::MenuItem::new(Some(&tr("linux.grid.freezeHere")), None);
+            let it = gio::MenuItem::new(Some(&tr("client.grid.freeze_here")), None);
             it.set_action_and_target_value(Some("grid.freeze"), Some(&c.to_string().to_variant()));
             s2.append_item(&it);
             if self.view.frozen() > 0 {
-                s2.append(Some(&tr("linux.grid.unfreeze")), Some("grid.unfreeze"));
+                s2.append(Some(&tr("client.grid.unfreeze")), Some("grid.unfreeze"));
             }
-            let it = gio::MenuItem::new(Some(&tr("linux.grid.autofit")), None);
+            let it = gio::MenuItem::new(Some(&tr("client.grid.auto_fit")), None);
             it.set_action_and_target_value(Some("grid.autofit"), Some(&c.to_string().to_variant()));
             s2.append_item(&it);
-            let it = gio::MenuItem::new(Some(&tr("linux.grid.copyName")), None);
+            let it = gio::MenuItem::new(Some(&tr("client.grid.copy_column_name")), None);
             it.set_action_and_target_value(Some("grid.copy-name"), Some(&c.to_string().to_variant()));
             s2.append_item(&it);
             menu.append_section(None, &s2);
@@ -557,9 +564,9 @@ impl DataGrid {
         let s3 = gio::Menu::new();
         let any_hidden = (0..self.view.column_count()).any(|i| self.view.is_hidden(i));
         if any_hidden {
-            s3.append(Some(&tr("linux.grid.showAll")), Some("grid.show-all"));
+            s3.append(Some(&tr("client.grid.show_all_columns")), Some("grid.show-all"));
         }
-        s3.append(Some(&tr("linux.grid.transpose")), Some("grid.transpose"));
+        s3.append(Some(&tr("client.grid.transpose")), Some("grid.transpose"));
         menu.append_section(None, &s3);
         self.popup(&menu, x, y);
     }
@@ -576,7 +583,7 @@ impl DataGrid {
             let cols: Vec<&str> = fk.get("columns").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
             if cols.contains(&col.as_str()) {
                 let t = fk.get("ref_table").and_then(Value::as_str).unwrap_or("");
-                let it = gio::MenuItem::new(Some(&format!("{} → {t}", tr("linux.grid.fkJump"))), None);
+                let it = gio::MenuItem::new(Some(&trf!("client.table.goto_ref", table = t)), None);
                 it.set_action_and_target_value(Some("grid.fk"), Some(&format!("out:{i}").to_variant()));
                 menu.append_item(&it);
             }
@@ -591,7 +598,7 @@ impl DataGrid {
                 it.set_action_and_target_value(Some("grid.fk"), Some(&format!("in:{i}").to_variant()));
                 sub.append_item(&it);
             }
-            menu.append_submenu(Some(&tr("linux.grid.fkReferencing")), &sub);
+            menu.append_submenu(Some(&tr("client.table.referencing")), &sub);
         }
         menu
     }

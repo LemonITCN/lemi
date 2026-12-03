@@ -1102,78 +1102,8 @@ impl AgentPanel {
             self.msgs.append(&e);
             return;
         }
-        // 工具结果按 call_id 配对
-        let mut results: HashMap<String, Value> = HashMap::new();
-        for m in &msgs {
-            if api::s(m, "role") == "tool" {
-                for p in api::arr(m, "parts") {
-                    if api::s(p, "type") == "tool_result" {
-                        results.insert(api::s(p, "call_id").to_string(), p.clone());
-                    }
-                }
-            }
-        }
         let server = self.server.borrow().clone();
-        for m in &msgs {
-            match api::s(m, "role") {
-                "user" => {
-                    let text: String = api::arr(m, "parts").iter().filter(|p| api::s(p, "type") == "text").map(|p| api::s(p, "text")).collect::<Vec<_>>().join("\n");
-                    if text.trim().is_empty() {
-                        continue;
-                    }
-                    let l = gtk::Label::new(Some(&text));
-                    l.set_wrap(true);
-                    l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-                    l.set_xalign(0.0);
-                    l.set_selectable(true);
-                    l.add_css_class("lemi-user-bubble");
-                    if m.get("meta").and_then(|x| x.get("steer")).and_then(Value::as_bool).unwrap_or(false) {
-                        l.add_css_class("steer");
-                    }
-                    l.set_halign(gtk::Align::End);
-                    l.set_max_width_chars(48);
-                    self.msgs.append(&l);
-                }
-                "assistant" => {
-                    for p in api::arr(m, "parts") {
-                        match api::s(p, "type") {
-                            "text" => {
-                                if api::s(p, "status") == "error" {
-                                    let e = p.get("data").and_then(|d| d.get("error")).and_then(Value::as_str).unwrap_or("");
-                                    self.msgs.append(&util::message_box("error", e));
-                                } else if !api::s(p, "text").trim().is_empty() {
-                                    let md = MarkdownView::new(&server);
-                                    md.set_text(api::s(p, "text"), false);
-                                    self.msgs.append(&md.root);
-                                    keep(&md.root, md.clone());
-                                }
-                            }
-                            "reasoning" if !api::s(p, "text").trim().is_empty() => self.msgs.append(&reasoning(api::s(p, "text"), false)),
-                            "tool_call" => {
-                                if api::s(p, "name") == "todo_write" {
-                                    continue;
-                                }
-                                let res = results.get(api::s(p, "call_id"));
-                                let t = DraftTool {
-                                    call_id: api::s(p, "call_id").into(),
-                                    name: api::s(p, "name").into(),
-                                    title: api::s(p, "title").into(),
-                                    args: p.get("args").cloned().unwrap_or(Value::Null),
-                                    status: res.map(|r| { let s = api::s(r, "status"); if s.is_empty() { if api::b(r, "is_error") { "error".to_string() } else { "done".to_string() } } else { s.to_string() } }).unwrap_or_else(|| "lost".into()),
-                                    text: res.map(|r| api::s(r, "text").to_string()).unwrap_or_default(),
-                                    data: res.and_then(|r| r.get("data").cloned()).unwrap_or(Value::Null),
-                                    duration: res.map(|r| api::i(r, "duration")).unwrap_or(0),
-                                    ..Default::default()
-                                };
-                                self.msgs.append(&tool_card(&server, &t));
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+        render_transcript(&server, &msgs, &self.msgs);
     }
 
     fn render_draft(&self) {
@@ -1598,6 +1528,83 @@ impl AgentPanel {
 }
 
 /// 工具卡片：一行摘要（状态、工具名、参数要点、耗时），展开后看 SQL、结果表格、图表、报告等。
+/// 已完成的对话消息（`/agent/conversations/{id}` 或定时任务运行记录的 transcript 里的 messages）渲染进 `into`：
+/// 用户消息气泡、助手的 Markdown、思考过程与工具卡片（工具结果按 call_id 配对）。不清空 `into`。
+pub fn render_transcript(server: &str, msgs: &[Value], into: &gtk::Box) {
+    let server = server.to_string();
+    // 工具结果按 call_id 配对
+    let mut results: HashMap<String, Value> = HashMap::new();
+    for m in msgs {
+        if api::s(m, "role") == "tool" {
+            for p in api::arr(m, "parts") {
+                if api::s(p, "type") == "tool_result" {
+                    results.insert(api::s(p, "call_id").to_string(), p.clone());
+                }
+            }
+        }
+    }
+    for m in msgs {
+        match api::s(m, "role") {
+            "user" => {
+                let text: String = api::arr(m, "parts").iter().filter(|p| api::s(p, "type") == "text").map(|p| api::s(p, "text")).collect::<Vec<_>>().join("\n");
+                if text.trim().is_empty() {
+                    continue;
+                }
+                let l = gtk::Label::new(Some(&text));
+                l.set_wrap(true);
+                l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                l.set_xalign(0.0);
+                l.set_selectable(true);
+                l.add_css_class("lemi-user-bubble");
+                if m.get("meta").and_then(|x| x.get("steer")).and_then(Value::as_bool).unwrap_or(false) {
+                    l.add_css_class("steer");
+                }
+                l.set_halign(gtk::Align::End);
+                l.set_max_width_chars(48);
+                into.append(&l);
+            }
+            "assistant" => {
+                for p in api::arr(m, "parts") {
+                    match api::s(p, "type") {
+                        "text" => {
+                            if api::s(p, "status") == "error" {
+                                let e = p.get("data").and_then(|d| d.get("error")).and_then(Value::as_str).unwrap_or("");
+                                into.append(&util::message_box("error", e));
+                            } else if !api::s(p, "text").trim().is_empty() {
+                                let md = MarkdownView::new(&server);
+                                md.set_text(api::s(p, "text"), false);
+                                into.append(&md.root);
+                                keep(&md.root, md.clone());
+                            }
+                        }
+                        "reasoning" if !api::s(p, "text").trim().is_empty() => into.append(&reasoning(api::s(p, "text"), false)),
+                        "tool_call" => {
+                            if api::s(p, "name") == "todo_write" {
+                                continue;
+                            }
+                            let res = results.get(api::s(p, "call_id"));
+                            let t = DraftTool {
+                                call_id: api::s(p, "call_id").into(),
+                                name: api::s(p, "name").into(),
+                                title: api::s(p, "title").into(),
+                                args: p.get("args").cloned().unwrap_or(Value::Null),
+                                status: res.map(|r| { let s = api::s(r, "status"); if s.is_empty() { if api::b(r, "is_error") { "error".to_string() } else { "done".to_string() } } else { s.to_string() } }).unwrap_or_else(|| "lost".into()),
+                                text: res.map(|r| api::s(r, "text").to_string()).unwrap_or_default(),
+                                data: res.and_then(|r| r.get("data").cloned()).unwrap_or(Value::Null),
+                                duration: res.map(|r| api::i(r, "duration")).unwrap_or(0),
+                                ..Default::default()
+                            };
+                            into.append(&tool_card(&server, &t));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn tool_card(server: &str, t: &DraftTool) -> gtk::Box {
     let card = util::vbox(0);
     card.add_css_class("lemi-tool-card");
