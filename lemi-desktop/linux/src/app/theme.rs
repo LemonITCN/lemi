@@ -213,9 +213,11 @@ fn build_css() -> String {
     let text2 = css("text_secondary");
     let a = palette::color("accent");
     let soft = palette::to_css(&palette::with_alpha(&a, 0.14));
-    let dsoft = palette::to_css(&palette::with_alpha(&palette::color("danger"), 0.12));
-    let wsoft = palette::to_css(&palette::with_alpha(&palette::color("warning"), 0.14));
-    let ssoft = palette::to_css(&palette::with_alpha(&palette::color("success"), 0.14));
+    // 状态的浅底色取颜色表的 *_soft（§8.3，三端一致）；老核心没有时按状态色加透明度
+    let soft_of = |key: &str, base: &str, a: f32| palette::try_color(key).map(|c| palette::to_css(&c)).unwrap_or_else(|| palette::to_css(&palette::with_alpha(&palette::color(base), a)));
+    let dsoft = soft_of("danger_soft", "danger", 0.12);
+    let wsoft = soft_of("warning_soft", "warning", 0.14);
+    let ssoft = soft_of("success_soft", "success", 0.14);
     s.push_str(&format!(
         r#"
 .lemi-accent {{ color: {accent}; }}
@@ -253,6 +255,8 @@ fn build_css() -> String {
 
 .lemi-statusbar {{ padding: 2px 8px; border-top: 1px solid {border}; font-size: 0.88em; }}
 .lemi-statusbar label {{ color: {text2}; }}
+.lemi-statusbar button.lemi-statusbar-link {{ min-height: 18px; padding: 0 6px; }}
+.lemi-statusbar button.lemi-statusbar-link label {{ color: {accent}; }}
 .lemi-toolbar {{ padding: 3px 4px; border-bottom: 1px solid {border}; }}
 .lemi-toolbar button, button.lemi-flat {{ min-height: 24px; min-width: 24px; padding: 2px 6px; }}
 .lemi-toolbar separator {{ margin: 4px 4px; }}
@@ -300,6 +304,9 @@ fn build_css() -> String {
 .lemi-drop-target {{ background: {soft}; }}
 .lemi-toast {{ background: alpha(@theme_fg_color, 0.92); color: @theme_bg_color; border-radius: 8px; padding: 6px 12px; margin: 12px; }}
 .lemi-toast.error {{ background: {danger}; color: white; }}
+.lemi-toast button {{ color: @theme_bg_color; min-height: 22px; padding: 0 8px; }}
+.lemi-toast.progress progressbar trough {{ background: alpha(@theme_bg_color, 0.25); }}
+.lemi-toast.progress progressbar progress {{ background: {accent}; }}
 .lemi-qr {{ background: white; padding: 8px; border-radius: 6px; }}
 .lemi-segmented {{ border: 1px solid {border}; border-radius: 6px; }}
 .lemi-segmented button {{ border-radius: 0; padding: 2px 10px; min-height: 24px; }}

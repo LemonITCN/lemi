@@ -271,6 +271,13 @@ impl DataGrid {
                 let key_rows: Vec<Value> = rows.iter().map(|r| Value::Array(m.key_values(*r))).collect();
                 p["key"] = json!(m.key_cols);
                 p["key_rows"] = Value::Array(key_rows);
+                // 键列的描述（至少带 kind）：数值键在条件里不加引号
+                let key_columns: Vec<Value> = m
+                    .key_cols
+                    .iter()
+                    .map(|k| m.cols.iter().find(|c| c.origin == *k).map(|c| serde_json::to_value(&c.raw).unwrap_or(Value::Null)).unwrap_or_else(|| json!({"name": k})))
+                    .collect();
+                p["key_columns"] = Value::Array(key_columns);
             }
             p
         };

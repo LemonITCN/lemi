@@ -51,11 +51,14 @@ async fn ask(m: &Rc<MainWindow>, tray_ok: bool) {
         tray_r.set_sensitive(false);
     }
     d.content.append(&quit_r);
-    d.content.append(&tray_r);
-    if !tray_ok {
-        let why = util::muted(&tr("settings.close.tray_unsupported"));
-        why.add_css_class("lemi-small");
-        d.content.append(&why);
+    if tray_ok {
+        d.content.append(&tray_r);
+    } else {
+        // 托盘不可用：原因放进「i」
+        let row = util::hbox(4);
+        row.append(&tray_r);
+        row.append(&util::info_tip(&tr("settings.close.tray_unsupported")));
+        d.content.append(&row);
     }
     let remember = gtk::CheckButton::with_label(&tr("settings.close.remember"));
     remember.set_margin_top(6);
@@ -86,6 +89,16 @@ async fn ask(m: &Rc<MainWindow>, tray_ok: bool) {
 
 /// 退出：先确认未完成的工作（未提交的表格修改、控制台事务、运行中的任务、对外服务），然后正常关闭核心。
 pub fn quit(m: &Rc<MainWindow>) {
+    let m = m.clone();
+    glib::spawn_future_local(async move {
+        if confirm_quit(&m).await {
+            quit_now(&m);
+        }
+    });
+}
+
+/// 退出前的确认（在线升级「安装并重启」之前也用它）：有未完成的工作或对外服务开着时询问，返回是否继续退出。
+pub async fn confirm_quit(m: &Rc<MainWindow>) -> bool {
     let mut edits = 0;
     let mut tx = 0;
     let mut tasks = 0;
@@ -119,28 +132,30 @@ pub fn quit(m: &Rc<MainWindow>) {
     }
     let service = ctx().service_enabled();
     let confirm = ctx().setting_bool("confirm_quit", true);
-    let m = m.clone();
-    glib::spawn_future_local(async move {
-        if !items.is_empty() || (confirm && service) {
-            let mut msg = items.iter().map(|i| format!("• {i}")).collect::<Vec<_>>().join("\n");
-            if !names.is_empty() {
-                msg.push_str(&format!("\n\n{}", names.join("、")));
-            }
-            if service {
-                if !msg.is_empty() {
-                    msg.push_str("\n\n");
-                }
-                msg.push_str(&tr("client.quit.service_running"));
-            }
-            if !crate::widgets::dialogs::confirm(Some(m.window.upcast_ref()), &tr("client.quit.confirm_title"), &msg, &tr("client.quit.quit"), !items.is_empty()).await {
-                return;
-            }
+    if !items.is_empty() || (confirm && service) {
+        let mut msg = items.iter().map(|i| format!("• {i}")).collect::<Vec<_>>().join("\n");
+        if !names.is_empty() {
+            msg.push_str(&format!("\n\n{}", names.join("、")));
         }
-        m.save_state();
-        m.quitting.set(true);
-        tray::shutdown();
-        if let Some(app) = m.window.application() {
-            app.quit();
+        if service {
+            if !msg.is_empty() {
+                msg.push_str("\n\n");
+            }
+            msg.push_str(&tr("client.quit.service_running"));
         }
-    });
+        if !crate::widgets::dialogs::confirm(Some(m.window.upcast_ref()), &tr("client.quit.confirm_title"), &msg, &tr("client.quit.quit"), !items.is_empty()).await {
+            return false;
+        }
+    }
+    true
+}
+
+/// 不再询问，直接退出（确认已经做过，例如在线升级收到 action = quit）。
+pub fn quit_now(m: &Rc<MainWindow>) {
+    m.save_state();
+    m.quitting.set(true);
+    tray::shutdown();
+    if let Some(app) = m.window.application() {
+        app.quit();
+    }
 }

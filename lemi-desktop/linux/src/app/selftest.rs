@@ -295,6 +295,9 @@ pub async fn run(main: Rc<MainWindow>, out: PathBuf, data: PathBuf) {
             None => rep.shot("console", &main.window, Some("console did not open".into())).await,
         }
 
+        // 取消：慢语句执行中发 cancel（新的正整数请求 id），很快回 canceled
+        cancel_check(&mut rep, &conn, &db).await;
+
         // 表格带改动：改两个单元格、加一行、删一行
         match crate::features::table::open(SERVER, &conn, &db, "customers", &json!({}), false) {
             Some(t) => {
@@ -337,7 +340,7 @@ pub async fn run(main: Rc<MainWindow>, out: PathBuf, data: PathBuf) {
                     Some(d) => d.clipboard().read_text_future().await.ok().flatten().map(|t| t.to_string()).unwrap_or_default(),
                     None => String::new(),
                 };
-                rep.check("grid.copy", if text.starts_with("UPDATE") && text.contains("WHERE") { Ok(text.lines().next().unwrap_or("").chars().take(100).collect()) } else { Err(format!("unexpected: {}", text.chars().take(200).collect::<String>())) });
+                rep.check("grid.copy", if text.starts_with("UPDATE") && text.contains("WHERE") && !text.contains("\"id\" = '") { Ok(text.lines().next().unwrap_or("").chars().take(100).collect()) } else { Err(format!("unexpected: {}", text.chars().take(200).collect::<String>())) });
                 // 转置视图
                 g.view.set_transposed(true);
                 rep.shot("table-transposed", &main.window, None).await;
@@ -374,8 +377,13 @@ pub async fn run(main: Rc<MainWindow>, out: PathBuf, data: PathBuf) {
         for (i, s) in api::arr(&samples, "charts").iter().enumerate() {
             let title = api::s(s, "title").to_string();
             let name = format!("chart-{:02}", i + 1);
-            let err = chart_shot(&mut rep, &name, &title, s.get("chart").cloned().unwrap_or(Value::Null), 760, 420).await;
+            let chart = s.get("chart").cloned().unwrap_or(Value::Null);
+            let err = chart_shot(&mut rep, &name, &title, chart.clone(), 760, 420).await;
             let _ = err;
+            // 带数值格式与按坐标轴提示的样例（监控、延迟、百分比、数值格式）：再出一张悬停在中间分段的图，核对指示线与提示框
+            if chart.to_string().contains("lemi_format") {
+                chart_hover_shot(&mut rep, &format!("{name}-hover"), &title, chart, 760, 420).await;
+            }
         }
         for (i, s) in api::arr(&samples, "mermaid").iter().enumerate() {
             let title = api::s(s, "title").to_string();
@@ -641,6 +649,30 @@ async fn local_sqlite_check(rep: &mut Report, main: &Rc<MainWindow>, ws: &str) {
 }
 
 /// 杀掉核心进程，等界面显示「核心已退出」，再点提示条上的「重新启动」。
+/// RPC 取消（§4.2）：在会话里跑一条要好几秒的递归查询，400 毫秒后取消，应在 3 秒内回 canceled。
+async fn cancel_check(rep: &mut Report, conn: &crate::core::model::Conn, db: &str) {
+    let r = async {
+        let sess = api::post(SERVER, &format!("/connections/{}/sessions", api::enc(&conn.id)), json!({"db": db})).await.map_err(err_text)?;
+        let sid = api::s(&sess, "id").to_string();
+        let sql = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 500000000) SELECT count(*) FROM c";
+        let (id, fut) = api::api_cancellable(SERVER, "POST", &format!("/sessions/{}/execute", api::enc(&sid)), Some(json!({"text": sql})));
+        let started = Instant::now();
+        glib::timeout_future(Duration::from_millis(400)).await;
+        rpc().cancel(id);
+        let res = glib::future_with_timeout(Duration::from_secs(10), fut).await;
+        let ms = started.elapsed().as_millis();
+        let _ = api::del(SERVER, &format!("/sessions/{}", api::enc(&sid))).await;
+        match res {
+            Ok(Err(e)) if e.code == "canceled" && ms < 3400 => Ok(format!("canceled after {ms} ms")),
+            Ok(Err(e)) => Err(format!("{} ({}) after {ms} ms", e.text(), e.code)),
+            Ok(Ok(_)) => Err(format!("finished instead of canceled ({ms} ms)")),
+            Err(_) => Err("no response 10 s after cancel".to_string()),
+        }
+    }
+    .await;
+    rep.check("rpc.cancel", r);
+}
+
 async fn core_crash_check(rep: &mut Report, main: &Rc<MainWindow>) {
     let Some(pid) = rpc().child_pid() else {
         rep.check("core.restart", Err("no core process".into()));
@@ -941,6 +973,26 @@ pub async fn chart_shot(rep: &mut Report, name: &str, title: &str, chart: Value,
     save_scene_svg(rep, name, raw).await;
     win.destroy();
     err
+}
+
+/// 画一张图表后让鼠标停在按坐标轴提示的中间一段（axis_tips，§8.4），截下指示器与提示框。
+pub async fn chart_hover_shot(rep: &mut Report, name: &str, title: &str, chart: Value, w: i32, h: i32) {
+    let cb = ChartBox::new(chart, h - 60);
+    let win = test_window(title, w, h, &cb.root);
+    let c2 = cb.clone();
+    wait_until(10, move || c2.scene().is_some() || c2.error.borrow().is_some()).await;
+    settle(win.upcast_ref(), 300).await;
+    let n = cb.scene().map(|s| s.axis_tips.len()).unwrap_or(0);
+    let err = if n == 0 {
+        Some("no axis_tips in scene".to_string())
+    } else {
+        cb.view.hover_axis_segment(n / 2);
+        None
+    };
+    settle(win.upcast_ref(), 200).await;
+    rep.shot(name, &win, err.or_else(|| cb.error.borrow().clone())).await;
+    set_title(rep, title);
+    win.destroy();
 }
 
 /// 同一份绘制指令经 render.scene_svg 转成 SVG 放在截图旁边（<名称>.scene.svg），用来与界面画出来的 PNG 对照。

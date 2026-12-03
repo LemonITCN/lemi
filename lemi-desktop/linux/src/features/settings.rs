@@ -282,6 +282,18 @@ pub fn section(title: &str) -> gtk::Label {
     l
 }
 
+/// 小节标题右边带「i」说明气泡。
+pub fn section_tip(title: &str, tip: &str) -> gtk::Box {
+    let row = util::hbox(6);
+    let l = section(title);
+    row.append(&l);
+    let t = util::info_tip(tip);
+    t.set_valign(gtk::Align::Start);
+    t.set_margin_top(2);
+    row.append(&t);
+    row
+}
+
 /// 一组「标签 + 控件」的表单。
 pub fn group() -> util::FormGrid {
     let g = util::FormGrid::new();
@@ -355,16 +367,14 @@ fn page_general() -> gtk::Box {
     } else {
         quit_r.set_active(true);
     }
-    close_box.append(&quit_r);
-    let qd = util::muted(&tr("settings.close.quit_desc"));
-    qd.add_css_class("lemi-small");
-    qd.set_margin_start(26);
-    close_box.append(&qd);
-    close_box.append(&tray_r);
-    let td = util::muted(&if tray_ok { tr("settings.close.tray_desc") } else { tr("settings.close.tray_unsupported") });
-    td.add_css_class("lemi-small");
-    td.set_margin_start(26);
-    close_box.append(&td);
+    let quit_row = util::hbox(4);
+    quit_row.append(&quit_r);
+    quit_row.append(&util::info_tip(&tr("settings.close.quit_desc")));
+    close_box.append(&quit_row);
+    let tray_row = util::hbox(4);
+    tray_row.append(&tray_r);
+    tray_row.append(&util::info_tip(&if tray_ok { tr("settings.close.tray_desc") } else { tr("settings.close.tray_unsupported") }));
+    close_box.append(&tray_row);
     tray_r.set_sensitive(tray_ok);
     g.add(&tr("settings.close.title"), "", &close_box);
     let switch = |on: bool| {
@@ -488,8 +498,7 @@ pub fn toggle_service() {
 
 fn page_service() -> gtk::Box {
     let root = util::vbox(8);
-    root.append(&section(&tr("service.title")));
-    root.append(&util::muted(&tr("service.desc")));
+    root.append(&section_tip(&tr("service.title"), &tr("service.desc")));
     let body = util::vbox(8);
     root.append(&body);
     let render: Rc<dyn Fn()> = {
@@ -628,8 +637,7 @@ fn render_service(body: &gtk::Box) {
     }
     // 建管理员
     if !svc.get("admin_exists").and_then(Value::as_bool).unwrap_or(true) {
-        body.append(&section(&tr("service.admin_title")));
-        body.append(&util::muted(&tr("service.admin_desc")));
+        body.append(&section_tip(&tr("service.admin_title"), &tr("service.admin_desc")));
         let g = group();
         let user = util::entry("", "");
         let pw = util::password_entry("");
@@ -843,8 +851,7 @@ fn page_security() -> gtk::Box {
         }
     }
     // 登录设备
-    root.append(&util::heading(&tr("settings.sessions")));
-    root.append(&util::muted(&tr("settings.sessionsHint")));
+    root.append(&section_tip(&tr("settings.sessions"), &tr("settings.sessionsHint")));
     let list = util::vbox(4);
     root.append(&list);
     let load: Rc<dyn Fn()> = {
@@ -984,8 +991,7 @@ fn page_workspace() -> gtk::Box {
             });
         });
     }
-    root.append(&section(&tr("settings.wsNew")));
-    root.append(&util::muted(&tr("settings.wsNewHint")));
+    root.append(&section_tip(&tr("settings.wsNew"), &tr("settings.wsNewHint")));
     let nrow = util::hbox(6);
     let nname = util::entry("", &tr("common.name"));
     nname.set_hexpand(true);
@@ -1015,8 +1021,7 @@ fn page_workspace() -> gtk::Box {
         });
     }
     if info.rank() >= 4 {
-        root.append(&section(&tr("settings.wsDelete")));
-        root.append(&util::muted(&tr("settings.wsDeleteHint")));
+        root.append(&section_tip(&tr("settings.wsDelete"), &tr("settings.wsDeleteHint")));
         let del = util::danger_button(&tr("settings.wsDelete"));
         del.set_halign(gtk::Align::Start);
         root.append(&del);
@@ -1051,8 +1056,8 @@ fn page_workspace() -> gtk::Box {
 fn page_members() -> gtk::Box {
     let root = util::vbox(8);
     let Some((server, ws, sname)) = current() else { return root };
-    root.append(&section(&tr("settings.members")));
-    root.append(&util::muted(&format!("{sname} · {}", tr("settings.membersHint"))));
+    let _ = &sname;
+    root.append(&section_tip(&tr("settings.members"), &tr("settings.membersHint")));
     let my_rank = ctx().server(&server).and_then(|s| s.workspaces().into_iter().find(|w| w.id == ws)).map(|w| w.rank()).unwrap_or(0);
     let list = util::vbox(4);
     root.append(&list);
@@ -1179,12 +1184,10 @@ fn page_members() -> gtk::Box {
 // ---------- 关于（在线升级，§11.4） ----------
 
 fn page_about() -> gtk::Widget {
-    let root = util::vbox(8);
-    root.append(&section(&tr("settings.about")));
-    root.upcast()
+    crate::features::about::page()
 }
 
 /// 自测：「关于」页。
-pub async fn selftest_about(rep: &mut crate::app::selftest::Report, _env: &crate::app::selftest::Env) {
-    rep.skip("settings-about", "pending");
+pub async fn selftest_about(rep: &mut crate::app::selftest::Report, env: &crate::app::selftest::Env) {
+    crate::features::about::selftest(rep, env).await;
 }

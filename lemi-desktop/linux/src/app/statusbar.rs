@@ -17,6 +17,8 @@ pub struct StatusBar {
     service: gtk::Label,
     tasks: gtk::Label,
     version: gtk::Label,
+    /// 有新版本时的入口（点了打开设置 → 关于）
+    update: gtk::Button,
     running: RefCell<Value>,
 }
 
@@ -28,12 +30,19 @@ impl StatusBar {
         let service = gtk::Label::new(None);
         let tasks = gtk::Label::new(None);
         let version = gtk::Label::new(None);
+        let update = gtk::Button::new();
+        update.add_css_class("flat");
+        update.add_css_class("lemi-accent");
+        update.add_css_class("lemi-statusbar-link");
+        update.set_visible(false);
+        update.connect_clicked(|_| crate::features::settings::open(Some("about")));
         root.append(&servers);
         root.append(&util::spacer());
         root.append(&tasks);
         root.append(&service);
+        root.append(&update);
         root.append(&version);
-        let sb = Rc::new(StatusBar { root, servers, service, tasks, version, running: RefCell::new(Value::Null) });
+        let sb = Rc::new(StatusBar { root, servers, service, tasks, version, update, running: RefCell::new(Value::Null) });
         sb.refresh();
         sb
     }
@@ -69,6 +78,17 @@ impl StatusBar {
         let v = hello.get("version").and_then(Value::as_str).unwrap_or("");
         self.version.set_text(&format!("Lemi {}{}", crate::app::VERSION, if v.is_empty() { String::new() } else { format!(" · core {v}") }));
         self.render_tasks();
+    }
+
+    /// 有新版本（update.check 的 latest）时显示入口，没有时隐藏。
+    pub fn set_update(&self, latest: Option<String>) {
+        match latest.filter(|v| !v.is_empty()) {
+            Some(v) => {
+                self.update.set_label(&trf!("client.update.available", version = v));
+                self.update.set_visible(true);
+            }
+            None => self.update.set_visible(false),
+        }
     }
 
     /// 正在运行的任务（智能体回合、导入、运行 SQL 文件……）：`{label: 数量}`。

@@ -1,6 +1,7 @@
 //! 各功能页：服务器与登录、对象树、连接、控制台、表格、设计器、DDL、ER 图、导入导出、AI 面板、设置，
 //! 以及备份、健康、通知、定时任务、监控、数据库账号、报告与设置窗口里的账号、空间、实例管理页。
 
+pub mod about;
 pub mod accounts;
 pub mod admin;
 pub mod agent;

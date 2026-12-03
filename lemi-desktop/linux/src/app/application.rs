@@ -213,7 +213,14 @@ pub async fn boot(data: Option<PathBuf>) -> Result<(), String> {
     let m = metrics::measure();
     let hello = call(
         "core.hello",
-        json!({"ui": "linux", "ui_version": VERSION, "os_version": os_version(), "lang": lang, "theme": theme::theme_name(), "metrics": m}),
+        {
+            let mut p = json!({"ui": "linux", "ui_version": VERSION, "os_version": os_version(), "lang": lang, "theme": theme::theme_name(), "metrics": m});
+            // 安装方式（§11.4）：在线升级据此选安装包；开发运行不传
+            if let Some(k) = crate::features::about::install_kind() {
+                p["install_kind"] = json!(k);
+            }
+            p
+        },
     )
     .await;
     rpc().off(fatal_sub);

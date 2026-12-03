@@ -35,46 +35,36 @@ fn new_op() -> String {
 async fn download(server: &str, url: &str, filename: &str) {
     let Some(dest) = dialogs::save_file(None, &tr("common.download"), filename, &[]).await else { return };
     let op = new_op();
-    let progress = progress_toast(&trf!("client.file.downloading", name = filename));
+    // 取消按请求 id（desktop.md §7：带 op 的操作用 cancel 取消）
+    let req = Rc::new(Cell::new(0u64));
+    let progress = {
+        let req = req.clone();
+        util::progress_toast(&trf!("client.file.downloading", name = filename), Some(Box::new(move || rpc().cancel(req.get()))))
+    };
     let sub = {
         let op = op.clone();
-        let pb = progress.clone();
+        let pt = progress.clone();
         rpc().on("file.progress", move |p| {
             if api::s(p, "op") == op {
                 let total = api::i(p, "total");
                 if total > 0 {
-                    pb.set_fraction(api::i(p, "done") as f64 / total as f64);
+                    pt.set_fraction(api::i(p, "done") as f64 / total as f64);
                 } else {
-                    pb.pulse();
+                    pt.pulse();
                 }
             }
         })
     };
-    let r = call("file.download", json!({"server": server, "url": url, "dest": dest.to_string_lossy(), "op": op})).await;
+    let (id, fut) = rpc().call_with_id("file.download", json!({"server": server, "url": url, "dest": dest.to_string_lossy(), "op": op}));
+    req.set(id);
+    let r = fut.await;
     rpc().off(sub);
-    if let Some(p) = progress.parent() {
-        if let Some(b) = p.downcast_ref::<gtk::Box>() {
-            b.set_visible(false);
-        }
-    }
+    progress.close();
     match r {
         Ok(v) => util::toast_ok(&trf!("client.file.download_done", path = api::s(&v, "path"))),
+        Err(e) if e.code == "canceled" => {}
         Err(e) => util::toast_error(&e.text()),
     }
-}
-
-/// 一条带进度条的通知（下载、上传期间显示）。
-fn progress_toast(text: &str) -> gtk::ProgressBar {
-    let pb = gtk::ProgressBar::new();
-    pb.set_text(Some(text));
-    pb.set_show_text(true);
-    if let Some(m) = crate::app::main() {
-        let _ = m;
-    }
-    let bx = util::vbox(4);
-    bx.append(&pb);
-    util::toast_info(text);
-    pb
 }
 
 // ---------- 导出数据 ----------
@@ -113,7 +103,8 @@ pub fn export_dialog(server: &str, conn: &Conn, db: &str, table: Option<&str>, w
         let filename = util::entry("", &tr("dataio.filenamePh"));
         g.add(&tr("dataio.filename"), "", &filename);
         d.content.append(&g.grid);
-        d.content.append(&util::muted(&tr("dataio.exportHint")));
+        // 说明放进底部左侧的「i」
+        d.footer_start.append(&util::info_tip(&tr("dataio.exportHint")));
         d.add_button(&tr("common.cancel"), "cancel", "");
         let ok = d.add_button(&tr("common.download"), "ok", "primary");
         d.set_default(&ok);
@@ -284,10 +275,11 @@ pub fn import_dialog(server: &str, conn: &Conn, db: &str, table: &str) {
         d.content.append(&stack);
         // 第一步：选文件
         let s1 = util::vbox(10);
-        s1.append(&util::muted(&tr("dataio.importFileTypes")));
         let pick = util::button(Some("upload"), &tr("dataio.chooseFile"));
-        pick.set_halign(gtk::Align::Start);
-        s1.append(&pick);
+        let pick_row = util::hbox(6);
+        pick_row.append(&pick);
+        pick_row.append(&util::info_tip(&tr("dataio.importFileTypes")));
+        s1.append(&pick_row);
         let file_l = util::muted("");
         s1.append(&file_l);
         stack.add_named(&s1, Some("file"));

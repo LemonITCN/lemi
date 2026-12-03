@@ -63,8 +63,8 @@ impl SqlitePicker {
         let browse = util::button(Some("folder"), &tr("linux.form.chooseFile"));
         local_row.append(&local_path_e);
         local_row.append(&browse);
+        local_row.append(&util::info_tip(&tr("client.local_file_desc")));
         local_box.append(&local_row);
-        local_box.append(&util::muted(&tr("client.local_file_desc")));
         let up_sw = gtk::ScrolledWindow::new();
         up_sw.set_child(Some(&uploads));
         up_sw.set_max_content_height(200);
@@ -422,7 +422,7 @@ async fn edit(server: &str, ws: &str, conn: Option<Conn>, driver: DriverInfo, fo
     // AI
     let ai = util::vbox(8);
     util::margin(&ai, 4);
-    ai.append(&util::muted(&tr("conn.aiIntro")));
+    ai.append(&util::label_with_tip(&tr("linux.conn.aiLevel"), &tr("conn.aiIntro")));
     let ai_level = Rc::new(RefCell::new(conn.as_ref().map(|c| c.ai_level.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "read".into())));
     let full_ok = ctx().server(server).map(|s| s.system_flag("allow_ai_full_access")).unwrap_or(false);
     let mut first: Option<gtk::CheckButton> = None;
@@ -433,7 +433,7 @@ async fn edit(server: &str, ws: &str, conn: Option<Conn>, driver: DriverInfo, fo
         ("write_auto", "conn.ai.writeAuto", "conn.ai.writeAutoDesc"),
         ("full", "conn.ai.full", "conn.ai.fullDesc"),
     ] {
-        let row = util::vbox(2);
+        let row = util::hbox(4);
         row.add_css_class("lemi-card");
         let rb = gtk::CheckButton::with_label(&tr(l));
         if let Some(f) = &first {
@@ -452,10 +452,7 @@ async fn edit(server: &str, ws: &str, conn: Option<Conn>, driver: DriverInfo, fo
             }
         });
         row.append(&rb);
-        let dl = util::muted(&tr(desc));
-        dl.add_css_class("lemi-small");
-        dl.set_margin_start(26);
-        row.append(&dl);
+        row.append(&util::info_tip(&tr(desc)));
         ai.append(&row);
     }
     ai.append(&util::label_with_tip(&tr("conn.aiAllow"), &tr("conn.aiAllowHelp")));
