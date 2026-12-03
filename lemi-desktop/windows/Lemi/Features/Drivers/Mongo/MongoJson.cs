@@ -105,7 +105,7 @@ internal sealed class MongoJson
         {
             var v = Value(0);
             Ws();
-            if (i < s.Length) throw Fail(L.T("win.mongo.json.trailing"));
+            if (i < s.Length) throw Fail(L.T("client.mongo.json_err.trailing"));
             return v;
         }
 
@@ -119,9 +119,9 @@ internal sealed class MongoJson
 
         private MongoJson Value(int depth)
         {
-            if (depth > 200) throw Fail(L.T("win.mongo.json.tooDeep"));
+            if (depth > 200) throw Fail(L.T("client.mongo.json_err.deep"));
             Ws();
-            if (i >= s.Length) throw Fail(L.T("win.mongo.json.incomplete"));
+            if (i >= s.Length) throw Fail(L.T("client.mongo.json_err.incomplete"));
             var c = s[i];
             if (c == '{') return ReadObject(depth);
             if (c == '[') return ReadArray(depth);
@@ -134,7 +134,7 @@ internal sealed class MongoJson
             }
             var start = i;
             if (ReadNumber()) return Num(s.Substring(start, i - start));
-            throw Fail(L.T("win.mongo.json.expectValue"));
+            throw Fail(L.T("client.mongo.json_err.value"));
         }
 
         private MongoJson ReadObject(int depth)
@@ -150,12 +150,12 @@ internal sealed class MongoJson
             while (true)
             {
                 Ws();
-                if (i >= s.Length) throw Fail(L.T("win.mongo.json.incomplete"));
-                if (s[i] != '"') throw Fail(L.T("win.mongo.json.expectKey"));
+                if (i >= s.Length) throw Fail(L.T("client.mongo.json_err.incomplete"));
+                if (s[i] != '"') throw Fail(L.T("client.mongo.json_err.key"));
                 var raw = ReadString();
                 Ws();
-                if (i >= s.Length) throw Fail(L.T("win.mongo.json.incomplete"));
-                if (s[i] != ':') throw Fail(L.T("win.mongo.json.expectColon"));
+                if (i >= s.Length) throw Fail(L.T("client.mongo.json_err.incomplete"));
+                if (s[i] != ':') throw Fail(L.T("client.mongo.json_err.colon"));
                 i++;
                 var v = Value(depth + 1);
                 fields.Add(new MongoJsonField(raw, Unquote(raw), v));
@@ -170,7 +170,7 @@ internal sealed class MongoJson
                     i++;
                     return Obj(fields);
                 }
-                throw Fail(i >= s.Length ? L.T("win.mongo.json.incomplete") : L.T("win.mongo.json.expectObjectEnd"));
+                throw Fail(i >= s.Length ? L.T("client.mongo.json_err.incomplete") : L.T("client.mongo.json_err.object_sep"));
             }
         }
 
@@ -198,7 +198,7 @@ internal sealed class MongoJson
                     i++;
                     return Arr(items);
                 }
-                throw Fail(i >= s.Length ? L.T("win.mongo.json.incomplete") : L.T("win.mongo.json.expectArrayEnd"));
+                throw Fail(i >= s.Length ? L.T("client.mongo.json_err.incomplete") : L.T("client.mongo.json_err.array_sep"));
             }
         }
 
@@ -209,20 +209,20 @@ internal sealed class MongoJson
             var p = i + 1;
             while (true)
             {
-                if (p >= s.Length) throw FailAt(L.T("win.mongo.json.badString"), start);
+                if (p >= s.Length) throw FailAt(L.T("client.mongo.json_err.string"), start);
                 var c = s[p];
                 if (c == '"')
                 {
                     i = p + 1;
                     return s.Substring(start, i - start);
                 }
-                if (c < 0x20) throw FailAt(L.T("win.mongo.json.badString"), p);
+                if (c < 0x20) throw FailAt(L.T("client.mongo.json_err.string"), p);
                 if (c != '\\')
                 {
                     p++;
                     continue;
                 }
-                if (p + 1 >= s.Length) throw FailAt(L.T("win.mongo.json.badString"), start);
+                if (p + 1 >= s.Length) throw FailAt(L.T("client.mongo.json_err.string"), start);
                 var e = s[p + 1];
                 if (e is '"' or '\\' or '/' or 'b' or 'f' or 'n' or 'r' or 't')
                 {
@@ -234,7 +234,7 @@ internal sealed class MongoJson
                     p += 6;
                     continue;
                 }
-                throw FailAt(L.T("win.mongo.json.badString"), p);
+                throw FailAt(L.T("client.mongo.json_err.string"), p);
             }
         }
 

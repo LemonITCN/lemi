@@ -3,7 +3,6 @@ package desktop
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 
@@ -37,14 +36,20 @@ type Error struct {
 	Message string `json:"message"`
 	Status  int    `json:"status,omitempty"`
 	Extra   any    `json:"extra,omitempty"`
+	// msg 核心自己的说明：发给界面时按界面语言渲染（i18n.go）；服务端转来的错误没有，Message 原样转发
+	msg *T
 }
 
 func (e *Error) Error() string { return e.Message }
 
-// Errf 创建 RPC 错误。
+// Errf 创建 RPC 错误。format 是中文格式串，英文在 enMessages 里（i18n.go）。
 func Errf(code, format string, a ...any) *Error {
-	return &Error{Code: code, Message: fmt.Sprintf(format, a...)}
+	t := Tf(format, a...)
+	return &Error{Code: code, Message: t.In(langZH), msg: &t}
 }
+
+// errT 用一条可本地化的文字创建 RPC 错误。
+func errT(code string, t T) *Error { return &Error{Code: code, Message: t.In(langZH), msg: &t} }
 
 func badRequest(format string, a ...any) *Error { return Errf(CodeBadRequest, format, a...) }
 
@@ -72,7 +77,8 @@ func toRPCError(err error) *Error {
 	}
 	var pe *fs.PathError
 	if errors.As(err, &pe) || errors.Is(err, os.ErrNotExist) || errors.Is(err, os.ErrPermission) {
-		return Errf(CodeIOError, "%s", err.Error())
+		return Errf(CodeIOError, "%v", err)
 	}
-	return Errf(CodeInternal, "%s", err.Error())
+	// 核心自己的说明（T）按界面语言渲染，其他错误的文字原样
+	return Errf(CodeInternal, "%v", err)
 }

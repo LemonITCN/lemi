@@ -45,14 +45,15 @@ type Entry struct {
 
 // Log 审计服务。写入走异步队列，不拖慢请求；队列满时同步写。
 type Log struct {
-	st  *store.Store
-	log *slog.Logger
-	ch  chan Entry
+	st    *store.Store
+	log   *slog.Logger
+	ch    chan Entry
+	flush chan chan struct{} // Flush 的请求：写协程把队列里已有的全部写完再回应
 }
 
 // New 创建审计服务并启动写入协程。
 func New(st *store.Store, log *slog.Logger) *Log {
-	l := &Log{st: st, log: log, ch: make(chan Entry, 4096)}
+	l := &Log{st: st, log: log, ch: make(chan Entry, 4096), flush: make(chan chan struct{})}
 	go l.loop()
 	return l
 }
@@ -83,6 +84,22 @@ func (l *Log) loop() {
 			}
 		case <-tick.C:
 			flush()
+		case done := <-l.flush:
+			// 把调用 Flush 之前已经进队的记录全部取出写完
+			for drained := false; !drained; {
+				select {
+				case e, ok := <-l.ch:
+					if !ok {
+						drained = true
+						break
+					}
+					batch = append(batch, e)
+				default:
+					drained = true
+				}
+			}
+			flush()
+			close(done)
 		}
 	}
 }
@@ -125,12 +142,19 @@ func (l *Log) Record(e Entry, detail any) {
 	}
 }
 
-// Flush 等待队列写完（测试与退出时用）。
+// Flush 等到调用之前记下的审计全部写进数据库（测试与退出时用）。
+// 由写协程自己取空队列并写完再回应，不靠睡眠估时间（机器繁忙时按时间等会漏）。最多等 10 秒。
 func (l *Log) Flush() {
-	for i := 0; i < 50 && len(l.ch) > 0; i++ {
-		time.Sleep(20 * time.Millisecond)
+	done := make(chan struct{})
+	select {
+	case l.flush <- done:
+	case <-time.After(10 * time.Second):
+		return
 	}
-	time.Sleep(600 * time.Millisecond)
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+	}
 }
 
 // Query 检索条件。

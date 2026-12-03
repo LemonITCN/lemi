@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -77,7 +78,7 @@ type serviceManager struct {
 	set      serviceSettings
 	listener *app.Listener
 	running  serviceSettings
-	err      string
+	err      *T // 打开或运行中的错误：service.get / service.state 里按界面语言给出
 	warning  string
 	startPub string // 内核装配时用的对外地址（改了要重启核心才完全生效）
 }
@@ -95,7 +96,7 @@ func (m *serviceManager) autoStart() {
 		return
 	}
 	if err := m.startLocked(m.set); err != nil {
-		m.err = err.Error()
+		m.err = ptrT(asT(err))
 		m.k.c.log.Warn("对外服务没有打开", "err", err)
 	}
 }
@@ -106,7 +107,7 @@ func (m *serviceManager) startLocked(s serviceSettings) error {
 	if err != nil {
 		return err
 	}
-	m.listener, m.running, m.err, m.warning = l, s, "", ""
+	m.listener, m.running, m.err, m.warning = l, s, nil, ""
 	if l.Scheme == "http" && !loopbackListen(s.Listen) {
 		m.warning = "insecure_http"
 	}
@@ -129,7 +130,7 @@ func (m *serviceManager) startLocked(s serviceSettings) error {
 				}
 				m.mu.Lock()
 				if m.listener == l {
-					m.listener, m.err = nil, "监听意外停止："+err.Error()
+					m.listener, m.err = nil, ptrT(Tf("监听意外停止：%v", err))
 				}
 				m.mu.Unlock()
 				m.k.c.log.Error("对外服务监听意外停止", "err", err)
@@ -270,6 +271,7 @@ func (m *serviceManager) adminExists() bool {
 // state 是 service.get 的返回与 service.state 事件的内容。
 func (m *serviceManager) state() map[string]any {
 	admin := m.adminExists()
+	lang := m.k.c.effectiveLang()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s := m.set
@@ -280,8 +282,8 @@ func (m *serviceManager) state() map[string]any {
 		out["address"] = m.listener.Addr.String()
 		out["scheme"] = m.listener.Scheme
 	}
-	if m.err != "" {
-		out["error"] = m.err
+	if m.err != nil {
+		out["error"] = m.err.In(lang)
 	}
 	if m.warning != "" {
 		out["warning"] = m.warning
@@ -393,7 +395,7 @@ func (c *Core) mServiceSet(ctx context.Context, p json.RawMessage) (any, error) 
 		if err := m.startLocked(next); err != nil {
 			if wasRunning {
 				if rerr := m.startLocked(prevRunning); rerr != nil {
-					m.err = "恢复原来的监听失败：" + rerr.Error()
+					m.err = ptrT(Tf("恢复原来的监听失败：%v", rerr))
 				}
 			}
 			m.mu.Unlock()
@@ -401,7 +403,7 @@ func (c *Core) mServiceSet(ctx context.Context, p json.RawMessage) (any, error) 
 			return nil, Errf(CodeBadRequest, "打开对外服务失败：%v", err)
 		}
 	} else {
-		m.err, m.warning = "", ""
+		m.err, m.warning = nil, ""
 	}
 	m.set = next
 	m.mu.Unlock()
@@ -479,11 +481,13 @@ func (c *Core) mServiceCreateAdmin(ctx context.Context, p json.RawMessage) (any,
 		return nil, err
 	}
 	if k.svc.adminExists() {
-		return nil, &Error{Code: "conflict", Status: 409, Message: "已经有可以经网络登录的实例管理员，请在「设置 → 用户」里管理"}
+		e := Errf("conflict", "已经有可以经网络登录的实例管理员，请在「设置 → 用户」里管理")
+		e.Status = 409
+		return nil, e
 	}
 	username := accounts.NormalizeUsername(in.Username)
 	if err := auth.CheckPasswordPolicy(in.Password, username); err != nil {
-		return nil, badRequest("%s", err.Error())
+		return nil, errT(CodeBadRequest, accountErrT(err))
 	}
 	email := strings.TrimSpace(in.Email)
 	if email != "" && (!strings.Contains(email, "@") || len(email) > 200) {
@@ -495,7 +499,7 @@ func (c *Core) mServiceCreateAdmin(ctx context.Context, p json.RawMessage) (any,
 	}
 	u := &accounts.User{Username: username, Email: email, Role: accounts.RoleAdmin, PasswordHash: hash}
 	if err := k.app.Accounts.CreateUser(ctx, u); err != nil {
-		return nil, badRequest("%s", err.Error())
+		return nil, errT(CodeBadRequest, accountErrT(err))
 	}
 	k.app.Audit.Record(audit.Entry{UserID: k.app.LocalOwnerID(), Action: "user.create", Target: u.Username, IP: web.LocalIP, Source: audit.SrcUI, OK: true},
 		map[string]any{"role": u.Role, "from": "desktop.service"})
@@ -515,4 +519,22 @@ func (m *serviceManager) baseURL() (string, error) {
 	}
 	_, port, _ := net.SplitHostPort(m.listener.Addr.String())
 	return fmt.Sprintf("%s://127.0.0.1:%s", m.listener.Scheme, port), nil
+}
+
+// 内核账号校验的几种说明（中文，见 auth.CheckPasswordPolicy、accounts.CreateUser）：换成可本地化的文字，界面是英文时给出英文；
+// 不认识的原样。
+var rePasswordMin = regexp.MustCompile(`^口令至少 (\d+) 位$`)
+
+func accountErrT(err error) T {
+	s := err.Error()
+	if m := rePasswordMin.FindStringSubmatch(s); m != nil {
+		return Tf("口令至少 %s 位", m[1])
+	}
+	for _, t := range []T{Tf("口令太长"), Tf("口令不能与用户名过于相似"), Tf("这是常见的弱口令，请换一个"), Tf("口令不能全是同一个字符"),
+		Tf("口令至少要包含字母、数字、符号中的两类（或不少于 16 位）"), Tf("用户名只能是 3–32 位小写字母、数字、下划线、点、减号"), Tf("用户名已存在")} {
+		if t.format == s {
+			return t
+		}
+	}
+	return plainT(s)
 }

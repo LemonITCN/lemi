@@ -7,13 +7,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -82,11 +82,12 @@ type UpdateOptions struct {
 
 // updateResult 替换程序写下的上次结果（<数据目录>/update/last.json）。
 type updateResult struct {
-	OK      bool   `json:"ok"`
-	From    string `json:"from"`
-	To      string `json:"to"`
-	Message string `json:"message,omitempty"`
-	At      int64  `json:"at"`
+	OK        bool   `json:"ok"`
+	From      string `json:"from"`
+	To        string `json:"to"`
+	Message   string `json:"message,omitempty"`    // 中文说明
+	MessageEn string `json:"message_en,omitempty"` // 英文说明（替换程序不知道界面语言，两种都写，hello 时按语言取）
+	At        int64  `json:"at"`
 }
 
 // updateManifest 已下载并校验过的安装包（<数据目录>/update/verified.json）。
@@ -107,7 +108,7 @@ type updater struct {
 	mu        sync.Mutex
 	rel       *selfupdate.Release
 	checkedAt time.Time
-	checkErr  string
+	checkErr  *T // 上次联网查询失败的原因（成功为 nil）
 
 	downloading atomic.Bool
 	applying    atomic.Bool
@@ -278,7 +279,7 @@ type installPlan struct {
 	target   string // 要替换的：Lemi.app 或程序目录
 	relaunch string // 装好后打开的：Lemi.app 或界面程序
 	action   string // restart | manual
-	reason   string // 不能在线安装的原因（为空表示可以）
+	reason   *T     // 不能在线安装的原因（nil 表示可以）
 }
 
 func (u *updater) plan(ver string) installPlan {
@@ -289,15 +290,15 @@ func (u *updater) plan(ver string) installPlan {
 	}
 	switch {
 	case kind == "":
-		p.reason = "界面没有报告安装方式（开发版不能在线升级）"
+		p.reason = ptrT(Tf("界面没有报告安装方式（开发版不能在线升级）"))
 		return p
 	case !kindFits(kind, u.o.GOOS):
-		p.reason = "安装方式 " + kind + " 与系统不符"
+		p.reason = ptrT(Tf("安装方式 %s 与系统不符", kind))
 		return p
 	}
 	p.asset = updatePackageName(kind, ver, u.o.GOARCH)
 	if ver != "" && p.asset == "" {
-		p.reason = "没有 " + u.o.GOARCH + " 架构的安装包"
+		p.reason = ptrT(Tf("没有 %s 架构的安装包", u.o.GOARCH))
 		return p
 	}
 	if p.action == updateActionManual {
@@ -305,13 +306,13 @@ func (u *updater) plan(ver string) installPlan {
 	}
 	target, relaunch, err := u.locate(kind)
 	if err != nil {
-		p.reason = err.Error()
+		p.reason = ptrT(asT(err))
 		return p
 	}
 	p.target, p.relaunch = target, relaunch
 	if kind != installInstaller { // 安装程序按用户安装，自己处理位置与权限
 		if err := canWriteDir(filepath.Dir(target)); err != nil {
-			p.reason = err.Error()
+			p.reason = ptrT(asT(err))
 		}
 	}
 	return p
@@ -322,7 +323,7 @@ func (u *updater) locate(kind string) (target, relaunch string, err error) {
 	exe := u.o.Exe
 	if exe == "" {
 		if exe, err = os.Executable(); err != nil {
-			return "", "", fmt.Errorf("找不到核心程序：%w", err)
+			return "", "", Tf("找不到核心程序：%v", err)
 		}
 	}
 	if r, err := filepath.EvalSymlinks(exe); err == nil {
@@ -334,33 +335,33 @@ func (u *updater) locate(kind string) (target, relaunch string, err error) {
 		// <X>.app/Contents/Helpers/lemi-core
 		app := filepath.Dir(filepath.Dir(dir))
 		if filepath.Base(dir) != "Helpers" || filepath.Base(filepath.Dir(dir)) != "Contents" || !strings.HasSuffix(app, ".app") {
-			return "", "", errors.New("核心不在 Lemi.app 里运行（开发版），不能在线升级")
+			return "", "", Tf("核心不在 Lemi.app 里运行（开发版），不能在线升级")
 		}
 		if strings.Contains(app, "/AppTranslocation/") || strings.HasPrefix(app, "/Volumes/") {
-			return "", "", errors.New("Lemi 是直接从下载位置或 DMG 里运行的，请先把 Lemi.app 拖进「应用程序」文件夹再升级")
+			return "", "", Tf("Lemi 是直接从下载位置或 DMG 里运行的，请先把 Lemi.app 拖进「应用程序」文件夹再升级")
 		}
 		return app, app, nil
 	case installInstaller, installPortable:
 		ui := filepath.Join(dir, "Lemi.exe")
 		if st, err := os.Stat(ui); err != nil || !st.Mode().IsRegular() {
-			return "", "", errors.New("程序目录里没有 Lemi.exe（开发版不能在线升级）")
+			return "", "", Tf("程序目录里没有 Lemi.exe（开发版不能在线升级）")
 		}
 		return dir, ui, nil
 	case installTarball:
 		ui := filepath.Join(dir, "Lemi")
 		if st, err := os.Stat(ui); err != nil || !st.Mode().IsRegular() {
-			return "", "", errors.New("程序目录里没有 Lemi（开发版不能在线升级）")
+			return "", "", Tf("程序目录里没有 Lemi（开发版不能在线升级）")
 		}
 		return dir, ui, nil
 	}
-	return "", "", fmt.Errorf("安装方式 %s 不能自动替换", kind)
+	return "", "", Tf("安装方式 %s 不能自动替换", kind)
 }
 
 // canWriteDir 能在 dir 里建文件（替换时在旁边建临时目录再改名）。
 func canWriteDir(dir string) error {
 	f, err := os.CreateTemp(dir, ".lemi-write-test-*")
 	if err != nil {
-		return fmt.Errorf("没有权限写入 %s（用安装 Lemi 的账号运行，或者手动下载新版本安装）", dir)
+		return Tf("没有权限写入 %s（用安装 Lemi 的账号运行，或者手动下载新版本安装）", dir)
 	}
 	name := f.Name()
 	_ = f.Close()
@@ -411,8 +412,8 @@ func (u *updater) check(ctx context.Context, refresh bool) error {
 		need = at.IsZero() || time.Since(at) >= updateAutoInterval
 	}
 	if !need {
-		if refresh && cerr != "" {
-			return Errf(CodeUpdateFailed, "%s", cerr)
+		if refresh && cerr != nil {
+			return errT(CodeUpdateFailed, *cerr)
 		}
 		return nil
 	}
@@ -427,15 +428,15 @@ func (u *updater) check(ctx context.Context, refresh bool) error {
 	u.mu.Lock()
 	u.checkedAt = time.Now()
 	if err != nil {
-		u.checkErr = err.Error()
+		u.checkErr = ptrT(checkErrT(err))
 	} else {
-		u.rel, u.checkErr = rel, ""
+		u.rel, u.checkErr = rel, nil
 	}
 	u.mu.Unlock()
 	if err != nil {
 		u.c.log.Info("检查客户端更新失败", "err", err)
 		if refresh {
-			return Errf(CodeUpdateFailed, "%s", err.Error())
+			return errT(CodeUpdateFailed, checkErrT(err))
 		}
 		return nil
 	}
@@ -460,7 +461,11 @@ func (u *updater) view() map[string]any {
 	u.mu.Unlock()
 	out := map[string]any{"current": u.o.Current, "latest": "", "newer": false, "notes": "", "url": "", "published_at": int64(0),
 		"asset": nil, "can_install": false, "reason": "", "action": updateActionRestart, "install_kind": u.c.installKind(),
-		"checked_at": int64(0), "error": cerr, "downloaded": ""}
+		"checked_at": int64(0), "error": "", "downloaded": ""}
+	lang := u.c.effectiveLang()
+	if cerr != nil {
+		out["error"] = cerr.In(lang)
+	}
 	if !at.IsZero() {
 		out["checked_at"] = at.UnixMilli()
 	}
@@ -476,29 +481,32 @@ func (u *updater) view() map[string]any {
 	out["action"] = p.action
 	newer := rel != nil && selfupdate.Compare(rel.Version, u.o.Current) > 0
 	out["newer"] = newer
-	reason := ""
+	var reason *T
 	switch {
-	case rel == nil && cerr != "":
-		reason = "检查更新失败：" + cerr
+	case rel == nil && cerr != nil:
+		reason = cerr // 已经是「检查新版本失败：…」
 	case rel == nil && at.IsZero():
-		reason = "还没有检查过更新"
+		reason = ptrT(Tf("还没有检查过更新"))
 	case rel == nil:
-		reason = "还没有发布任何正式版"
+		reason = ptrT(Tf("还没有发布任何正式版"))
 	case !newer:
-		reason = "已是最新版本"
-	case p.reason != "":
+		reason = ptrT(Tf("已是最新版本"))
+	case p.reason != nil:
 		reason = p.reason
 	default:
 		if a := findAsset(rel, p.asset); a != nil {
 			out["asset"] = map[string]any{"name": a.Name, "size": a.Size}
 		} else {
-			reason = "这个版本没有本平台的安装包（" + p.asset + "）"
+			reason = ptrT(Tf("这个版本没有本平台的安装包（%s）", p.asset))
 		}
-		if reason == "" && (findAsset(rel, selfupdate.SumsName) == nil || findAsset(rel, selfupdate.SigName) == nil) {
-			reason = "这个版本缺少签名清单（SHA256SUMS、SHA256SUMS.sig），不能在线安装"
+		if reason == nil && (findAsset(rel, selfupdate.SumsName) == nil || findAsset(rel, selfupdate.SigName) == nil) {
+			reason = ptrT(Tf("这个版本缺少签名清单（SHA256SUMS、SHA256SUMS.sig），不能在线安装"))
 		}
 	}
-	out["can_install"], out["reason"] = reason == "", reason
+	out["can_install"], out["reason"] = reason == nil, ""
+	if reason != nil {
+		out["reason"] = reason.In(lang)
+	}
 	if m := u.manifest(); m != nil && rel != nil && m.Version == rel.Version && m.Name == p.asset {
 		if st, err := os.Stat(filepath.Join(u.dir, m.Name)); err == nil && st.Mode().IsRegular() {
 			out["downloaded"] = filepath.Join(u.dir, m.Name)
@@ -536,8 +544,8 @@ func (c *Core) mUpdateDownload(ctx context.Context, p json.RawMessage) (any, err
 		return nil, Errf(CodeUpdateUnavailable, "已是最新版本（不接受降级或重复安装）")
 	}
 	plan := u.plan(rel.Version)
-	if plan.reason != "" {
-		return nil, Errf(CodeUpdateUnavailable, "%s", plan.reason)
+	if plan.reason != nil {
+		return nil, errT(CodeUpdateUnavailable, *plan.reason)
 	}
 	pkg, sumsA, sigA := findAsset(rel, plan.asset), findAsset(rel, selfupdate.SumsName), findAsset(rel, selfupdate.SigName)
 	if pkg == nil {
@@ -565,7 +573,7 @@ func (u *updater) download(ctx context.Context, ver string, pkg, sumsA, sigA *se
 	}
 	if err := selfupdate.VerifySums(u.o.PublicKey, sums, sig); err != nil {
 		u.c.log.Warn("客户端更新的签名清单验签失败", "version", ver)
-		return nil, Errf(CodeUpdateBadSignature, "%s", err.Error())
+		return nil, Errf(CodeUpdateBadSignature, "发布签名无效：SHA256SUMS 不是 Lemi 官方签发的，拒绝安装")
 	}
 	list, err := selfupdate.ParseSums(sums)
 	if err != nil {
@@ -666,7 +674,7 @@ func (u *updater) get(ctx context.Context, rawURL string) (*http.Response, error
 		if ctx.Err() != nil {
 			return nil, toRPCError(ctx.Err())
 		}
-		return nil, Errf(CodeUpdateFailed, "下载 %s 失败：%s", path.Base(rawURL), shortNetErr(err))
+		return nil, Errf(CodeUpdateFailed, "下载 %s 失败：%v", path.Base(rawURL), shortNetErr(err))
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
@@ -733,8 +741,8 @@ func (c *Core) mUpdateApply(ctx context.Context, p json.RawMessage) (any, error)
 		return nil, Errf(CodeUpdateUnavailable, "不接受降级或重复安装（当前 %s，安装包 %s）", u.o.Current, m.Version)
 	}
 	plan := u.plan(m.Version)
-	if plan.reason != "" {
-		return nil, Errf(CodeUpdateUnavailable, "%s", plan.reason)
+	if plan.reason != nil {
+		return nil, errT(CodeUpdateUnavailable, *plan.reason)
 	}
 	if plan.asset != m.Name {
 		return nil, Errf(CodeUpdateUnavailable, "安装包 %s 不适用于这台电脑（应为 %s）", m.Name, plan.asset)
@@ -747,7 +755,7 @@ func (c *Core) mUpdateApply(ctx context.Context, p json.RawMessage) (any, error)
 	if plan.action == updateActionManual {
 		cmd := manualInstallCommand(plan.kind, pkg)
 		return map[string]any{"action": updateActionManual, "version": m.Version, "path": pkg, "command": cmd,
-			"message": "Lemi " + m.Version + " 的安装包已下载并校验。Lemi 是用包管理器安装的，请在终端里运行下面的命令完成升级，然后重新打开 Lemi。"}, nil
+			"message": c.tr(Tf("Lemi %s 的安装包已下载并校验。Lemi 是用包管理器安装的，请在终端里运行下面的命令完成升级，然后重新打开 Lemi。", m.Version))}, nil
 	}
 	if !u.applying.CompareAndSwap(false, true) {
 		return nil, Errf(CodeUpdateFailed, "已经在安装了")
@@ -883,7 +891,7 @@ func shellQuote(s string) string {
 }
 
 // helloFields core.hello 里上次更新的结果：成功 updated，失败 update_error（核心这次运行内一直带着）。
-func (u *updater) helloFields(out map[string]any) {
+func (u *updater) helloFields(out map[string]any, lang string) {
 	if u == nil || u.last == nil {
 		return
 	}
@@ -891,6 +899,40 @@ func (u *updater) helloFields(out map[string]any) {
 	if r.OK {
 		out["updated"] = map[string]any{"from": r.From, "to": r.To, "at": r.At}
 	} else {
-		out["update_error"] = map[string]any{"version": r.To, "message": r.Message, "at": r.At}
+		msg := r.Message
+		if lang == "en" && r.MessageEn != "" {
+			msg = r.MessageEn
+		}
+		out["update_error"] = map[string]any{"version": r.To, "message": msg, "at": r.At}
 	}
+}
+
+func ptrT(t T) *T { return &t }
+
+// selfupdate 检查新版本失败的几种写法（中文）：按格式重建成可本地化的文字，界面语言是英文时也能给出英文说明。
+const checkFailedPrefix = "检查新版本失败："
+
+var (
+	reCheckRateLimited = regexp.MustCompile(`^检查新版本失败：GitHub 接口限流（HTTP (\d+)），稍后再试$`)
+	reCheckHTTPStatus  = regexp.MustCompile(`^检查新版本失败：HTTP (\d+)$`)
+	reCheckBadBody     = regexp.MustCompile(`^检查新版本失败：返回内容无法解析：(.*)$`)
+)
+
+func checkErrT(err error) T {
+	s := err.Error()
+	if m := reCheckRateLimited.FindStringSubmatch(s); m != nil {
+		return Tf("检查新版本失败：GitHub 接口限流（HTTP %s），稍后再试", m[1])
+	}
+	if m := reCheckHTTPStatus.FindStringSubmatch(s); m != nil {
+		return Tf("检查新版本失败：HTTP %s", m[1])
+	}
+	if m := reCheckBadBody.FindStringSubmatch(s); m != nil {
+		return Tf("检查新版本失败：返回内容无法解析：%s", m[1])
+	}
+	if strings.HasPrefix(s, checkFailedPrefix) {
+		if inner := errors.Unwrap(err); inner != nil {
+			return Tf("检查新版本失败：%v", shortNetErr(inner))
+		}
+	}
+	return Tf("%v", err)
 }

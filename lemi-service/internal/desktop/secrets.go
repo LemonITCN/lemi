@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"sync"
 
@@ -109,7 +108,7 @@ func (s *secretStore) saveLocked() error {
 	out := append([]byte(secretsMagic), nonce...)
 	out = s.aead.Seal(out, nonce, pt, []byte(secretsAAD))
 	if err := writeFileAtomic(s.path, out, 0o600); err != nil {
-		return fmt.Errorf("保存 secrets.db 失败：%w", err)
+		return Tf("保存 secrets.db 失败：%v", err)
 	}
 	return nil
 }

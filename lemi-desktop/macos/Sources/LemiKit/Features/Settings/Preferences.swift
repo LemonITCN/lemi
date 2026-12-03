@@ -41,7 +41,7 @@ enum PrefsRegistry {
 
     static func groupTitle(_ g: String) -> String {
         switch g {
-        case "client": return tr("mac.prefs.groupClient")
+        case "client": return tr("client.prefs.group_client")
         case "account": return tr("settings.groupAccount")
         case "workspace": return tr("settings.groupWorkspace")
         default: return tr("settings.groupAdmin")
@@ -189,6 +189,7 @@ final class PreferencesWindowController: NSWindowController, NSOutlineViewDataSo
         let vc = info.make()
         vc.server = server
         vc.ws = ws
+        vc.pageTitle = tr(info.label)
         let item = NSSplitViewItem(viewController: vc)
         split.removeSplitViewItem(split.splitViewItems[1])
         split.addSplitViewItem(item)
@@ -292,6 +293,8 @@ class PrefsPage: NSViewController {
     /// 清空重画（数据变了）
     func rebuild() {
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        // 旧的小节标题已经移走：页开头的说明要重新挂到新的标题上
+        lastHeader = nil
         build()
     }
 
@@ -300,9 +303,15 @@ class PrefsPage: NSViewController {
     /// 当前空间里至少是某个角色（实例管理员视同空间管理员）
     func atLeast(_ role: String) -> Bool { workspace?.atLeast(role, isInstanceAdmin: serverInfo?.isAdmin ?? false) ?? false }
 
+    /// 页的名称（窗口标题，页开头没有小节标题时说明挂在它后面）
+    var pageTitle = ""
+    /// 最近一个小节标题行（desc 把说明做成它后面的 i 气泡）
+    var lastHeader: NSStackView?
 
     func section(_ title: String) {
-        stack.addArrangedSubview(NSTextField.label(title, font: Theme.font(13, .semibold)))
+        let h = hstack([NSTextField.label(title, font: Theme.font(13, .semibold))], spacing: 4)
+        stack.addArrangedSubview(h)
+        lastHeader = h
     }
 
     func add(_ v: NSView) { stack.addArrangedSubview(v) }
@@ -553,14 +562,12 @@ final class AboutPrefsPage: PrefsPage {
             }
             install.isEnabled = !u.applying
             acts.append(install)
-            if !manual {
-                updateBox.addArrangedSubview(NSTextField.wrapping(tr("client.update.quit_notice"), font: Theme.smallFont, color: .secondaryLabelColor, width: 560))
-            }
+            if !manual { acts.append(InfoButton(tr("client.update.quit_notice"))) }
         } else {
             acts.append(Button(title: tr("client.update.download"), primary: true) { Updater.shared.download() })
         }
         if u.badSignature {
-            let box = ColorView(color: Palette.color("danger").withAlphaComponent(0.1))
+            let box = ColorView(color: Palette.color("danger_soft"))
             box.cornerRadius = 6
             box.borderColor = Palette.color("danger").withAlphaComponent(0.5)
             box.pin(hstack([NSImageView(image: Icons.image("error", size: 15, color: Palette.color("danger"))),
@@ -648,7 +655,7 @@ final class ServersPrefsPage: PrefsPage, NSTableViewDataSource, NSTableViewDeleg
         let v: NSView
         switch col?.identifier.rawValue {
         case "name": v = hstack([NSImageView(image: Icons.image(s.isLocal ? "monitor" : "server", size: 14)), NSTextField.label(s.name, font: Theme.font)], spacing: 6)
-        case "url": v = NSTextField.label(s.isLocal ? tr("mac.server.localDesc") : s.url, font: Theme.smallFont, color: .secondaryLabelColor)
+        case "url": v = NSTextField.label(s.isLocal ? tr("client.server.local_desc") : s.url, font: Theme.smallFont, color: .secondaryLabelColor)
         case "state": v = hstack([Dot(color: Sidebar.stateColor(s.state)), NSTextField.label(tr("server.state." + (s.state.isEmpty ? "error" : s.state)), font: Theme.smallFont)], spacing: 5)
         default: v = NSTextField.label(s.user["display_name"].string ?? s.user["username"].str, font: Theme.smallFont, color: .secondaryLabelColor)
         }
@@ -667,6 +674,8 @@ final class AccountPrefsPage: PrefsPage {
         let u = s.user
         var name = u["display_name"].str, email = u["email"].str, locale = u["locale"].str
         section(tr("settings.profile"))
+        // 本机所有者的说明放进小节标题后面的 i 气泡
+        if s.isLocal { desc(tr("client.prefs.local_owner")) }
         let msg = MessageBar()
         add(grid([
             (tr("auth.username"), NSTextField.label(u["username"].str, font: Theme.font)),
@@ -674,7 +683,6 @@ final class AccountPrefsPage: PrefsPage {
             (tr("auth.email"), field(email) { email = $0 }),
             (tr("settings.language"), popup([("", tr("client.settings.lang.system")), ("zh-CN", "中文"), ("en", "English")], selected: locale) { locale = $0 }),
         ]))
-        if s.isLocal { add(NSTextField.secondary(tr("mac.prefs.localOwner"))) }
         add(hstack([Button(title: tr("common.save")) { [weak self] in
             guard let self else { return }
             Task {
@@ -697,12 +705,12 @@ final class SecurityPrefsPage: PrefsPage, NSTableViewDataSource, NSTableViewDele
     override func build() {
         guard let s = Store.shared.server(server) else { return }
         if s.isLocal {
-            add(NSTextField.wrapping(tr("mac.prefs.localOwner"), font: Theme.font, color: .secondaryLabelColor, width: 640))
+            add(NSTextField.wrapping(tr("client.prefs.local_owner"), font: Theme.font, color: .secondaryLabelColor, width: 640))
             return
         }
         // 改口令
         section(tr("settings.changePassword"))
-        add(NSTextField.secondary(tr("auth.passwordHint")))
+        desc(tr("auth.passwordHint"))
         var cur = "", pw = "", pw2 = ""
         let msg = MessageBar()
         add(grid([(tr("auth.passwordCurrent"), field("", secure: true) { cur = $0 }), (tr("auth.passwordNew"), field("", secure: true) { pw = $0 }), (tr("auth.passwordConfirm"), field("", secure: true) { pw2 = $0 })]))
@@ -748,7 +756,7 @@ final class SecurityPrefsPage: PrefsPage, NSTableViewDataSource, NSTableViewDele
         add(hstack([regen, rebind], spacing: 8))
         // 登录设备
         section(tr("settings.sessions"))
-        add(NSTextField.secondary(tr("settings.sessionsHint")))
+        desc(tr("settings.sessionsHint"))
         for (id, title, w) in [("device", tr("mac.prefs.device"), 240.0), ("ip", "IP", 120.0), ("last", tr("settings.lastLogin"), 150.0), ("act", "", 90.0)] {
             let c = NSTableColumn(identifier: .init(id)); c.title = title; c.width = CGFloat(w); table.addTableColumn(c)
         }
@@ -861,7 +869,7 @@ final class WorkspacePrefsPage: PrefsPage, NSTableViewDataSource, NSTableViewDel
         add(hstack(row, spacing: 8))
         // 成员
         section(tr("settings.members"))
-        add(NSTextField.secondary(tr("settings.membersHint")))
+        self.desc(tr("settings.membersHint"))
         for (id, title, wd) in [("name", tr("common.user"), 260.0), ("role", tr("common.role"), 160.0), ("act", "", 100.0)] {
             let c = NSTableColumn(identifier: .init(id)); c.title = title; c.width = CGFloat(wd); table.addTableColumn(c)
         }
@@ -954,10 +962,10 @@ final class ServicePrefsPage: PrefsPage {
         var domains = s["acme_domains"].stringArray.joined(separator: ", ")
         let msg = MessageBar()
         section(tr("service.title"))
-        add(NSTextField.wrapping(tr("service.desc"), font: Theme.font, color: .secondaryLabelColor, width: 640))
+        desc(tr("service.desc"))
         if !s["admin_exists"].boolValue {
             section(tr("service.admin_title"))
-            add(NSTextField.wrapping(tr("service.admin_desc"), font: Theme.smallFont, color: .secondaryLabelColor, width: 640))
+            desc(tr("service.admin_desc"))
             var u = "", p = "", p2 = "", e = ""
             add(grid([(tr("auth.username"), field("") { u = $0 }), (tr("auth.password"), field("", secure: true) { p = $0 }),
                       (tr("auth.passwordConfirm"), field("", secure: true) { p2 = $0 }), (tr("auth.email"), field("") { e = $0 })]))

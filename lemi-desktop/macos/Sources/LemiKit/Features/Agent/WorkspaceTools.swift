@@ -81,6 +81,21 @@ enum WorkspaceTools {
         }
     }
 
+    /// 等数据标签（表格或驱动的数据视图，例如 Redis 键视图）的控制器建好
+    private static func waitDataTab(_ tab: WorkspaceTab) async throws -> DataTab {
+        let end = Date().addingTimeInterval(20)
+        while true {
+            if let c = tab.controller as? DataTab {
+                _ = c.view
+                return c
+            }
+            if tab.controller != nil { throw ToolError(message: tr("wstools.notTable")) }
+            if TabManager.shared.tab(tab.id) == nil { throw ToolError(message: tr("wstools.tabClosed")) }
+            if Date() > end { throw ToolError(message: tr("wstools.timeout")) }
+            try await Task.sleep(nanoseconds: 80_000_000)
+        }
+    }
+
     private static func pickColumns(_ s: JSON, _ want: [String]?) -> (JSON, JSON) {
         let cols = s["columns"].stringArray
         let sample = JSON(s["visible_rows_sample"]["rows"].arrayValue.prefix(sampleRows).map { $0 })
@@ -90,7 +105,7 @@ enum WorkspaceTools {
         return (JSON(idx.map { cols[$0] }), .array(sample.arrayValue.map { r in .array(idx.map { r[$0] }) }))
     }
 
-    private static func tableSummary(_ t: TableTab, _ want: [String]?) -> JSON {
+    private static func tableSummary(_ t: DataTab, _ want: [String]?) -> JSON {
         let s = t.readState(maxRows: sampleRows)
         var out: JSON = ["tab_id": JSON(t.tab.id), "connection_id": JSON(t.tab.connectionId), "db": s["db"], "table": s["table"], "where": s["where"], "order_by": s["order_by"]]
         if !s["error"].isNull { out["rows_loaded"] = 0; out["error"] = s["error"]; return out }
@@ -113,7 +128,7 @@ enum WorkspaceTools {
         if !a["where"].isNull { extra["where"] = a["where"] }
         if !a["order_by"].isNull { extra["orderBy"] = a["order_by"] }
         let key = "table:\(server):\(c.id)::\(db):\(a["table"].str)"
-        if let ex = TabManager.shared.tabs.first(where: { $0.key == key }), let t = ex.controller as? TableTab, t.isViewLoaded {
+        if let ex = TabManager.shared.tabs.first(where: { $0.key == key }), let t = ex.controller as? DataTab, t.isViewLoaded {
             // 已经打开：激活后改条件并等加载完成
             TabManager.shared.activate(ex.id)
             ex.fromAI = true
@@ -124,7 +139,7 @@ enum WorkspaceTools {
             return tableSummary(t, want)
         }
         let tab = Open.table(server, ws, c, db: db, table: a["table"].str, extra: extra, fromAI: true)
-        let t = try await waitController(tab, TableTab.self)
+        let t = try await waitDataTab(tab)
         await t.waitLoaded()
         return tableSummary(t, want)
     }
@@ -171,7 +186,7 @@ enum WorkspaceTools {
         let tm = TabManager.shared
         guard let tab = a["tab_id"].string.flatMap({ tm.tab($0) }) ?? tm.active else { throw ToolError(message: tr("wstools.noTab")) }
         try checkVisible(tab.connectionId, a["visible_connections"])
-        guard tab.kind == "table", let t = tab.controller as? TableTab else { throw ToolError(message: tr("wstools.notTable")) }
+        guard tab.kind == "table", let t = tab.controller as? DataTab else { throw ToolError(message: tr("wstools.notTable")) }
         _ = t.view
         await t.waitLoaded()
         let changing = (!a["where"].isNull && a["where"].str != t.currentWhere) || (!a["order_by"].isNull && a["order_by"].str != t.currentOrder)
@@ -242,3 +257,16 @@ enum WorkspaceTools {
         return read.contains(kw)
     }
 }
+
+/// 智能体工具能驱动的数据标签：表格标签与驱动的数据视图（例如 Redis 键视图）。
+/// open_table / update_view 通过它等加载、改条件、读当前条件，不关心具体是哪种视图。
+protocol DataTab: TabController {
+    /// 等当前这次加载完成
+    func waitLoaded() async
+    /// 改条件（where / 排序）后重新加载，可选滚到某行
+    func updateForAI(where w: String?, orderBy o: String?, scrollToRow: Int?) async throws
+    var currentWhere: String { get }
+    var currentOrder: String { get }
+}
+
+extension TableTab: DataTab {}

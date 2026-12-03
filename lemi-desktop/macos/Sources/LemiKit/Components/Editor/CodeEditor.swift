@@ -20,6 +20,11 @@ public final class CodeEditor: NSView, NSTextViewDelegate {
     public var onSubmitLine: (() -> Void)?
     /// 补全时拼在文本前面的语句（例如 "SELECT * FROM t WHERE "），让核心按完整语句补全列名
     public var completionPrefix = ""
+    /// 没有内容时显示的占位文字
+    public var placeholder: String {
+        get { textView.placeholder }
+        set { textView.placeholder = newValue }
+    }
     /// 只读查看（DDL、工具卡片里的 SQL）
     public var isEditable: Bool { get { textView.isEditable } set { textView.isEditable = newValue } }
 
@@ -238,11 +243,13 @@ public final class CodeEditor: NSView, NSTextViewDelegate {
         onSelectionChange?()
     }
 
-    private func highlightBracket() {
+    /// 括号配对的底色只在编辑框有焦点时显示（没在编辑的筛选框、只读的 SQL 不标）
+    func highlightBracket() {
         for r in bracketRanges where NSMaxRange(r) <= storage.length {
             layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: r)
         }
         bracketRanges = []
+        guard textView.window?.firstResponder === textView else { return }
         let sel = textView.selectedRange()
         guard sel.length == 0 else { return }
         let ns = storage.string as NSString
@@ -364,9 +371,21 @@ public final class CodeEditor: NSView, NSTextViewDelegate {
 /// 编辑器的 NSTextView：当前行底色、补全弹窗的按键、Tab 缩进、回车保留缩进。
 public final class CodeTextView: NSTextView {
     weak var editor: CodeEditor?
+    /// 没有内容时显示的占位文字（表格页的筛选框等）
+    public var placeholder = "" { didSet { needsDisplay = true } }
+
+    public override func didChangeText() {
+        super.didChangeText()
+        if !placeholder.isEmpty { needsDisplay = true }
+    }
 
     public override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
+        if string.isEmpty, !placeholder.isEmpty {
+            let a: [NSAttributedString.Key: Any] = [.font: font ?? Theme.editorFont, .foregroundColor: NSColor.placeholderTextColor]
+            let x = textContainerInset.width + (textContainer?.lineFragmentPadding ?? 5)
+            (placeholder as NSString).draw(at: NSPoint(x: x, y: textContainerInset.height), withAttributes: a)
+        }
         guard isEditable, let lm = layoutManager, let tc = textContainer, selectedRange().length == 0, window?.firstResponder === self else { return }
         let idx = min(selectedRange().location, (string as NSString).length)
         var lineRect: NSRect
@@ -437,12 +456,17 @@ public final class CodeTextView: NSTextView {
         editor?.completion.hide()
         editor?.signature.hide()
         needsDisplay = true
-        return super.resignFirstResponder()
+        let ok = super.resignFirstResponder()
+        // 焦点走了：去掉括号配对的底色（这时 firstResponder 还没换，延后一拍）
+        if ok { Task { @MainActor [weak self] in self?.editor?.highlightBracket() } }
+        return ok
     }
 
     public override func becomeFirstResponder() -> Bool {
         needsDisplay = true
-        return super.becomeFirstResponder()
+        let ok = super.becomeFirstResponder()
+        if ok { Task { @MainActor [weak self] in self?.editor?.highlightBracket() } }
+        return ok
     }
 
     @objc func indentSelection(_ sender: Any?) { editor?.indent() }

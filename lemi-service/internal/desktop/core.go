@@ -11,8 +11,6 @@ package desktop
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -115,7 +113,7 @@ type Core struct {
 // Run 运行核心，直到界面关闭标准输入（EOF）、调用 core.shutdown 或 ctx 结束。正常退出返回 nil。
 func Run(ctx context.Context, opts Options) error {
 	if opts.In == nil || opts.Out == nil {
-		return errors.New("desktop: 缺少输入或输出")
+		return Tf("desktop：缺少输入或输出")
 	}
 	dir := opts.DataDir
 	if dir == "" {
@@ -126,7 +124,7 @@ func Run(ctx context.Context, opts Options) error {
 		return err
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("创建数据目录失败：%w", err)
+		return Tf("创建数据目录失败：%v", err)
 	}
 	c := &Core{opts: opts, dataDir: dir, calls: map[int64]*call{}, shutdownCh: make(chan struct{}), ready: make(chan struct{}),
 		remotes: map[string]*remote{}, watches: map[string]*runWatch{}, comp: map[string]*compEntry{}, lang: normalizeLang(opts.Lang)}
@@ -141,13 +139,14 @@ func Run(ctx context.Context, opts Options) error {
 	c.lock = flock.New(filepath.Join(dir, lockName))
 	ok, err := c.lock.TryLock()
 	if err != nil || !ok {
-		msg := "数据目录 " + dir + " 正在被另一个 Lemi 客户端使用"
+		msg := Tf("数据目录 %s 正在被另一个 Lemi 客户端使用", dir)
 		if err != nil {
-			msg = "锁定数据目录失败：" + err.Error()
+			msg = Tf("锁定数据目录失败：%v", err)
 		}
-		c.log.Error(msg)
-		c.emit("core.fatal", map[string]any{"code": "locked", "message": msg})
-		return errors.New(msg)
+		c.log.Error(msg.In(langZH))
+		// 这时还没有握手：按启动参数 --lang 的语言
+		c.emit("core.fatal", map[string]any{"code": "locked", "message": c.tr(msg)})
+		return msg
 	}
 	defer func() { _ = c.lock.Unlock() }()
 
@@ -286,7 +285,7 @@ func (c *Core) kernelReady(ctx context.Context, wait bool) (*localKernel, error)
 		}
 	}
 	if c.readyErr != nil {
-		return nil, Errf(CodeCoreNotReady, "本机内核启动失败：%s", c.readyErr.Error())
+		return nil, Errf(CodeCoreNotReady, "本机内核启动失败：%v", c.readyErr)
 	}
 	return c.kernel, nil
 }
@@ -300,8 +299,10 @@ func (c *Core) pushLang() {
 }
 
 func (c *Core) effectiveLang() string {
-	if l, _ := c.client.settings()["lang"].(string); l == "zh-CN" || l == "en" {
-		return l
+	if c.client != nil {
+		if l := c.client.settingString("lang"); l == "zh-CN" || l == "en" {
+			return l
+		}
 	}
 	c.envMu.Lock()
 	defer c.envMu.Unlock()

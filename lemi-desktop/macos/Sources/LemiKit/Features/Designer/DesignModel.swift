@@ -7,6 +7,8 @@ final class ColDraft {
     var defMode = "none", defValue = ""   // none / null / value / expr
     var autoInc = false, pk = false, comment = "", charset = "", collation = "", onUpdate = "", invisible = false
     var generated = "", generationExpr = "", extra = ""
+    /// PostgreSQL：identity 方式（by default / always）；改类型时的 USING 表达式（空 = "列"::新类型）
+    var identity = "", using = ""
 
     init() {}
     init(_ c: JSON) {
@@ -15,9 +17,18 @@ final class ColDraft {
         autoInc = c["auto_increment"].boolValue; pk = c["primary_key"].boolValue; comment = c["comment"].str
         charset = c["charset"].str; collation = c["collation"].str; onUpdate = c["on_update"].str; invisible = c["invisible"].boolValue
         generated = c["generated"].str; generationExpr = c["generation_expr"].str; extra = c["extra"].str
+        identity = c["identity"].str
     }
-    func copy() -> ColDraft { let d = ColDraft(); d.origName = origName; d.name = name; d.type = type; d.nullable = nullable; d.defMode = defMode; d.defValue = defValue; d.autoInc = autoInc; d.pk = pk; d.comment = comment; d.charset = charset; d.collation = collation; d.onUpdate = onUpdate; d.invisible = invisible; d.generated = generated; d.generationExpr = generationExpr; d.extra = extra; return d }
-    var snapshot: String { [origName, name, type, String(nullable), defMode, defValue, String(autoInc), String(pk), comment, charset, collation, onUpdate, String(invisible)].joined(separator: "\u{1}") }
+    func copy() -> ColDraft { let d = ColDraft(); d.origName = origName; d.name = name; d.type = type; d.nullable = nullable; d.defMode = defMode; d.defValue = defValue; d.autoInc = autoInc; d.pk = pk; d.comment = comment; d.charset = charset; d.collation = collation; d.onUpdate = onUpdate; d.invisible = invisible; d.generated = generated; d.generationExpr = generationExpr; d.extra = extra; d.identity = identity; d.using = using; return d }
+    var snapshot: String { [origName, name, type, String(nullable), defMode, defValue, String(autoInc), String(pk), comment, charset, collation, onUpdate, String(invisible), identity, using].joined(separator: "\u{1}") }
+}
+
+/// PostgreSQL 的检查约束；inherited 为从父表继承来的（只读显示，不提交）
+final class CheckDraft {
+    var origName = "", name = "", expr = "", notValid = false, inherited = false
+    init() {}
+    init(_ c: JSON) { origName = c["name"].str; name = origName; expr = c["expr"].str; notValid = c["not_valid"].boolValue; inherited = c["inherited"].boolValue }
+    var snapshot: String { [origName, name, expr, String(notValid)].joined(separator: "\u{1}") }
 }
 
 final class IdxDraft {
@@ -82,6 +93,9 @@ final class TableDraft {
     var name = "", comment = "", engine = "", charset = "", collation = "", autoInc = ""
     var pkOrder: [String] = []
     var origAutoInc = ""
+    /// PostgreSQL：表空间、检查约束
+    var tablespace = ""
+    var checks: [CheckDraft] = []
 
     static func from(_ t: JSON, dialect: String) -> TableDraft {
         let d = TableDraft()
@@ -93,13 +107,15 @@ final class TableDraft {
         d.autoInc = t["auto_increment"].intValue > 0 ? String(t["auto_increment"].intValue) : ""
         d.origAutoInc = d.autoInc
         d.pkOrder = pk?["columns"].stringArray ?? d.cols.filter { $0.pk }.map { $0.name }
+        d.tablespace = t["tablespace"].str
+        d.checks = t["checks"].arrayValue.map(CheckDraft.init)
         return d
     }
 
     static func new(dialect: String) -> TableDraft {
         let d = TableDraft()
         let id = newColumn(dialect, "id")
-        id.type = dialect == "mysql" ? "bigint unsigned" : "INTEGER"
+        id.type = dialect == "mysql" ? "bigint unsigned" : (dialect == "postgres" ? "bigint" : "INTEGER")
         id.nullable = false; id.pk = true; id.autoInc = true
         d.cols = [id]
         d.engine = dialect == "mysql" ? "InnoDB" : ""
@@ -110,12 +126,12 @@ final class TableDraft {
     static func newColumn(_ dialect: String, _ name: String = "") -> ColDraft {
         let c = ColDraft()
         c.name = name
-        c.type = dialect == "mysql" ? "varchar(255)" : "TEXT"
+        c.type = dialect == "mysql" ? "varchar(255)" : (dialect == "postgres" ? "text" : "TEXT")
         return c
     }
 
     var snapshot: String {
-        (cols.map { $0.snapshot } + ["|"] + idx.map { $0.snapshot } + ["|"] + fks.map { $0.snapshot } + ["|", name, comment, engine, charset, collation, autoInc]).joined(separator: "\u{2}")
+        (cols.map { $0.snapshot } + ["|"] + idx.map { $0.snapshot } + ["|"] + fks.map { $0.snapshot } + ["|"] + checks.map { $0.snapshot } + ["|", name, comment, engine, charset, collation, autoInc, tablespace]).joined(separator: "\u{2}")
     }
 
     /// 主键列（新列名）：原主键里仍是主键的列按原顺序在前，新加入主键的列按列顺序在后。
@@ -134,6 +150,7 @@ final class TableDraft {
     /// 草稿 → TableDesign（driver.TableDesign）。
     func design(dialect: String) -> JSON {
         let my = dialect == "mysql"
+        let pg = dialect == "postgres"
         var indexes: [JSON] = []
         let pk = pkColumns()
         if !pk.isEmpty { indexes.append(["name": "PRIMARY", "columns": JSON(pk), "unique": true, "primary": true]) }
@@ -157,13 +174,18 @@ final class TableDraft {
                 }
             }()
             let text = TableDraft.isTextType(c.type)
-            return ["orig_name": JSON(c.origName), "name": JSON(c.name.trimmingCharacters(in: .whitespaces)), "type": JSON(c.type.trimmingCharacters(in: .whitespaces)),
+            var j: JSON = ["orig_name": JSON(c.origName), "name": JSON(c.name.trimmingCharacters(in: .whitespaces)), "type": JSON(c.type.trimmingCharacters(in: .whitespaces)),
                     "nullable": JSON(c.pk ? false : c.nullable), "default": def, "default_is_expr": JSON(isExpr), "auto_increment": JSON(c.autoInc),
-                    "comment": JSON(my ? c.comment : ""), "charset": JSON(my && text ? c.charset : ""), "collation": JSON(my && text ? c.collation : ""),
+                    "comment": JSON(my || pg ? c.comment : ""), "charset": JSON(my && text ? c.charset : ""), "collation": JSON((my || pg) && text ? c.collation : ""),
                     "primary_key": JSON(c.pk), "on_update": JSON(my ? c.onUpdate : ""), "invisible": JSON(my && c.invisible),
                     "generated": JSON(c.generated), "generation_expr": JSON(c.generationExpr)]
+            if pg {
+                j["identity"] = JSON(c.autoInc ? (c.identity.isEmpty ? "by default" : c.identity) : "")
+                j["using"] = JSON(c.using.trimmingCharacters(in: .whitespaces))
+            }
+            return j
         }
-        return [
+        var out: JSON = [
             "name": JSON(name.trimmingCharacters(in: .whitespaces)), "comment": JSON(comment), "engine": JSON(my ? engine : ""),
             "charset": JSON(my ? charset : ""), "collation": JSON(my ? collation : ""),
             "auto_increment": JSON(!ai.isEmpty && ai != origAutoInc ? max(0, Int(ai) ?? 0) : 0),
@@ -174,6 +196,14 @@ final class TableDraft {
                  "on_delete": JSON(f.onDelete), "on_update": JSON(f.onUpdate)]
             }),
         ]
+        if pg {
+            // 检查约束总是带上（空数组表示删掉全部），继承来的不提交
+            out["tablespace"] = JSON(tablespace.trimmingCharacters(in: .whitespaces))
+            out["checks"] = JSON(checks.filter { !$0.inherited }.map { k -> JSON in
+                ["name": JSON(k.name.trimmingCharacters(in: .whitespaces)), "expr": JSON(k.expr.trimmingCharacters(in: .whitespaces)), "not_valid": JSON(k.notValid)]
+            })
+        }
+        return out
     }
 
     /// 提交前的本地检查（服务端还会再检查一遍）。返回 (分区, 文案)。
@@ -181,6 +211,9 @@ final class TableDraft {
         var out: [(String, String)] = []
         if name.trimmingCharacters(in: .whitespaces).isEmpty { out.append(("options", tr("designer.err.tableName"))) }
         if cols.isEmpty { out.append(("columns", tr("designer.err.noColumns"))) }
+        for k in checks where !k.inherited && k.expr.trimmingCharacters(in: .whitespaces).isEmpty {
+            out.append(("options", tr("postgres.designer.checkExpr", ["name": k.name.isEmpty ? "?" : k.name])))
+        }
         var seen = Set<String>()
         for (i, c) in cols.enumerated() {
             let n = c.name.trimmingCharacters(in: .whitespaces)

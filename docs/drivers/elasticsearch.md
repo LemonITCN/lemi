@@ -322,7 +322,8 @@ POST _sql
 ```text
 lemies.json                          包头：{format: "lemies/1", tool: "lemi-esdump/1", source: {product, version, cluster_name, cluster_uuid},
                                      created_at, hash_algorithm: "lemies-sha256-sum/1", indices: [名称], data_streams: [名称],
-                                     templates: {component: [...], index: [...], legacy: [...]}}
+                                     templates: {component: [...], index: [...], legacy: [...]},
+                                     aliases: [索引上的别名], stream_templates: {数据流: 它所用的索引模板}}
 templates/component/<名>.json         PUT _component_template 的请求体
 templates/index/<名>.json             PUT _index_template 的请求体
 templates/legacy/<名>.json            PUT _template 的请求体
@@ -333,7 +334,9 @@ datastreams/<名>/docs-000001.ndjson
 summary.json                         {indices: [{name, docs, hash}], data_streams: [...], warnings}（最后写；导入时没有它说明包被截断，报错）
 ```
 
-名称在路径里用 URL 编码；导入时校验（拒绝 `..`、`/`、反斜杠与空名），不认识的条目、文档出现在定义之前、包头不在开头都报错。备份清单（`Produced.Databases`）为一个库 `_`，每个索引与数据流一张「表」（文档数 + 内容哈希），哈希算法名 `lemies-sha256-sum/1`。
+名称在路径里用 URL 编码；导入时校验（拒绝 `..`、`/`、反斜杠与空名），不认识的条目、文档出现在定义之前、模板出现在索引之后、包头不在开头都报错。
+
+备份清单（`Produced.Databases`）：库 `_` 是索引、库 `_data_stream` 是数据流，每个一张「表」（文档数 + 内容哈希，哈希算法名 `lemies-sha256-sum/1`，还原校验按它比对）；库 `_alias`、`_component_template`、`_index_template`、`_template` 只列名称（文档数为 0、没有哈希），给还原预检与还原向导用。备份记录的 `databases` 仍是 `["_"]`（不需要选库）。
 
 - 读取：每个索引 / 数据流各开一个 PIT，按 `_shard_doc` 用 `search_after` 每批 1000 篇读完再关闭（每个索引自身一致，跨索引不是同一时刻，与 mongodump 相同）；没有 PIT 或没有 `_shard_doc`（OpenSearch、ES 7.10–7.11）时用 scroll（同样是一致快照）。读的时候顺便算文档数与内容哈希。
 - 内容哈希：每篇算 `SHA-256(_id ∥ 0 ∥ 路由 ∥ 0 ∥ 规范化的 _source)`（规范化 = 对象键排序、紧凑、字符串重新编码、数字保留原文），整个索引的哈希是全部单篇哈希按 256 位整数求和（模 2^256）。它与读取顺序无关，等价于「按 `_id` 排序后整体哈希」，但不需要把全部 `_id` 放进内存排序（ES 8 默认不允许按 `_id` 排序，大索引在客户端排序也放不下）。
@@ -344,12 +347,31 @@ summary.json                         {indices: [{name, docs, hash}], data_stream
 
 ### 11.3 还原（restorer `lemi`）
 
-顺序：组件模板 → 索引模板 → 旧版模板 → 每个索引（建索引，`index.default_pipeline` 与 `index.final_pipeline` 先设为 `_none`、不带写入阻塞；`_bulk` 用 `create` 带原 `_id` 与路由、`pipeline=_none`、`refresh=false` 写入；写完 `_refresh`，再设别名、管道与阻塞设置）→ 每个数据流（`PUT _data_stream/<名>`，要求模板已经还原；文档用 `create` 写入数据流，落到新的后备索引里，原来按后备索引的分布不保留）。
+能改名：Kit 有 `Mapping`，还原方式声明 `CanRename() = true`，`/backups/methods` 的 `rename` 为 true，向导显示名称映射。
+
+**名称映射**（`database_map`）作用于索引的命名空间：键是备份里的索引、数据流或别名的名称，值是还原到的名称（三者在 ES 里共用一个命名空间，名称不会重复，所以不带类型）；没写、空值或与原名相同即按原名。模板不能改名，按原名还原（键写成 `_index_template/<名>` 之类并改名时报错）：模板靠 `index_patterns` 起作用，换个名字复制一份并不能让它不影响线上的索引，反而会与原模板重叠（同 priority 时 ES 直接拒绝）。
+
+- `Kit.Mapping` 只留下真正改名的项（还原记录里也只记这些），逐个检查目标名的写法（不能以 `_`、`-`、`+` 开头，不能含 `\ / * ? " < > |`、空格、`, # :` 与控制字符，不超过 255 字节，不是 `.`、`..`）与是否重复。
+- 预检与还原再对照备份清单检查：键必须是备份里的对象；索引与数据流的目标名必须小写、数据流不能以 `.ds-` 开头（别名可以有大写）；改名后连同没改名的对象，不能有两个对象落到同一个名称上。导入器开始写之前还会对照包头再查一遍。
+
+**预检**：备份里的每个对象一项，顺序为索引、数据流、别名、组件模板、索引模板、旧版模板。`source` 是备份里的名称（模板写成 `_<类型>/<名>`，与对象树「复制名称」一致），`target` 是目标名；`exists` 为目标上是否已有这个名称的对象（索引、数据流、别名共用命名空间，类型不同也算）；`tables` 为目标上这个名称下现有的文档数（`_msearch` 每个名称一个 `size: 0` + `track_total_hits` 的查询，嵌套文档不计，关闭的索引为 0；模板为 0）；已有时 `need_confirm`，`confirm_text` 是目标连接名——所有要确认的对象输入同一个连接名（网页版只显示一个输入框）。批量查目标上的名称用 `_resolve/index/<一批名称>?ignore_unavailable=true`，不存在的名称不会让整批报 404。
+
+**覆盖**（确认之后）：同名的索引、数据流删除后重建；同名的别名先从它原来指向的全部索引上去掉，再只指向还原的索引；目标名上是别的类型的对象时同样先删（别名去掉指向，索引与数据流删除）；同名模板被替换。
+
+**顺序**：
+
+1. 读包头与全部模板（包里模板排在所有索引之前，先留在内存里）；对照包头检查映射。
+2. 改写模板：组合式模板与旧版模板 `index_patterns` 里不带通配符、且是备份里改了名的索引或数据流的项，换成新名称；带通配符的模式不改；组件模板没有 `index_patterns`，不动；模板里定义的别名名称不改（它们描述的是以后新建的索引，改了会影响线上新建的索引）。
+3. 数据流改了名、而它所用的模板（包头 `stream_templates`，在包里时）改写后匹配不上新名称的，把新名称作为精确的一项追加到这个模板的 `index_patterns`，数据流才能建、以后才能滚动。然后按 ES 的规则（匹配的组合式模板里 priority 最高的那个）检查每个数据流的目标名，在「目标上已有的模板 + 包里改写后的模板（同名以包里为准）」里都有开启了 `data_stream` 的模板匹配；没有时报错（例如数据流用的是没有备份的内置模板、改的名字又匹配不上）。到这一步为止还没有写过任何东西。
+4. 写模板（组件 → 索引 → 旧版），清掉别名目标名上的同名对象。
+5. 每个索引：建索引（`index.default_pipeline`、`index.final_pipeline` 先设为 `_none`，不带写入阻塞；引用别名的设置 `index.lifecycle.rollover_alias`、`index.plugins.index_state_management.rollover_alias` 随别名映射改写）；建好后去掉目标上的模板自动加上的别名（还原的索引只要备份里的别名，免得副本混进线上的别名）；`_bulk` 用 `create` 带原 `_id` 与路由、`pipeline=_none`、`refresh=false` 写入；写完 `_refresh`，再按映射加别名（过滤条件、路由、写索引照旧），设回管道与写入阻塞，原来关闭的再关闭。
+6. 每个数据流：`PUT _data_stream/<目标名>`（用第 3 步检查过的模板建），文档用 `create` 写进数据流。**后备索引**：原来的后备索引名称、代数与文档分布都不保留，全部文档落在新数据流的第一个后备索引（`.ds-<目标名>-<日期>-000001`）；后备索引的设置与映射来自匹配目标名的模板，不是备份时最新的后备索引（`stream.json` 里的映射与设置只在还原校验时用）。改名还原不影响原来的数据流。
+
+其他：
 
 - 批大小可调：导入器的 `ImportOptions.BatchDocs`（默认 1000 篇）与 `BatchBytes`（默认 10 MB），每批不超过两者。批里有失败的文档时逐条统计（成功数、失败数、前 50 条错误），整个还原报失败但不回滚已写入的部分；建索引、模板等结构错误立即中断。界面导入（主干每 500 篇一批调 `ApplyData`）不受这个设置影响。
-- 预检：备份里的索引、数据流在目标上已经存在（同名的索引、别名或数据流）时需要确认（输入目标连接名），确认后还原会先删掉这些同名索引 / 数据流；同名模板直接覆盖。
 - 还原结果：`{indices, data_streams, templates, documents, failed, errors?}`。
-- 还原按备份里的原名，不能改索引名（Kit 没有 `Mapping`，还原方式声明 `CanRename() = false`，`/backups/methods` 的 `rename` 为 false，向导不显示映射）；导入器的 `Rename` 只给还原校验用。
+- 导入器的 `Rename` 只给还原校验用（数据流还原成普通索引，见 §11.4），与 `Mapping` 互不相干。
 
 ### 11.4 还原校验
 
@@ -364,6 +386,7 @@ summary.json                         {indices: [{name, docs, hash}], data_stream
 - 新建索引对话框（索引文件夹的「新建索引」，驱动接管动作 `new_index`）：名称、分片与副本、映射 JSON、别名 → 设计器新建索引。新建索引模板：模板文件夹的驱动菜单项。
 - 索引节点的驱动菜单：打开 / 关闭（按节点 badge 是否 `closed`）、刷新、强制合并、清缓存、重建到另一个索引、添加别名；数据流与有写索引的别名（badge 非空）：滚动。执行结果带 `result.task` 时提示任务在后台执行。
 - 监控与账号用通用元数据页面。
+- 备份的还原向导（`src/modules/backup/RestoreWizard.vue` + `esrestore.ts`）：名称映射按索引、数据流、别名逐行填写（对象取自备份清单，带类型标签，行多时滚动），模板不在映射里；预检按对象列出目标名（改了名的附原名）、目标上现有的文档数与是否要确认，要确认的排在前面，统一输入一次连接名。
 
 前端接入用到的主干小改动（都是给所有驱动用的通用钩子，`src/drivers/registry.ts`）：
 
@@ -385,7 +408,7 @@ registerDriverUI(driverId: string, ui: DriverUI); driverUI(driverId); driverStru
 ## 13. 测试
 
 - 单元：Dev Tools 切分（与前端共用 `testdata/devtools_cases.json`）、解析与分类（大量用例，含路径注入：绝对 URL、`//host`、`..`、`%2e%2e`、反斜杠、`%5c`、`%0d%0a`、`#`、控制字符；最终 URL 的主机与前缀不变）、单元格编码、旧值比较、游标、条件与排序解析、设置展开、规范化哈希与集合哈希（顺序无关、进位）、错误解析、坏的备份包。
-- 集成：`LEMI_TEST_ES` 列出要测的集群，分号分隔的「名称=地址」，地址里的用户名口令按 basic 认证，查询参数 `tls=insecure` 或 `tls=fingerprint:<指纹>`，例如 `es8=http://127.0.0.1:9200;es8sec=https://elastic:口令@127.0.0.1:9201?tls=fingerprint:01:ED:…`。没有设置时跳过。两个包串行跑（`go test -p 1 ./internal/driver/elasticsearch/... ./internal/datadump/elasticsearch/...`），同一集群上互不干扰。覆盖：连接与探测、对象树、控制台各种结果与续取、只读与禁止、文档编辑与乐观并发冲突、_bulk 中途失败的撤销、超过 1 万篇的 PIT 深分页、设计器与对象动作、数据流与模板、监控与取消、账号（只读角色 + 用户 + 只读 API Key，只读 Key 写入被服务器拒绝）、经 HTTP 的端到端（照 `internal/conns/generic_test.go`）、智能体工具（白名单、删除索引必须确认、远程 reindex 禁止）、自研导出导入往返（随机文档、映射设置别名、管道与写入阻塞、组件与索引模板、数据流、关闭的索引、10 万篇大索引）、备份引擎的备份 / 下载 / 还原校验 / 预检 / 还原。
+- 集成：`LEMI_TEST_ES` 列出要测的集群，分号分隔的「名称=地址」，地址里的用户名口令按 basic 认证，查询参数 `tls=insecure` 或 `tls=fingerprint:<指纹>`，例如 `es8=http://127.0.0.1:9200;es8sec=https://elastic:口令@127.0.0.1:9201?tls=fingerprint:01:ED:…`。没有设置时跳过。两个包串行跑（`go test -p 1 ./internal/driver/elasticsearch/... ./internal/datadump/elasticsearch/...`），同一集群上互不干扰。覆盖：连接与探测、对象树、控制台各种结果与续取、只读与禁止、文档编辑与乐观并发冲突、_bulk 中途失败的撤销、超过 1 万篇的 PIT 深分页、设计器与对象动作、数据流与模板、监控与取消、账号（只读角色 + 用户 + 只读 API Key，只读 Key 写入被服务器拒绝）、经 HTTP 的端到端（照 `internal/conns/generic_test.go`）、智能体工具（白名单、删除索引必须确认、远程 reindex 禁止）、自研导出导入往返（随机文档、映射设置别名、管道与写入阻塞、组件与索引模板、数据流、关闭的索引、10 万篇大索引）、改名还原（同一集群上还原成副本、原对象不变；别名改名并保留过滤条件与写索引、滚动别名设置随映射改写；模板里写明的索引名改写、改名的数据流加进它所用的模板；模板自动加的别名去掉；目标名冲突、数据流没有模板匹配时在写入前报错）、备份引擎的备份 / 下载 / 还原校验 / 按对象的预检 / 映射校验 / 改名还原 / 按原名还原。
 - 本机实测通过：Elasticsearch 8.17.4（关闭安全；开启安全 + TLS 按 CA 指纹校验）、7.17.28、9.5.7；OpenSearch 2.19.8（关闭安全插件；开启安全插件 + 自签名证书，测账号）。
 - CI：`.github/workflows/build.yml` 的 `es-test` 任务用容器起 Elasticsearch 8.19（开启安全，按 CA 指纹校验证书）、8.19、9.5、7.17 与 OpenSearch 2（关闭安全插件），跑上述测试；Docker 镜像与发布任务等它通过。
 
@@ -394,6 +417,7 @@ registerDriverUI(driverId: string, ui: DriverUI); driverUI(driverId); driverStru
 - 超过 2^53 的整数在网页表格里显示与编辑会丢精度（浏览器 JSON 解析的限制，Kibana 相同）；导出、备份、控制台原始 JSON 不受影响。
 - Kibana 控制台变量 `${…}`、`GET _search?pretty` 之外的输出格式化选项不支持。
 - 备份跨索引不是同一时刻的快照；数据流还原后后备索引的划分与原来不同；搜索慢日志只能看设置，日志本身在节点的日志文件里。
+- 还原总是整包还原，不能只挑其中几个对象；不想覆盖的索引、数据流、别名可以改名还原成副本，模板只能按原名覆盖。数据流上的别名（ES 7.14 起）不备份。
 - OpenSearch 没有 API Key；OpenSearch 的安全插件需要管理员证书或 `security_rest_api_access` 角色才能管理账号。
 - 表格浏览的 PIT 游标保活 5 分钟：超过 5 分钟不翻页要从第一页重新查询；用户离开后 PIT 由服务器到期回收（最多多占 5 分钟）。
 - 模板节点的「复制名称」复制的是带前缀的引用（`_index_template/<名>`）。

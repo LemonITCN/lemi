@@ -85,10 +85,12 @@ internal static class BackupDrivers
     };
 
     /// <summary>
-    /// 还原时能不能改库名（同网页版 canMap）：MySQL 的库、MongoDB 的库、Redis 的逻辑库号能改；PostgreSQL 的模式只有自研导入器能改，
-    /// psql 还原 pg_dump 的备份时不能；SQLite、Elasticsearch 不能
+    /// 还原时能不能改名的内置规则（同网页版 canMap 的退路；服务端 /methods 的 restore_methods 带了 rename 时以它为准）：
+    /// MySQL 的库、MongoDB 的库、Redis 的逻辑库号、Elasticsearch 的索引 / 数据流 / 别名能改；PostgreSQL 的模式只有自研导入器能改，
+    /// psql 还原 pg_dump 的备份时不能；SQLite 不能
     /// </summary>
-    public static bool CanMap(string driver, string restoreMethod) => driver is "mysql" or "mongodb" or "redis" || driver == "postgres" && restoreMethod == "lemi";
+    public static bool CanMap(string driver, string restoreMethod) =>
+        driver is "mysql" or "mongodb" or "redis" or "elasticsearch" || driver == "postgres" && restoreMethod == "lemi";
 
     /// <summary>预检按库列出（库、模式、逻辑库，确认时输入库名）；SQLite、Elasticsearch 按整个连接（确认时输入连接名）</summary>
     public static bool PerDatabase(string driver) => driver is "mysql" or "postgres" or "mongodb" or "redis";
@@ -100,15 +102,6 @@ internal static class BackupDrivers
         "postgres" => L.T("backup.restore.mappingHelpPg"),
         "redis" => L.T("win.backup.restore.mappingHelpRedis"),
         _ => L.T("backup.restore.mappingHelp"),
-    };
-
-    /// <summary>不能改名时的说明：按原名还原、会替换或覆盖什么</summary>
-    public static string NoMapHint(string driver) => driver switch
-    {
-        "sqlite" => L.T("backup.restore.sqliteReplace"),
-        "postgres" => L.T("win.backup.restore.psqlNoMap"),
-        "elasticsearch" => L.T("win.backup.restore.esReplace"),
-        _ => L.T("win.backup.restore.noMap"),
     };
 
     /// <summary>
@@ -176,4 +169,63 @@ internal sealed class BackupVerifyConns
         items.AddRange(cands.Select(c => (c.Id, c.Name)));
         return items;
     }
+}
+
+/// <summary>
+/// Elasticsearch 还原向导用的对象清单（同网页版 esrestore.ts，docs/drivers/elasticsearch.md §11.3）：备份清单里库 _ 是索引，
+/// _data_stream、_alias、_component_template、_index_template、_template 各是一类对象。索引、数据流、别名可以改名（映射的键是
+/// 备份里的名称），模板按原名还原，预检条目里写成 _&lt;类型&gt;/&lt;名称&gt;
+/// </summary>
+internal static class BackupEsRestore
+{
+    /// <summary>备份里的一个对象：类型（index / data_stream / alias / component_template / index_template / template）、名称、文档数</summary>
+    public sealed record Obj(string Kind, string Name, double Docs);
+
+    private static readonly Dictionary<string, string> DbKind = new(StringComparer.Ordinal)
+    {
+        ["_"] = "index", ["_data_stream"] = "data_stream", ["_alias"] = "alias",
+        ["_component_template"] = "component_template", ["_index_template"] = "index_template", ["_template"] = "template",
+    };
+
+    private static readonly string[] Mappable = { "index", "data_stream", "alias" };
+    private static readonly Regex TemplateKey = new(@"^_(component_template|index_template|template)/([\s\S]*)$");
+
+    /// <summary>备份清单里能改名的对象，按索引、数据流、别名排列（早期的清单只有库 _，数据流也当索引）；同名只取第一个</summary>
+    public static List<Obj> MappableObjects(JObj? manifest)
+    {
+        var outList = new List<Obj>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var dbs = manifest?.ArrOrEmpty("databases").Objs().ToList() ?? new List<JObj>();
+        foreach (var kind in Mappable)
+            foreach (var d in dbs)
+            {
+                if (!DbKind.TryGetValue(d.Str("Name"), out var k) || k != kind) continue;
+                foreach (var t in d.ArrOrEmpty("Tables").Objs())
+                {
+                    if (t["Name"] is not string name || !seen.Add(name)) continue;
+                    outList.Add(new Obj(kind, name, t.Num("Rows")));
+                }
+            }
+        return outList;
+    }
+
+    /// <summary>预检条目里的对象：模板写成 _&lt;类型&gt;/&lt;名称&gt;；其他按清单里的类型（找不到的当索引，例如改名后的目标名）</summary>
+    public static (string Kind, string Name) ItemOf(string key, IReadOnlyDictionary<string, string> kinds)
+    {
+        var m = TemplateKey.Match(key);
+        if (m.Success) return (m.Groups[1].Value, m.Groups[2].Value);
+        return (kinds.TryGetValue(key, out var k) ? k : "index", key);
+    }
+
+    /// <summary>类型标签的文字（同网页版 esKindLabel）</summary>
+    public static string KindLabel(string kind) => kind switch
+    {
+        "index" => L.T("es.st.kind.index"),
+        "data_stream" => L.T("es.st.kind.datastream"),
+        "alias" => L.T("es.st.kind.alias"),
+        "component_template" => L.T("es.template.component_template"),
+        "index_template" => L.T("es.template.index_template"),
+        "template" => L.T("es.template.legacy_template"),
+        _ => kind,
+    };
 }

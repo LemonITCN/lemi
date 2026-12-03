@@ -69,10 +69,13 @@ final class NavNode: TreeNode {
     var objectType: String { ref["type"].string ?? kind }
     /// 下一页游标（Redis 键、超大库）
     var nextCursor = ""
+    /// 取下一层时带给服务端的名称过滤（非关系库，例如 Redis 的键模式）；与过滤框不同时展开着的会重新取
+    var navFilter = ""
 
     /// 显示的名称：分组文件夹按 group 取本地化名称（同网页版 lib/nav.ts groupKey），其余用 name。
     var label: String {
         let g = node["group"].str
+        if let conn = conn, let l = DriverUIRegistry.label(conn.driver, node) { return l }
         guard kind == "folder", !g.isEmpty else { return title }
         let k = NavNode.legacyGroups.contains(g) ? "explorer." + g : "explorer.group." + g
         return L10n.has(k) ? tr(k) : title

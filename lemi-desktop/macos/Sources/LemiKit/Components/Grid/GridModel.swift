@@ -13,6 +13,8 @@ public final class GridModel {
     private var undoStack: [(r: Int, c: Int, prev: JSON?, addedRow: Bool)] = []
 
     public static let defaultValue: JSON = ["$default": true]
+    /// 文档里没有这个字段（文档类结果的空格子、「删除字段」）
+    public static let noneValue: JSON = ["$none": true]
 
     public init() {}
 
@@ -91,10 +93,11 @@ public final class GridModel {
 
     /// 新增一行（可复制某行的非键列），返回新行号。
     @discardableResult
-    public func addRow(copyFrom: Int? = nil, keyCols: [String] = []) -> Int {
+    /// blank 是新行里没填的格子：关系库为 {"$default": true}（插入时不写该列），文档类结果为 {"$none": true}（没有这个字段）。
+    public func addRow(copyFrom: Int? = nil, keyCols: [String] = [], blank: JSON = GridModel.defaultValue) -> Int {
         let row: [JSON] = columns.enumerated().map { (c, col) in
             if let src = copyFrom, !keyCols.contains(col.fieldName) { return value(src, c) }
-            return GridModel.defaultValue
+            return blank
         }
         added.append(row)
         return total - 1

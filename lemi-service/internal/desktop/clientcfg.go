@@ -3,7 +3,6 @@ package desktop
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
 	"os"
 	"strings"
@@ -79,7 +78,7 @@ func loadClientConfig(path string) (*clientConfig, error) {
 	if err := json.Unmarshal(b, &f); err != nil {
 		// 文件坏了：留一份备份，从默认值开始（不能因为设置文件坏了就打不开客户端）
 		_ = os.Rename(path, path+".broken")
-		return c, fmt.Errorf("client.json 格式错误，已改名为 client.json.broken 并使用默认设置：%w", err)
+		return c, Tf("client.json 格式错误，已改名为 client.json.broken 并使用默认设置：%v", err)
 	}
 	merged := defaultSettings()
 	mergeSettings(merged, f.Settings)
@@ -97,6 +96,14 @@ func (c *clientConfig) saveLocked() error {
 		return err
 	}
 	return writeFileAtomic(c.path, b, 0o600)
+}
+
+// settingString 读一个顶层的字符串设置（不复制整份设置），不是字符串时为空。
+func (c *clientConfig) settingString(key string) string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s, _ := c.f.Settings[key].(string)
+	return s
 }
 
 // settingBool 读一个顶层的布尔设置（不复制整份设置），不是布尔值时用 def。

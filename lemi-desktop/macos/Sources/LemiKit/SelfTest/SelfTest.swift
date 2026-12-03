@@ -220,12 +220,24 @@ enum SelfTest {
         await settle(1200)
         _ = snapshot(content, "14b-tasks-settings")
 
+        // 四种新库的专属界面：示例库是 SQLite，用构造的数据离屏出图
+        await PostgresUI.selfTest(content, server: local.id, ws: ws)
+        await MongoUI.selfTest(content, server: local.id, ws: ws)
+        await RedisUI.selfTest(content, server: local.id, ws: ws)
+        await ESUI.selfTest(content, server: local.id, ws: ws)
+        // 非关系库的导入导出对话框（构造的数据）
+        await DataIOSelfTest.run(content, server: local.id, ws: ws)
+        // 表格页的文档模型（MongoDB 集合、Elasticsearch 索引）：构造的查询结果，不连服务端
+        await TableTab.selfTestDocModels(server: local.id, ws: ws)
+
         // 账号与权限：MySQL 授权表单（示例库是 SQLite，没有账号能力，只画对话框，不预览不执行）
         let my = Conn(["id": "selftest-mysql", "name": "MySQL", "driver": "mysql", "access": "manage"])
         if let grant = DbUsers.mysqlInfo()["ops"].arrayValue.first(where: { $0["id"].str == "grant" }) {
             await sheetSnapshot(AccountOpSheet(server: local.id, conn: my, op: grant, keyParams: ["user": "report", "host": "%"], legacy: true, canExec: true) { _ in },
                                 size: NSSize(width: 600, height: 560), name: "13-dbusers-grant", wait: 400)
         }
+        // 运行 SQL 文件（示例 SQLite 连接，没有目标库下拉）
+        await sheetSnapshot(RunSQLFileDialog(server: local.id, workspace: ws, conn: c, db: "main"), size: NSSize(width: 600, height: 470), name: "15-run-sql-file", wait: 400)
 
         // 深色模式：先切外观再让运行循环转几圈（控件在外观变化后的下一轮才重画），再取图
         content.appearance = NSAppearance(named: .darkAqua)
@@ -275,31 +287,72 @@ enum SelfTest {
         await sheetSnapshot(PlanEditorSheet(server: server, workspace: ws, plan: plan, connection: c.id, targets: targets) {}, size: NSSize(width: 760, height: 1000), name: "11e-backup-plan")
         if let run = try? await API.get(server, base + "/runs/\(runID)") {
             await sheetSnapshot(RestoreWizardSheet(server: server, workspace: ws, run: run, targets: targets) {}, size: NSSize(width: 640, height: 420), name: "11f-backup-restore")
+            // Elasticsearch：按对象的名称映射（索引、数据流、别名可改名，模板只列名称）与按对象的预检（构造的备份记录，不连服务端）
+            let esConn = Conn(["id": "selftest-es", "workspace_id": JSON(ws), "name": "日志集群", "driver": "elasticsearch", "access": "manage", "env": "prod"])
+            var esRun = run
+            esRun["driver"] = "elasticsearch"
+            esRun["method"] = "lemi"
+            esRun["connection_id"] = JSON(esConn.id)
+            esRun["connection_name"] = JSON(esConn.name)
+            esRun["databases"] = ["_", "_data_stream", "_alias", "_index_template", "_component_template"]
+            esRun["manifest"] = ["databases": [
+                ["Name": "_", "Tables": [["Name": "orders-2026.11", "Rows": 182340], ["Name": "orders-2026.12", "Rows": 20411], ["Name": "customers", "Rows": 9812],
+                                         ["Name": "products", "Rows": 1260], ["Name": "inventory-snapshots", "Rows": 48211]]],
+                ["Name": "_data_stream", "Tables": [["Name": "logs-app-default", "Rows": 1204331], ["Name": "metrics-api-default", "Rows": 380112]]],
+                ["Name": "_alias", "Tables": [["Name": "orders", "Rows": 0], ["Name": "orders-write", "Rows": 0]]],
+                ["Name": "_index_template", "Tables": [["Name": "orders-tpl", "Rows": 0], ["Name": "logs-app", "Rows": 0]]],
+                ["Name": "_component_template", "Tables": [["Name": "orders-mappings", "Rows": 0]]],
+            ]]
+            let esWiz = RestoreWizardSheet(server: server, workspace: ws, run: esRun, targets: targets) {}
+            await sheetSnapshot(esWiz, size: NSSize(width: 640, height: 520), name: "11i-backup-restore-es") {
+                esWiz.selfTestSetup(conn: esConn, mapping: ["orders-2026.11": "orders-2026.11-restored", "logs-app-default": "logs-app-restored"])
+            }
+            func item(_ src: String, _ target: String, exists: Bool, docs: Int = 0) -> JSON {
+                ["source": JSON(src), "target": JSON(target), "exists": JSON(exists), "tables": JSON(docs), "need_confirm": JSON(exists), "confirm_text": exists ? JSON(esConn.name) : ""]
+            }
+            let esPre = RestoreWizardSheet(server: server, workspace: ws, run: esRun, targets: targets) {}
+            await sheetSnapshot(esPre, size: NSSize(width: 640, height: 520), name: "11j-backup-restore-es-precheck") {
+                esPre.selfTestSetup(conn: esConn, mapping: ["orders-2026.11": "orders-2026.11-restored", "logs-app-default": "logs-app-restored"])
+                esPre.selfTestPrecheck([
+                    item("orders-2026.11", "orders-2026.11-restored", exists: false), item("orders-2026.12", "orders-2026.12", exists: true, docs: 20411),
+                    item("customers", "customers", exists: true, docs: 9790), item("products", "products", exists: false),
+                    item("inventory-snapshots", "inventory-snapshots", exists: false), item("logs-app-default", "logs-app-restored", exists: false),
+                    item("metrics-api-default", "metrics-api-default", exists: false), item("orders", "orders", exists: true),
+                    item("orders-write", "orders-write", exists: false), item("_component_template/orders-mappings", "_component_template/orders-mappings", exists: false),
+                    item("_index_template/orders-tpl", "_index_template/orders-tpl", exists: true), item("_index_template/logs-app", "_index_template/logs-app", exists: false),
+                ])
+            }
         }
         // 编辑一个 SFTP 目标的样子（密码已设置：占位提示保持不变 + 清除）
         let kinds = (try? await API.get(server, base + "/kinds"))?["kinds"].arrayValue ?? []
         let sftp: JSON = ["id": "selftest", "kind": "sftp", "name": "NAS（SFTP）", "secrets_set": ["password"],
                           "config": ["host": "nas.example.com", "port": 22, "username": "backup", "path": "/volume1/lemi"]]
         await sheetSnapshot(TargetEditorSheet(server: server, workspace: ws, target: sftp, kinds: kinds) {}, size: NSSize(width: 640, height: 600), name: "11g-backup-target")
-        // 百度网盘授权二维码（白底、按格放大）
-        if let img = TargetEditorSheet.qrImage("https://openapi.baidu.com/device?code=selftest", size: 168) {
-            let iv = NSImageView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
-            iv.image = img
-            let box = ColorView(color: .windowBackgroundColor)
-            box.frame = iv.frame
-            box.addSubview(iv)
-            _ = snapshot(box, "11h-backup-qr")
+        // 百度网盘授权二维码：核心 qr.encode 给位图，界面按格画
+        if let q = try? await Core.shared.call("qr.encode", ["text": "https://openapi.baidu.com/device?code=selftest"]) {
+            let v = QRView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
+            v.set(q)
+            _ = snapshot(v, "11h-backup-qr")
+        } else {
+            record("11h-backup-qr", ok: false, error: "qr.encode 不可用")
         }
     }
 
     /// 对话框离屏取图：放进一个从不上屏的窗口，等异步加载，再取内容视图
-    static func sheetSnapshot(_ vc: NSViewController, size: NSSize, name: String, wait ms: UInt64 = 1500) async {
+    /// setup 在内容加载后、取图前调用（例如加一行、改条件）；dark 时用深色外观
+    static func sheetSnapshot(_ vc: NSViewController, size: NSSize, name: String, wait ms: UInt64 = 1500, dark: Bool = false,
+                              setup: (() -> Void)? = nil) async {
         let win = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: true)
         win.isReleasedWhenClosed = false
+        if dark { win.appearance = NSAppearance(named: .darkAqua) }
         win.contentViewController = vc
         win.setContentSize(size)
         await settle(ms)
-        if let v = win.contentView { _ = snapshot(v, name) }
+        if let setup {
+            setup()
+            await settle(600)
+        }
+        if let v = win.contentView { _ = snapshot(v, name, dark: dark) }
         win.contentViewController = nil
     }
 

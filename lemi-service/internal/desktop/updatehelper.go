@@ -6,7 +6,6 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -51,7 +50,7 @@ func (p *pidList) String() string {
 func (p *pidList) Set(v string) error {
 	n, err := strconv.Atoi(v)
 	if err != nil || n <= 0 {
-		return fmt.Errorf("进程号不正确：%s", v)
+		return Tf("进程号不正确：%s", v)
 	}
 	*p = append(*p, n)
 	return nil
@@ -89,15 +88,15 @@ func parseHelperArgs(args []string) (*updateHelper, error) {
 		return nil, err
 	}
 	if fs.NArg() > 0 || h.data == "" || h.kind == "" || h.pkg == "" || h.sum == "" || h.ver == "" || h.target == "" {
-		return nil, errors.New("用法：lemi-core desktop-update --data <目录> --kind <安装方式> --package <安装包> --sha256 <哈希> --version <版本> --target <位置> [--wait-pid <进程号>]… [--relaunch <程序>]（由客户端的 update.apply 启动）")
+		return nil, Tf("用法：lemi-core desktop-update --data <目录> --kind <安装方式> --package <安装包> --sha256 <哈希> --version <版本> --target <位置> [--wait-pid <进程号>]… [--relaunch <程序>]（由客户端的 update.apply 启动）")
 	}
 	for _, p := range []string{h.data, h.pkg, h.target} {
 		if !filepath.IsAbs(p) {
-			return nil, fmt.Errorf("路径必须是绝对路径：%s", p)
+			return nil, Tf("路径必须是绝对路径：%s", p)
 		}
 	}
 	if h.relaunch != "" && !filepath.IsAbs(h.relaunch) {
-		return nil, fmt.Errorf("路径必须是绝对路径：%s", h.relaunch)
+		return nil, Tf("路径必须是绝对路径：%s", h.relaunch)
 	}
 	return h, nil
 }
@@ -111,7 +110,7 @@ func (h *updateHelper) run() error {
 	lock := flock.New(filepath.Join(dir, updateLockName))
 	if ok, err := lock.TryLock(); err != nil || !ok {
 		h.logf("另一个替换程序正在运行，这一个退出")
-		return errors.New("另一个替换程序正在运行")
+		return Tf("另一个替换程序正在运行")
 	}
 	defer func() { _ = lock.Unlock() }()
 	h.logf("替换程序启动：%s → %s，安装方式 %s，位置 %s", version.Version, h.ver, h.kind, h.target)
@@ -175,7 +174,7 @@ func (h *updateHelper) waitPIDs(deadline time.Time) error {
 			continue
 		}
 		if !waitProcessExit(pid, deadline) {
-			return fmt.Errorf("等 Lemi 退出超时（进程 %d 还在运行），没有安装", pid)
+			return Tf("等 Lemi 退出超时（进程 %d 还在运行），没有安装", pid)
 		}
 	}
 	return nil
@@ -185,7 +184,7 @@ func (h *updateHelper) waitPIDs(deadline time.Time) error {
 func (h *updateHelper) record(err error) {
 	r := updateResult{OK: err == nil, From: version.Version, To: h.ver, At: time.Now().UnixMilli()}
 	if err != nil {
-		r.Message = err.Error()
+		r.Message, r.MessageEn = text(err, langZH), text(err, "en")
 	}
 	b, _ := json.Marshal(r)
 	if werr := writeFileAtomic(filepath.Join(h.data, updateDirName, updateResultName), b, 0o600); werr != nil {
@@ -217,14 +216,14 @@ func realPath(p string) string {
 
 func (h *updateHelper) install() error {
 	if selfupdate.Compare(h.ver, version.Version) <= 0 {
-		return fmt.Errorf("不接受降级或重复安装（当前 %s，安装包 %s）", version.Version, h.ver)
+		return Tf("不接受降级或重复安装（当前 %s，安装包 %s）", version.Version, h.ver)
 	}
 	got, _, err := sha256File(h.pkg)
 	if err != nil {
-		return fmt.Errorf("读取安装包失败：%w", err)
+		return Tf("读取安装包失败：%v", err)
 	}
 	if !strings.EqualFold(got, h.sum) {
-		return errors.New("安装包的 SHA-256 与核心校验过的不一致（文件被改动过），拒绝安装")
+		return Tf("安装包的 SHA-256 与核心校验过的不一致（文件被改动过），拒绝安装")
 	}
 	switch h.kind {
 	case installAppBundle:
@@ -236,7 +235,7 @@ func (h *updateHelper) install() error {
 	case installTarball:
 		return h.replaceDir(false)
 	}
-	return fmt.Errorf("替换程序不支持安装方式 %s", h.kind)
+	return Tf("替换程序不支持安装方式 %s", h.kind)
 }
 
 // installerArgs 静默运行安装程序（Inno Setup，lemi-desktop/windows/installer/Lemi.iss）的参数：不显示界面与提示框、
@@ -254,7 +253,7 @@ func (h *updateHelper) replaceDir(isZip bool) error {
 	parent := filepath.Dir(h.target)
 	stage, err := os.MkdirTemp(parent, ".Lemi-update-")
 	if err != nil {
-		return fmt.Errorf("没有权限写入 %s：%w", parent, err)
+		return Tf("没有权限写入 %s：%v", parent, err)
 	}
 	keep := false
 	defer func() {
@@ -272,7 +271,7 @@ func (h *updateHelper) replaceDir(isZip bool) error {
 	for _, name := range []string{ui, core} {
 		st, err := os.Lstat(filepath.Join(root, name))
 		if err != nil || !st.Mode().IsRegular() {
-			return fmt.Errorf("安装包里没有 %s", name)
+			return Tf("安装包里没有 %s", name)
 		}
 	}
 	if err := checkCoreVersion(filepath.Join(root, core), h.ver); err != nil {
@@ -295,13 +294,13 @@ func swapIn(newPath, target string) (stranded string, err error) {
 	}
 	old := newPath + ".old"
 	if err := os.Rename(target, old); err != nil {
-		return "", fmt.Errorf("移开旧程序失败（旧程序没有改动）：%w", err)
+		return "", Tf("移开旧程序失败（旧程序没有改动）：%v", err)
 	}
 	if err := os.Rename(newPath, target); err != nil {
 		if rerr := os.Rename(old, target); rerr != nil {
-			return old, fmt.Errorf("放入新程序失败：%v；改回旧程序也失败：%v", err, rerr)
+			return old, Tf("放入新程序失败：%v；改回旧程序也失败：%v", err, rerr)
 		}
-		return "", fmt.Errorf("放入新程序失败（已改回旧程序）：%w", err)
+		return "", Tf("放入新程序失败（已改回旧程序）：%v", err)
 	}
 	return "", nil
 }
@@ -334,12 +333,12 @@ func checkCoreVersion(core, want string) error {
 	hideConsole(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("新版本的核心无法在这台电脑上运行：%v", err)
+		return Tf("新版本的核心无法在这台电脑上运行：%v", err)
 	}
 	line := strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0])
 	f := strings.Fields(line)
 	if len(f) < 2 || f[0] != "lemi" || strings.TrimPrefix(f[1], "v") != strings.TrimPrefix(want, "v") {
-		return fmt.Errorf("新版本的核心报告的版本与 %s 不符：%s", want, line)
+		return Tf("新版本的核心报告的版本与 %s 不符：%s", want, line)
 	}
 	return nil
 }
@@ -363,26 +362,26 @@ func extractArchive(pkg string, isZip bool, dest string) error {
 			return "", false, nil
 		}
 		if path.IsAbs(n) || n == ".." || strings.HasPrefix(n, "../") || strings.ContainsAny(n, ":\x00") {
-			return "", false, fmt.Errorf("安装包里有不安全的路径：%s", name)
+			return "", false, Tf("安装包里有不安全的路径：%s", name)
 		}
 		return filepath.Join(dest, filepath.FromSlash(n)), true, nil
 	}
 	write := func(p string, r io.Reader, mode os.FileMode) error {
 		files++
 		if files > maxUnpackFiles {
-			return errors.New("安装包里的文件太多")
+			return Tf("安装包里的文件太多")
 		}
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			return err
 		}
 		f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
 		if err != nil {
-			return fmt.Errorf("解压失败：%w", err)
+			return Tf("解压失败：%v", err)
 		}
 		n, err := io.Copy(f, io.LimitReader(r, maxUnpackSize-total+1))
 		total += n
 		if err == nil && total > maxUnpackSize {
-			err = errors.New("安装包解压后超过大小上限")
+			err = Tf("安装包解压后超过大小上限")
 		}
 		if cerr := f.Close(); err == nil {
 			err = cerr
@@ -399,7 +398,7 @@ func extractArchive(pkg string, isZip bool, dest string) error {
 	if isZip {
 		zr, err := zip.OpenReader(pkg)
 		if err != nil {
-			return fmt.Errorf("安装包不是有效的 zip：%w", err)
+			return Tf("安装包不是有效的 zip：%v", err)
 		}
 		defer zr.Close()
 		for _, f := range zr.File {
@@ -419,7 +418,7 @@ func extractArchive(pkg string, isZip bool, dest string) error {
 			case mode.IsRegular():
 				rc, err := f.Open()
 				if err != nil {
-					return fmt.Errorf("安装包已损坏：%w", err)
+					return Tf("安装包已损坏：%v", err)
 				}
 				m := perm(mode)
 				if mode.Perm() == 0 {
@@ -431,7 +430,7 @@ func extractArchive(pkg string, isZip bool, dest string) error {
 					return err
 				}
 			default:
-				return fmt.Errorf("安装包里有不支持的文件类型：%s", f.Name)
+				return Tf("安装包里有不支持的文件类型：%s", f.Name)
 			}
 		}
 		return nil
@@ -443,7 +442,7 @@ func extractArchive(pkg string, isZip bool, dest string) error {
 	defer fh.Close()
 	gz, err := gzip.NewReader(fh)
 	if err != nil {
-		return fmt.Errorf("安装包不是有效的 tar.gz：%w", err)
+		return Tf("安装包不是有效的 tar.gz：%v", err)
 	}
 	defer gz.Close()
 	tr := tar.NewReader(gz)
@@ -453,7 +452,7 @@ func extractArchive(pkg string, isZip bool, dest string) error {
 			return nil
 		}
 		if err != nil {
-			return fmt.Errorf("安装包不是有效的 tar.gz：%w", err)
+			return Tf("安装包不是有效的 tar.gz：%v", err)
 		}
 		p, ok, err := target(hd.Name)
 		if err != nil {
@@ -473,7 +472,7 @@ func extractArchive(pkg string, isZip bool, dest string) error {
 			}
 		case tar.TypeXGlobalHeader:
 		default:
-			return fmt.Errorf("安装包里有不支持的文件类型：%s", hd.Name)
+			return Tf("安装包里有不支持的文件类型：%s", hd.Name)
 		}
 	}
 }

@@ -5,19 +5,24 @@ import (
 	"strings"
 )
 
-// Redis 命令行：一行一条命令（引号与转义同 redis-cli；行尾单独的 \ 续行到下一行），
-// 以 # 开头的行是注释（redis-cli 不认注释，这是 Lemi 控制台的约定，执行时跳过）。
+// Redis 命令行（docs/drivers/redis.md §6.1、§6.2，与服务端 internal/driver/redis/rsyntax、网页版 syntax.ts 同一规则，
+// 共用用例 testdata/split_cases.json）：一行一条命令，空行跳过；命令开头的 # 到行尾是注释（redis-cli 不认注释，
+// 这是 Lemi 控制台的约定，执行时跳过）；引号里的换行不切断命令（双引号里反斜杠转义下一个字节，单引号里只有 \' 是转义）；
+// 引号外「反斜杠 + 换行」续行。参数按 redis-cli（sdssplitargs）的规则拆：引号可以从参数中间开始，
+// 闭合引号后面必须是空白，引号没闭合或闭合引号后面不是空白时执行会报错。
 
 type rarg struct {
 	s, e  int
-	quote byte // 0 / '"' / '\''
+	quote byte // 参数里的第一个引号：0 / '"' / '\''
 	open  bool // 引号没闭合
 }
 
 type redisStmt struct {
-	s, e  int
+	s, e  int // 与服务端切分一致（去掉末尾空白）
+	stop  int // 结束这条命令的换行（或文本末尾）：光标在 [s, stop] 里算这条命令
 	args  []rarg
-	conts []int // 续行符 \ 的位置
+	conts []int // 续行的反斜杠位置
+	bad   bool  // 按 redis-cli 规则解析会出错（引号没闭合、闭合引号后面不是空白），格式化时原样保留
 }
 
 type redisLine struct {
@@ -25,98 +30,171 @@ type redisLine struct {
 	stmts []redisStmt
 }
 
-// parseRedis 切出命令与注释。
+func isRedisSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v'
+}
+
+// redisContinuation i 处是不是续行（反斜杠后紧跟换行或 \r\n，不越过 e），是时返回续行的长度。
+func redisContinuation(src string, i, e int) int {
+	if i < e && src[i] == '\\' {
+		if i+1 < e && src[i+1] == '\n' {
+			return 2
+		}
+		if i+2 < e && src[i+1] == '\r' && src[i+2] == '\n' {
+			return 3
+		}
+	}
+	return 0
+}
+
+// parseRedis 切出命令与注释：命令的范围是服务端 rsyntax.Split 的逐字节移植，参数见 redisArgs。
 func parseRedis(src string) redisLine {
 	var out redisLine
 	n := len(src)
-	var cur *redisStmt
-	lineStart := 0
-	for lineStart <= n {
-		lineEnd := strings.IndexByte(src[lineStart:], '\n')
-		if lineEnd < 0 {
-			lineEnd = n
-		} else {
-			lineEnd += lineStart
-		}
-		i := lineStart
-		for i < lineEnd && (src[i] == ' ' || src[i] == '\t' || src[i] == '\r') {
+	i := 0
+	for i < n {
+		for i < n && isRedisSpace(src[i]) {
 			i++
 		}
-		if cur == nil && i < lineEnd && src[i] == '#' {
-			e := lineEnd
-			for e > i && (src[e-1] == '\r' || src[e-1] == ' ' || src[e-1] == '\t') {
+		if i >= n {
+			break
+		}
+		if src[i] == '#' {
+			s := i
+			for i < n && src[i] != '\n' {
+				i++
+			}
+			e := i
+			for e > s && isRedisSpace(src[e-1]) {
 				e--
 			}
-			out.cmts = append(out.cmts, span{i, e})
-			lineStart = lineEnd + 1
+			out.cmts = append(out.cmts, span{s, e})
 			continue
 		}
-		cont := false
-		for i < lineEnd {
+		start := i
+		var quote byte
+		for i < n {
 			c := src[i]
-			if c == ' ' || c == '\t' || c == '\r' {
+			if quote == '"' {
+				if c == '\\' && i+1 < n {
+					i += 2
+					continue
+				}
+				if c == '"' {
+					quote = 0
+				}
 				i++
 				continue
 			}
-			// 行尾单独的 \：续行
-			if c == '\\' {
-				j := i + 1
-				for j < lineEnd && (src[j] == ' ' || src[j] == '\t' || src[j] == '\r') {
-					j++
+			if quote == '\'' {
+				if c == '\\' && i+1 < n && src[i+1] == '\'' {
+					i += 2
+					continue
 				}
-				if j == lineEnd && lineEnd < n {
-					if cur != nil {
-						cur.conts = append(cur.conts, i)
-					}
-					cont = true
-					i = lineEnd
-					break
+				if c == '\'' {
+					quote = 0
 				}
+				i++
+				continue
 			}
-			a := rarg{s: i}
 			if c == '"' || c == '\'' {
-				a.quote = c
-				j := i + 1
-				closed := false
-				for j < lineEnd {
-					if src[j] == '\\' && j+1 < lineEnd {
-						j += 2
-						continue
-					}
-					if src[j] == c {
-						closed = true
-						j++
-						break
-					}
-					j++
-				}
-				a.e = j
-				a.open = !closed
-				i = j
-			} else {
-				j := i
-				for j < lineEnd && src[j] != ' ' && src[j] != '\t' && src[j] != '\r' {
-					j++
-				}
-				a.e = j
-				i = j
+				quote = c
+				i++
+				continue
 			}
-			if cur == nil {
-				out.stmts = append(out.stmts, redisStmt{s: a.s})
-				cur = &out.stmts[len(out.stmts)-1]
+			if k := redisContinuation(src, i, n); k > 0 {
+				i += k
+				continue
 			}
-			cur.args = append(cur.args, a)
-			cur.e = a.e
+			if c == '\n' {
+				break
+			}
+			i++
 		}
-		if !cont && cur != nil {
-			cur = nil
+		end := i
+		for end > start && isRedisSpace(src[end-1]) {
+			end--
 		}
-		if lineEnd >= n {
-			break
-		}
-		lineStart = lineEnd + 1
+		st := redisStmt{s: start, e: end, stop: i}
+		st.args, st.conts, st.bad = redisArgs(src, start, end)
+		out.stmts = append(out.stmts, st)
 	}
 	return out
+}
+
+// redisArgs 按 redis-cli 的规则（服务端 rsyntax.Parse）拆 [s, e) 里的参数，记下每个参数的原文范围（含引号）。
+// 出错时不中断：没闭合的引号一直到 e，闭合引号后面紧跟的字符并入同一个参数，bad 为真。
+func redisArgs(src string, s, e int) (args []rarg, conts []int, bad bool) {
+	i := s
+	for {
+		for i < e {
+			if isRedisSpace(src[i]) {
+				i++
+				continue
+			}
+			if k := redisContinuation(src, i, e); k > 0 {
+				conts = append(conts, i)
+				i += k
+				continue
+			}
+			break
+		}
+		if i >= e {
+			return args, conts, bad
+		}
+		a := rarg{s: i}
+		var q byte
+		for i < e {
+			c := src[i]
+			if q == '"' {
+				if c == '\\' && i+1 < e {
+					i += 2
+					continue
+				}
+				i++
+				if c == '"' {
+					q = 0
+					if i < e && !isRedisSpace(src[i]) && redisContinuation(src, i, e) == 0 {
+						bad = true
+						continue
+					}
+					break
+				}
+				continue
+			}
+			if q == '\'' {
+				if c == '\\' && i+1 < e && src[i+1] == '\'' {
+					i += 2
+					continue
+				}
+				i++
+				if c == '\'' {
+					q = 0
+					if i < e && !isRedisSpace(src[i]) && redisContinuation(src, i, e) == 0 {
+						bad = true
+						continue
+					}
+					break
+				}
+				continue
+			}
+			if isRedisSpace(c) || redisContinuation(src, i, e) > 0 {
+				break
+			}
+			if c == '"' || c == '\'' {
+				q = c
+				if a.quote == 0 {
+					a.quote = c
+				}
+			}
+			i++
+		}
+		if q != 0 {
+			a.open, bad = true, true
+		}
+		a.e = i
+		args = append(args, a)
+	}
 }
 
 func redisSpans(src string) []span {
@@ -215,8 +293,8 @@ func sortRtoks(t []rtok) {
 	sort.SliceStable(t, func(i, j int) bool { return t[i].s < t[j].s })
 }
 
-// formatRedis：每条命令排成一行、参数之间一个空格，命令名按大小写选项（参数原样，选项词不改，避免改到值）；
-// 注释行保留；连续空行合成一个。
+// formatRedis：每条命令排成一行、参数之间一个空格（续行合成一行；引号里的换行是值的一部分，原样），
+// 命令名按大小写选项（参数原样，选项词不改，避免改到值）；解析会出错的命令原样；注释行保留；连续空行合成一个。
 func formatRedis(src string, o FormatOptions) string {
 	p := parseRedis(src)
 	type item struct {
@@ -228,6 +306,10 @@ func formatRedis(src string, o FormatOptions) string {
 		items = append(items, item{c.s, c.e, src[c.s:c.e]})
 	}
 	for _, st := range p.stmts {
+		if st.bad {
+			items = append(items, item{st.s, st.e, src[st.s:st.e]})
+			continue
+		}
 		_, n := redisCommandOf(src, st)
 		parts := make([]string, len(st.args))
 		for i, a := range st.args {
@@ -260,18 +342,20 @@ func formatRedis(src string, o FormatOptions) string {
 }
 
 // redisAt 找光标所在的命令与参数位置：argIdx 为正在输入的参数下标（0 为命令名）；inArg 为真时光标在该参数里。
-func redisAt(src string, pos int) (st redisStmt, argIdx int, inArg bool, found bool) {
-	p := parseRedis(src)
-	// 光标所在行的起止
-	ls := strings.LastIndexByte(src[:pos], '\n') + 1
+// 光标在命令里、命令末尾同一行的空白里或续行之后都算这条命令；在结束命令的换行之后是新命令。
+func redisAt(src string, p redisLine, pos int) (st redisStmt, argIdx int, inArg bool, found bool) {
 	for _, s := range p.stmts {
-		if s.s <= pos && (pos <= s.e || ls <= s.e) {
+		if s.s <= pos && pos <= s.stop {
 			st, found = s, true
 		}
 	}
 	if !found {
 		// 空行或行尾之后：新命令
-		return redisStmt{s: pos, e: pos}, 0, false, false
+		return redisStmt{s: pos, e: pos, stop: pos}, 0, false, false
+	}
+	if pos > st.e {
+		// 光标在末尾空白或续行之后：按到光标为止的文本拆参数（行尾的反斜杠后面已经换行，是续行而不是参数）
+		st.args, st.conts, _ = redisArgs(src, st.s, pos)
 	}
 	argIdx = len(st.args)
 	for i, a := range st.args {
@@ -289,7 +373,7 @@ func redisSignature(src string, pos int) Signature {
 	if pos > len(src) {
 		pos = len(src)
 	}
-	st, idx, inArg, found := redisAt(src, pos)
+	st, idx, inArg, found := redisAt(src, parseRedis(src), pos)
 	if !found || len(st.args) == 0 || (idx == 0) || (idx == 1 && inArg && redisContainers[strings.ToUpper(argText(src, st.args[0]))]) {
 		return emptySignature()
 	}
@@ -327,15 +411,21 @@ func redisComplete(src string, pos int, schema map[string]any, explicit bool) co
 		pos = len(src)
 	}
 	r := compResult{from: pos, to: pos}
-	// 注释行里不补全
-	ls := strings.LastIndexByte(src[:pos], '\n') + 1
-	if strings.HasPrefix(strings.TrimLeft(src[ls:pos], " \t"), "#") {
-		return r
+	p := parseRedis(src)
+	// 注释行里不补全（续行或引号里以 # 开头的行不是注释）
+	for _, c := range p.cmts {
+		if c.s >= pos {
+			break
+		}
+		le := strings.IndexByte(src[c.s:], '\n')
+		if le < 0 || pos <= c.s+le {
+			return r
+		}
 	}
-	st, idx, inArg, found := redisAt(src, pos)
+	st, idx, inArg, found := redisAt(src, p, pos)
 	if inArg {
 		a := st.args[idx]
-		if a.quote != 0 {
+		if a.quote != 0 && src[a.s] == a.quote {
 			r.from = a.s + 1
 		} else {
 			r.from = a.s

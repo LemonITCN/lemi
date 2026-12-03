@@ -314,10 +314,10 @@ final class StatusBarView: ColorView {
         let svc = Store.shared.service
         if svc["enabled"].boolValue {
             let urls = svc["urls"].stringArray
-            service.stringValue = tr("mac.service.statusOn", ["addr": urls.first ?? svc["listen"].str])
+            service.stringValue = tr("client.service.status_on", ["addr": urls.first ?? svc["listen"].str])
             service.textColor = Palette.color("success")
         } else if !svc["error"].str.isEmpty {
-            service.stringValue = tr("mac.service.statusError")
+            service.stringValue = tr("client.service.status_error")
             service.toolTip = svc["error"].str
             service.textColor = Palette.color("danger")
         } else {
@@ -331,7 +331,7 @@ final class StatusBarView: ColorView {
             let pct = a.total > 0 ? " \(Int(a.done / a.total * 100))%" : ""
             parts.append(acts.count == 1 ? a.title + pct : tr("client.tray.tasks", n: acts.count))
         }
-        if ai > 0 { parts.append(tr("mac.status.aiRunning", n: ai)) }
+        if ai > 0 { parts.append(tr("client.status.ai_running", n: ai)) }
         tasks.stringValue = parts.joined(separator: " · ")
         if parts.isEmpty { taskSpin.stopAnimation(nil) } else { taskSpin.startAnimation(nil) }
         zoom.stringValue = abs(Theme.zoom - 1) > 0.01 ? "\(Int((Theme.zoom * 100).rounded()))%" : ""

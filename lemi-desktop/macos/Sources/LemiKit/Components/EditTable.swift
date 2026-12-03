@@ -80,7 +80,14 @@ final class EditTable: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
             p.font = Theme.smallFont
             p.isBordered = false
             for (val, label) in c.options() { p.addItem(withTitle: label); p.lastItem?.representedObject = val }
-            if let i = c.options().firstIndex(where: { $0.0 == v.str }) { p.selectItem(at: i) }
+            if let i = c.options().firstIndex(where: { $0.0 == v.str }) {
+                p.selectItem(at: i)
+            } else if !c.enabled(row) {
+                // 不可用且没有对应的值（例如非自增列的 identity 方式）：显示为空，不冒充第一项
+                p.addItem(withTitle: "")
+                p.lastItem?.representedObject = v.str
+                p.select(p.lastItem)
+            }
             p.isEnabled = c.enabled(row)
             p.tag = row
             p.identifier = .init(id)

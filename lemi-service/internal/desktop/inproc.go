@@ -2,7 +2,6 @@ package desktop
 
 import (
 	"crypto/tls"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -47,9 +46,9 @@ func (t *inprocTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 				// 处理器中途放弃（例如下载写到一半出错时 panic(http.ErrAbortHandler)）：让读的一方拿到错误，不当成正常结束
 				w.markReady(500)
 				if v == http.ErrAbortHandler {
-					_ = pw.CloseWithError(errors.New("服务端中断了响应"))
+					_ = pw.CloseWithError(Tf("服务端中断了响应"))
 				} else {
-					_ = pw.CloseWithError(fmt.Errorf("服务端处理崩溃：%v", v))
+					_ = pw.CloseWithError(Tf("服务端处理崩溃：%v", v))
 				}
 				return
 			}

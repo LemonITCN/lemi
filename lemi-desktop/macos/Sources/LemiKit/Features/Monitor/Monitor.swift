@@ -73,6 +73,19 @@ enum Monitor {
         }
     }
     static func numeric(_ kind: String) -> Bool { ["int", "bytes", "ms"].contains(kind) }
+
+    /// 指标单位对应引擎的数值格式（docs/desktop.md §8.5 lemi_format）
+    static func lemiFormat(_ d: JSON) -> String {
+        let rate = d["rate"].boolValue
+        switch d["unit"].str {
+        case "bytes": return rate ? "bytes_rate" : "bytes"
+        case "bytes_rate": return "bytes_rate"
+        case "percent": return "percent"
+        case "ms": return "duration_ms"
+        case "ops": return "ops"
+        default: return rate ? "ops" : "compact"
+        }
+    }
 }
 
 /// 一个监控分区（通用元数据或旧接口换算出来的）
@@ -92,6 +105,8 @@ struct MonSection {
     var search = ""
     /// 指标分区下面同时列出全部原始值
     var showValues = false
+    /// 通用元数据原文（驱动面板用）
+    var raw: JSON = .null
 
     init(generic j: JSON) {
         id = j["id"].str
@@ -103,6 +118,7 @@ struct MonSection {
         metrics = j["metrics"].arrayValue
         help = L10n.lang == "en" && !j["help_en"].str.isEmpty ? j["help_en"].str : j["help"].str
         showValues = kind == "metrics"
+        raw = j
     }
 
     init(legacy what: String, label: String, kind: String) {
@@ -127,7 +143,8 @@ final class MonitorTab: TabController, NSTableViewDataSource, NSTableViewDelegat
     private let table = NSTableView()
     private let tableScroll = NSScrollView()
     private let charts = NSStackView()
-    private let note = NSTextField.label("", font: Theme.smallFont, color: .secondaryLabelColor)
+    /// 分区说明：放在分区条旁边的 i 气泡里（界面不铺解释性小字）
+    private let helpBox = NSStackView()
     private var timer: Timer?
     private var loading = false
 
@@ -181,14 +198,13 @@ final class MonitorTab: TabController, NSTableViewDataSource, NSTableViewDelegat
         charts.orientation = .vertical
         charts.alignment = .leading
         charts.spacing = 12
-        note.maximumNumberOfLines = 0
         body.orientation = .vertical
         body.alignment = .leading
         body.spacing = 10
-        let bar = hstack([sectionBar, spacer(), filterField], spacing: 10)
-        let v = vstack([header, bar, note, body], spacing: 10)
+        let bar = hstack([sectionBar, helpBox, spacer(), filterField], spacing: 10)
+        let v = vstack([header, bar, body], spacing: 10)
         v.edgeInsets = NSEdgeInsets(top: 12, left: 18, bottom: 12, right: 18)
-        for x in [header, bar, note, body] as [NSView] { x.translatesAutoresizingMaskIntoConstraints = false; x.widthAnchor.constraint(equalTo: v.widthAnchor, constant: -36).isActive = true }
+        for x in [header, bar, body] as [NSView] { x.translatesAutoresizingMaskIntoConstraints = false; x.widthAnchor.constraint(equalTo: v.widthAnchor, constant: -36).isActive = true }
         body.setContentHuggingPriority(.init(1), for: .vertical)
         root.pin(v)
         view = root
@@ -300,21 +316,44 @@ final class MonitorTab: TabController, NSTableViewDataSource, NSTableViewDelegat
         switchTo(i)
     }
 
+    private func setHelp(_ text: String) {
+        helpBox.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if !text.isEmpty { helpBox.addArrangedSubview(InfoButton(text)) }
+    }
+
+    /// 当前分区换成了驱动的面板（例如 Redis 的大键分析、慢日志）：面板自己取数
+    private var panelActive = false
+
     private func switchTo(_ i: Int) {
         current = i
         tab.params["section"] = JSON(section?.id ?? "")
+        timer?.invalidate()
+        if let s = section, let c = conn, let make = DriverUIRegistry.ui(c.driver)?.monitorPanels[s.id] {
+            panelActive = true
+            filterField.isHidden = true
+            setHelp("")
+            updated.stringValue = ""
+            body.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            let p = make(MonitorPanelContext(server: tab.server, ws: tab.workspace, conn: c, section: s.raw, window: view.window))
+            body.addArrangedSubview(p)
+            p.translatesAutoresizingMaskIntoConstraints = false
+            p.widthAnchor.constraint(equalTo: body.widthAnchor).isActive = true
+            p.setContentHuggingPriority(.init(1), for: .vertical)
+            return
+        }
+        panelActive = false
+        filterField.isHidden = false
         columns = []; rows = []; shown = []; values = []; samples = []; prevRaw = nil
         filterField.stringValue = ""
         filterField.placeholderString = section?.search.isEmpty == false ? section!.search : tr("common.search")
-        note.stringValue = section?.help ?? ""
-        note.isHidden = note.stringValue.isEmpty
+        setHelp(section?.help ?? "")
         Task { await refresh() }
     }
 
     // MARK: 取数
 
     private func refresh() async {
-        guard let s = section, let c = conn, !loading else { return }
+        guard !panelActive, let s = section, let c = conn, !loading else { return }
         loading = true
         defer { loading = false; schedule() }
         do {
@@ -470,7 +509,7 @@ final class MonitorTab: TabController, NSTableViewDataSource, NSTableViewDelegat
 
     /// 表格的列：键值分区两列（名称、值），表格分区按列描述；数值列右对齐、等宽数字
     private func buildTable(kv: Bool) {
-        let cols: [JSON] = kv ? [["key": "__k", "label": JSON(tr("common.name")), "kind": ""], ["key": "__v", "label": JSON(tr("mac.monitor.value")), "kind": ""]] : columns
+        let cols: [JSON] = kv ? [["key": "__k", "label": JSON(tr("common.name")), "kind": ""], ["key": "__v", "label": JSON(tr("client.monitor.value")), "kind": ""]] : columns
         let ids = cols.map { $0["key"].str }
         if table.tableColumns.map({ $0.identifier.rawValue }) != ids {
             for c in table.tableColumns { table.removeTableColumn(c) }
@@ -653,7 +692,7 @@ final class MetricCard: ColorView {
         title.stringValue = group.map { Monitor.loc($0) }.joined(separator: " / ")
         vals.arrangedSubviews.forEach { $0.removeFromSuperview() }
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let colors = dark ? ["#3987e5", "#d95926"] : ["#2a78d6", "#eb6834"]
+        let colors = Palette.monitorColors(dark: dark)
         for (i, d) in group.enumerated() {
             let last = samples.reversed().compactMap { $0.values[d["key"].str] ?? nil }.first
             let dot = NSView()
@@ -669,14 +708,15 @@ final class MetricCard: ColorView {
         f.dateFormat = "HH:mm:ss"
         let labels = samples.map { JSON(f.string(from: Date(timeIntervalSince1970: $0.at / 1000))) }
         let first = group[0]
-        let series: [JSON] = group.enumerated().map { i, d in
+        let series: [JSON] = group.map { d in
             ["type": "line", "name": JSON(Monitor.loc(d)), "showSymbol": false, "smooth": true, "connectNulls": false, "areaStyle": ["opacity": 0.08],
-             "itemStyle": ["color": JSON(colors[i])], "lineStyle": ["color": JSON(colors[i]), "width": 1.6],
+             "lineStyle": ["width": 1.6], "lemi_format": JSON(Monitor.lemiFormat(d)),
              "data": .array(samples.map { s in (s.values[d["key"].str] ?? nil).map { JSON($0) } ?? .null })]
         }
-        var yAxis: JSON = ["type": "value", "min": 0, "splitNumber": 3]
+        // 数值格式交给引擎（lemi_format：字节、速率、百分比、毫秒、紧凑数），颜色取 chart.monitor
+        var yAxis: JSON = ["type": "value", "min": 0, "splitNumber": 3, "lemi_format": JSON(Monitor.lemiFormat(first))]
         if first["unit"].str == "percent" { yAxis["max"] = 100 }
-        let option: JSON = ["grid": ["left": 44, "right": 8, "top": 8, "bottom": 20], "tooltip": ["trigger": "axis"],
+        let option: JSON = ["color": JSON(colors.map { JSON($0) }), "grid": ["left": 52, "right": 8, "top": 8, "bottom": 20], "tooltip": ["trigger": "axis"],
                             "xAxis": ["type": "category", "data": .array(labels), "boundaryGap": false, "axisLabel": ["interval": "auto"]],
                             "yAxis": yAxis, "series": .array(series)]
         seq += 1

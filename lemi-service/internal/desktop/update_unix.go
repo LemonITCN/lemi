@@ -23,7 +23,7 @@ func waitProcessExit(pid int, deadline time.Time) bool {
 }
 
 func (h *updateHelper) runInstaller() error {
-	return errors.New("安装程序只能在 Windows 上运行")
+	return Tf("安装程序只能在 Windows 上运行")
 }
 
 func hideConsole(*exec.Cmd) {}

@@ -166,8 +166,9 @@ func (c *Core) send(ep *endpoint, req *http.Request, authFlow bool) (*http.Respo
 	}
 	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotModified {
 		resp.Body.Close()
-		return nil, &Error{Code: fmt.Sprintf("http_%d", resp.StatusCode), Status: resp.StatusCode,
-			Message: "服务器返回了跳转（" + resp.Header.Get("Location") + "），请检查服务器地址", Extra: map[string]any{"location": resp.Header.Get("Location")}}
+		e := Errf(fmt.Sprintf("http_%d", resp.StatusCode), "服务器返回了跳转（%s），请检查服务器地址", resp.Header.Get("Location"))
+		e.Status, e.Extra = resp.StatusCode, map[string]any{"location": resp.Header.Get("Location")}
+		return nil, e
 	}
 	return resp, nil
 }
@@ -187,17 +188,18 @@ func (c *Core) netError(ep *endpoint, ctx context.Context, err error) error {
 		return Errf(CodeTimeout, "请求超时")
 	}
 	if ep.remote == nil {
-		return Errf(CodeInternal, "%s", err.Error())
+		return Errf(CodeInternal, "%v", err)
 	}
-	return Errf(CodeServerOffline, "连不上服务器：%s", shortNetErr(err))
+	return Errf(CodeServerOffline, "连不上服务器：%v", shortNetErr(err))
 }
 
-func shortNetErr(err error) string {
+// shortNetErr 网络错误去掉外层的请求说明（url.Error 的方法与地址），只留原因。返回 error：里面有核心自己的说明时按界面语言渲染。
+func shortNetErr(err error) error {
 	var ue *url.Error
 	if errors.As(err, &ue) {
-		err = ue.Err
+		return ue.Err
 	}
-	return err.Error()
+	return err
 }
 
 // 会话失效类的错误码（服务端 401）：远程服务器状态改为 auth_required。
@@ -216,11 +218,14 @@ func (c *Core) httpError(ep *endpoint, status int, data []byte, authFlow bool, t
 	if json.Unmarshal(data, &eb) == nil && eb.Error != nil && eb.Error.Code != "" {
 		e.Code, e.Message, e.Extra = eb.Error.Code, eb.Error.Message, eb.Error.Extra
 	} else {
-		e.Code = fmt.Sprintf("http_%d", status)
-		e.Message = http.StatusText(status)
+		// 不是 Lemi 的错误体（例如反向代理的错误页）：状态说明 + 原文（原文不翻译）
+		code := fmt.Sprintf("http_%d", status)
 		if t := strings.TrimSpace(string(data)); t != "" && utf8.ValidString(t) && len(t) < 300 {
-			e.Message += "：" + t
+			e = Errf(code, "%s：%s", http.StatusText(status), t)
+		} else {
+			e = Errf(code, "%s", http.StatusText(status))
 		}
+		e.Status = status
 	}
 	if ep.remote != nil && !authFlow {
 		switch {

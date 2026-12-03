@@ -253,7 +253,7 @@ final class HealthTab: TabController {
     }
 
     private func loadTimeline() async {
-        let tz = TimeZone.current.identifier
+        let tz = AppInfo.timezone
         do { timeline = try await API.get(tab.server, base + "/timeline", ["range": range, "tz": tz]) } catch { timeline = .null; Toast.error(error, in: view.window) }
         rebuild()
         await renderLatency()
@@ -279,19 +279,19 @@ final class HealthTab: TabController {
         f.dateFormat = hourly ? "HH:mm" : "MM-dd"
         let labels = buckets.map { JSON(f.string(from: Date(timeIntervalSince1970: ($0["start"].double ?? 0) / 1000))) }
         let dark = view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let c1 = dark ? "#3987e5" : "#2a78d6", c2 = dark ? "#d95926" : "#eb6834"
+        let colors = Palette.monitorColors(dark: dark)
         // 数据点很少时画出拐点，否则单个点看不见
         let few = buckets.filter { !$0["avg_latency_ms"].isNull }.count < 3
-        func series(_ name: String, _ key: String, _ color: String) -> JSON {
+        func series(_ name: String, _ key: String) -> JSON {
             ["type": "line", "name": JSON(name), "showSymbol": JSON(few), "symbolSize": 6, "connectNulls": false, "smooth": true,
-             "itemStyle": ["color": JSON(color)], "lineStyle": ["color": JSON(color), "width": 2],
-             "data": .array(buckets.map { $0[key].isNull ? .null : $0[key] })]
+             "lineStyle": ["width": 2], "data": .array(buckets.map { $0[key].isNull ? .null : $0[key] })]
         }
+        // 毫秒按引擎的 lemi_format 格式化（坐标轴整根同一单位，提示里 0.35 ms / 1.50 s），颜色取 chart.monitor
         let option: JSON = [
-            "tooltip": ["trigger": "axis"], "legend": ["top": 0], "grid": ["left": 48, "right": 16, "top": 30, "bottom": 28],
+            "color": JSON(colors.map { JSON($0) }), "tooltip": ["trigger": "axis"], "legend": ["top": 0], "grid": ["left": 56, "right": 16, "top": 30, "bottom": 28],
             "xAxis": ["type": "category", "data": .array(labels), "boundaryGap": false],
-            "yAxis": ["type": "value", "axisLabel": ["formatter": "{value} ms"]],
-            "series": [series(tr("health.avgLatency"), "avg_latency_ms", c1), series(tr("health.p95"), "p95_latency_ms", c2)],
+            "yAxis": ["type": "value", "lemi_format": "duration_ms"],
+            "series": [series(tr("health.avgLatency"), "avg_latency_ms"), series(tr("health.p95"), "p95_latency_ms")],
         ]
         let width = max(320, min(916, scroll.contentSize.width - 64))
         if let r = try? await Core.shared.call("render.chart", ["chart": ["kind": "echarts", "option": option], "width": JSON(Double(width)), "height": 220,
@@ -432,8 +432,7 @@ final class HealthTab: TabController {
         g.rowSpacing = 8
         g.column(at: 0).xPlacement = .trailing
         g.yPlacement = .center
-        var rows: [NSView] = [h3(tr("health.config"))]
-        if !custom { rows.append(NSTextField.wrapping(tr("health.defaultHint"), font: Theme.smallFont, color: .secondaryLabelColor, width: 600)) }
+        var rows: [NSView] = [custom ? h3(tr("health.config")) : hstack([h3(tr("health.config")), InfoButton(tr("health.defaultHint"))], spacing: 4)]
         rows.append(g)
         if admin {
             let save = Button(title: tr("common.save"), primary: false) { [weak self] in

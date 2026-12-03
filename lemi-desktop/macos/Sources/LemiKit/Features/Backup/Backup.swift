@@ -106,10 +106,24 @@ enum Backup {
         switch m {
         case "mysql": return tr("backup.restore.methodMysql")
         case "psql": return tr("backup.restore.methodPsql")
+        case "mongorestore": return tr("backup.restore.methodMongorestore")
         case "lemi": return tr("backup.restore.methodLemi")
         case "sqlite_file": return tr("backup.restore.methodFile")
+        case "commands": return tr("backup.restore.methodCommands")
         default: return m
         }
+    }
+
+    /// 备份方式说明：有驱动专用的词条（methodHelp.<方式>_<驱动>）时用它
+    static func methodHelp(_ id: String, driver: String) -> String? {
+        let k = "backup.methodHelp.\(id)_\(driver)"
+        if L10n.has(k) { return tr(k) }
+        return L10n.has("backup.methodHelp." + id) ? tr("backup.methodHelp." + id) : nil
+    }
+
+    /// 库的显示名：驱动登记了 label 时用它（例如 Redis 的库 0 显示为 db0）
+    static func dbLabel(_ driver: String, _ db: String) -> String {
+        DriverUIRegistry.label(driver, ["key": JSON(db), "path": [JSON(db)], "kind": "database", "name": JSON(db), "ref": ["db": JSON(db), "type": "database"]]) ?? db
     }
 
     static func kindName(_ k: JSON) -> String { NotifyChannels.name(k) }

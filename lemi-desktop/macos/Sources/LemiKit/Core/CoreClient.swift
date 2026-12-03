@@ -176,7 +176,7 @@ public final class Core {
         launchArgs = (dataDir, lang)
         setState(.starting)
         guard let bin = Core.locateBinary() else {
-            let msg = tr("mac.core.notFound")
+            let msg = tr("client.core.not_found")
             setState(.failed(msg))
             throw CoreError(code: "core_not_ready", message: msg)
         }
@@ -347,6 +347,12 @@ public func withTimeout<T: Sendable>(_ seconds: Double, _ op: @escaping @Sendabl
 
 /// 界面程序自身的信息。
 public enum AppInfo {
+    /// 本机的 IANA 时区（core.hello 的 timezone，定时备份、健康检查等时区设置的默认值）；核心取不到时（timezone_guessed）用系统时区
+    public static var timezone: String {
+        let h = Core.shared.hello
+        if let tz = h["timezone"].string, !tz.isEmpty, !h["timezone_guessed"].boolValue { return tz }
+        return TimeZone.current.identifier
+    }
     public static var version: String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.0.0-dev"
     }

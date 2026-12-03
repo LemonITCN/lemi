@@ -3,7 +3,6 @@
 package desktop
 
 import (
-	"fmt"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -34,7 +33,7 @@ func (h *updateHelper) runInstaller() error {
 	cmd.Dir = filepath.Dir(h.pkg)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("安装程序没有成功：%v %s", err, strings.TrimSpace(string(out)))
+		return Tf("安装程序没有成功：%v %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

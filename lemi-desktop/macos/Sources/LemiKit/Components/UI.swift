@@ -236,7 +236,17 @@ public final class Badge: NSView {
     public override func draw(_ dirtyRect: NSRect) {
         let r = bounds.insetBy(dx: 0.5, dy: 0.5)
         let p = NSBezierPath(roundedRect: r, xRadius: 3, yRadius: 3)
-        if filled { color.setFill(); p.fill() } else { color.withAlphaComponent(0.12).setFill(); p.fill(); color.withAlphaComponent(0.6).setStroke(); p.lineWidth = 0.8; p.stroke() }
+        if filled {
+            color.setFill()
+            p.fill()
+        } else {
+            // 状态色用颜色表的浅底色（success_soft 等），其余按透明度调浅
+            (Palette.soft(for: color) ?? color.withAlphaComponent(0.12)).setFill()
+            p.fill()
+            color.withAlphaComponent(0.6).setStroke()
+            p.lineWidth = 0.8
+            p.stroke()
+        }
         let s = (text as NSString).size(withAttributes: attrs)
         (text as NSString).draw(at: NSPoint(x: (bounds.width - s.width) / 2, y: (bounds.height - s.height) / 2), withAttributes: attrs)
     }

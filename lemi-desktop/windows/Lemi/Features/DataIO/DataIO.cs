@@ -46,12 +46,14 @@ internal static class FileOps
 }
 
 /// <summary>
-/// 导出表数据或查询结果（CSV / TSV / Excel / JSON / SQL INSERT / Markdown）：服务端流式生成一次性下载链接，核心下载到本机文件。
-/// 表格页带着当前的条件、排序与投影（文档库只取哪些字段，同网页版 ExportDialog 的 projection）；「按当前条件」时一起提交
+/// 导出表数据或查询结果（网页版 ExportDialog）：CSV / TSV / Excel / JSON / SQL INSERT / Markdown，服务端流式生成一次性下载链接，
+/// 核心下载到本机文件。非关系库没有 SQL INSERT，另有 NDJSON（每行一篇文档）。表格页带着当前的条件、排序与投影
+/// （文档库只取哪些字段）；「按当前条件」时一起提交
 /// </summary>
 internal sealed class ExportDialog : Dialog
 {
-    private static readonly string[] Formats = { "csv", "tsv", "xlsx", "json", "sql", "markdown" };
+    private static readonly string[] RelationalFormats = { "csv", "tsv", "xlsx", "json", "sql", "markdown" };
+    private static readonly string[] DocFormats = { "csv", "tsv", "xlsx", "json", "ndjson", "markdown" };
 
     public static void Open(ConnInfo c, string db, string table, string catalog, string where = "", string orderBy = "", string projection = "") =>
         new ExportDialog(c, db, table, catalog, where, orderBy, projection, null).ShowModal();
@@ -60,33 +62,52 @@ internal sealed class ExportDialog : Dialog
     private ExportDialog(ConnInfo c, string db, string table, string catalog, string where, string orderBy, string projection, string? sql)
         : base(table.Length > 0 && sql == null ? L.T("dataio.exportTitle", "name", table) : L.T("dataio.exportResultTitle"), 520)
     {
-        var remembered = UiState.Section("export").Str("format", "csv");
-        var format = Formats.Contains(remembered) ? remembered : "csv";
-        var fmt = new Segmented(Formats.Select(f => (f, L.T("dataio.formats." + f))), format);
+        var relational = NavRules.Relational(c);
+        var formats = relational ? RelationalFormats : DocFormats;
+        // 记住上次的格式；这种库没有它时关系库用 CSV、非关系库用 JSON
+        var remembered = UiState.Section("export").Str("format");
+        var format = formats.Contains(remembered) ? remembered : relational ? "csv" : "json";
+        var fmt = new Segmented(formats.Select(f => (f, L.T("dataio.formats." + f))), format);
         var hasFilter = sql == null && table.Length > 0 && (where.Trim().Length > 0 || orderBy.Trim().Length > 0 || projection.Trim().Length > 0);
         var scope = new Segmented(new[] { ("filtered", L.T("dataio.scopeFiltered")), ("all", L.T("dataio.scopeAll")) }, "filtered");
+        // 按当前条件导出时显示条件原文（关系库带 WHERE）
+        var cond = K.Text((relational ? "WHERE " : "") + where.Trim(), 12, TK.Text2, mono: true);
+        cond.TextTrimming = TextTrimming.CharacterEllipsis;
         var header = K.Check(L.T("dataio.header"), true);
-        var nullText = new Field("", L.T("dataio.nullTextPh"));
-        var sqlTable = new Field(table, "");
+        var nullText = new Field("", L.T("dataio.nullTextPh"), mono: true);
+        var sqlTable = new Field(table, "", mono: true);
         var maxRows = new Field("", L.T("dataio.maxRowsPh"));
         var filename = new Field("", L.T("dataio.filenamePh"));
         var bar = new ProgressBar { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 4, 0, 0) };
+        var headerRow = K.FormRow("", header);
+        var nullRow = K.FormRow(L.T("dataio.nullText"), nullText);
         var sqlRow = K.FormRow(L.T("dataio.sqlTable"), sqlTable);
-        void Sync() => sqlRow.Visibility = fmt.Value == "sql" ? Visibility.Visible : Visibility.Collapsed;
+        var condRow = K.FormRow("", cond);
+        // 同网页版：表头只对 CSV / TSV / Excel，空值写法不用于 JSON / NDJSON / SQL，SQL 表名只对 SQL INSERT
+        void Sync()
+        {
+            var f = fmt.Value;
+            headerRow.Visibility = f is "csv" or "tsv" or "xlsx" ? Visibility.Visible : Visibility.Collapsed;
+            nullRow.Visibility = f is "json" or "sql" or "ndjson" ? Visibility.Collapsed : Visibility.Visible;
+            sqlRow.Visibility = f == "sql" ? Visibility.Visible : Visibility.Collapsed;
+            condRow.Visibility = hasFilter && scope.Value == "filtered" && where.Trim().Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
         fmt.Changed += _ => Sync();
+        scope.Changed += _ => Sync();
         Sync();
         SetBody(K.Col(0,
-            K.FormRow(L.T("dataio.format"), fmt),
+            K.FormRow(L.T("dataio.format"), fmt, L.T("dataio.exportHint")),
             hasFilter ? K.FormRow(L.T("dataio.scope"), scope) : null,
-            K.FormRow("", header),
-            K.FormRow(L.T("dataio.nullText"), nullText),
+            hasFilter ? condRow : null,
+            headerRow,
+            nullRow,
             sqlRow,
             K.FormRow(L.T("dataio.maxRows"), K.Width(maxRows, 140)),
-            K.FormRow(L.T("dataio.filename"), filename, L.T("dataio.exportHint")),
+            K.FormRow(L.T("dataio.filename"), filename),
             bar));
         AddButton(L.T("common.cancel"), Cancel);
         Btn? go = null;
-        go = AddButton(L.T("table.export"), () => Ui.Run(async () =>
+        go = AddButton(L.T("common.download"), () => Ui.Run(async () =>
         {
             go!.IsEnabled = false;
             ClearError();
@@ -345,11 +366,32 @@ internal sealed class RunSqlFileDialog : Dialog
     }
 }
 
-/// <summary>导入 CSV / TSV / Excel 到表：选文件（核心上传到 import/preview）→ 列映射与选项 → import/run → 结果</summary>
+/// <summary>
+/// 导入到表或集合（网页版 ImportDialog）：三步向导——选择文件与预览（表头、工作表）→ 列映射与选项 → 完成。
+/// 关系库导入 CSV / TSV / Excel 到表的列，分批事务，可整体回滚或跳过出错的行。非关系库另外接受 JSON（文档数组）与 NDJSON
+/// （每行一篇），文档原样写入、不需要映射；表格文件按字段映射，字段是集合里已有的顶层字段加上文件表头。
+/// 文档库一般不能整体撤销：出错时停止（已导入的保留）或跳过出错的文档。
+/// </summary>
 internal sealed class ImportDialog : Dialog
 {
-    private bool imported;
-    private bool busy;
+    /// <summary>导入目标的一列（关系库的列 / 文档的字段）</summary>
+    private sealed record Target(string Name, string Type, bool Generated);
+
+    private readonly ConnInfo c;
+    private readonly string db, table, catalog;
+    private readonly bool relational;
+    private int step = 1;
+    private string file = "", sheet = "";
+    private long fileSize;
+    /// <summary>import/preview 的返回：{import_id, format, sheets?, sample, docs?, fields?}</summary>
+    private JObj? pv;
+    private List<Target> columns = new();
+    private readonly Dictionary<string, int> mapping = new(StringComparer.Ordinal);
+    private bool header = true, emptyAsNull = true, skipErrors, busy, uploading, imported;
+    private readonly Field nullText = new("", L.T("dataio.nullMarkerPh"), mono: true);
+    private JObj? result;
+    private readonly Border body = new();
+    private readonly ProgressBar bar = new() { Visibility = Visibility.Collapsed, Height = 3, Margin = new Thickness(0, 4, 0, 0) };
 
     public static bool Open(ConnInfo c, string db, string table, string catalog)
     {
@@ -360,196 +402,413 @@ internal sealed class ImportDialog : Dialog
 
     protected override bool CanCancel() => !busy;
 
-    private ImportDialog(ConnInfo c, string db, string table, string catalog) : base(L.T("dataio.importTitle", "name", table), 780, 620, resizable: true)
+    private ImportDialog(ConnInfo c, string db, string table, string catalog) : base(L.T("dataio.importTitle", "name", table), 760, 600, resizable: true)
     {
-        var file = "";
-        JObj? preview = null;
-        var sheet = "";
-        var columns = new List<JObj>();
-        var mapping = new Dictionary<string, int>();
-        var header = K.Check(L.T("dataio.hasHeader"), true);
-        var emptyAsNull = K.Check(L.T("dataio.emptyAsNull"), true);
-        var nullMarker = new Field("", L.T("dataio.nullMarkerPh"));
-        var policy = new Segmented(new[] { ("rollback", L.T("dataio.rollbackAll")), ("skip", L.T("dataio.skipBadRows")) }, "rollback");
-        var bar = new ProgressBar { Visibility = Visibility.Collapsed };
-        var body = new Border();
-        var step = 1;
-        Btn? go = null;
-
-        List<JArr> Sample() => preview?.ArrOrEmpty("sample").Select(x => x as JArr ?? new JArr()).ToList() ?? new List<JArr>();
-        int FileCols() => Sample().Select(r => r.Count).DefaultIfEmpty(0).Max();
-        string FileColLabel(int i)
-        {
-            var s = Sample();
-            return header.IsChecked == true && s.Count > 0 && i < s[0].Count && Json.AsString(s[0][i]).Length > 0 ? Json.AsString(s[0][i]) : L.T("dataio.colN", "n", i + 1);
-        }
-        static string Norm(string s) => new string(s.Trim().ToLowerInvariant().Where(ch => !char.IsWhiteSpace(ch) && ch is not ('_' or '-' or '.')).ToArray());
-        void AutoMap()
-        {
-            mapping.Clear();
-            var names = columns.Where(x => x.Str("generated").Length == 0).Select(x => x.Str("name")).ToList();
-            var s = Sample();
-            var n = FileCols();
-            if (header.IsChecked != true)
-            {
-                for (var i = 0; i < names.Count; i++) mapping[names[i]] = i < n ? i : -1;
-                return;
-            }
-            var head = s.Count > 0 ? s[0].Select(x => Json.AsString(x)).ToList() : new List<string>();
-            var used = new HashSet<int>();
-            foreach (var name in names) mapping[name] = -1;
-            foreach (Func<string, string> key in new Func<string, string>[] { x => x.Trim().ToLowerInvariant(), Norm })
-                foreach (var name in names)
-                {
-                    if (mapping[name] >= 0) continue;
-                    var i = head.FindIndex(h => !used.Contains(head.IndexOf(h)) && key(h) == key(name));
-                    if (i >= 0 && !used.Contains(i)) { mapping[name] = i; used.Add(i); }
-                }
-        }
-        async Task Upload()
-        {
-            busy = true;
-            ClearError();
-            try
-            {
-                preview = await FileOps.Upload(c.Server.Id, $"/connections/{c.Id}/import/preview", file, sheet.Length > 0 ? Json.O("sheet", sheet) : null, "file", bar);
-                if (sheet.Length == 0 && preview.Strs("sheets").Count > 0) sheet = preview.Strs("sheets")[0];
-                AutoMap();
-                step = 2;
-            }
-            catch (Exception e) { ShowError(e); }
-            finally
-            {
-                busy = false;
-                bar.Visibility = Visibility.Collapsed;
-                Render();
-            }
-        }
-        void Render()
-        {
-            go!.Visibility = step == 3 ? Visibility.Collapsed : Visibility.Visible;
-            go.IsEnabled = step == 2 && preview != null && mapping.Values.Any(v => v >= 0);
-            if (step == 1)
-            {
-                var pick = K.Button(L.T("dataio.chooseFile"), () =>
-                {
-                    var dlg = new OpenFileDialog { Filter = "CSV / TSV / Excel|*.csv;*.tsv;*.txt;*.xlsx|*.*|*.*" };
-                    if (dlg.ShowDialog() != true) return;
-                    file = dlg.FileName;
-                    sheet = "";
-                    Ui.Run(Upload);
-                }, "upload", BtnKind.Primary);
-                body.Child = K.Col(12, K.Row(6, K.Text(L.T("dataio.file"), 12, TK.Text2), K.Info(L.T("dataio.importFileTypes"))), K.Left(pick), bar);
-                return;
-            }
-            if (step == 3) return;
-            var sheets = preview!.Strs("sheets");
-            var top = K.Row(10, K.Faint(IOPath.GetFileName(file)), K.Link(L.T("dataio.reupload"), () => { step = 1; preview = null; Render(); }),
-                sheets.Count > 1 ? K.Combo(sheets.Select(s => (s, s)), sheet, v => { sheet = v; Ui.Run(Upload); }, 140) : null,
-                header, K.Link(L.T("dataio.autoMap"), () => { AutoMap(); Render(); }));
-            // 预览
-            var s = Sample();
-            var start = header.IsChecked == true ? 1 : 0;
-            var pv = new Grid();
-            var n = FileCols();
-            for (var i = 0; i < n; i++) pv.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            var rows = s.Skip(start).Take(8).ToList();
-            for (var r = 0; r <= rows.Count; r++) pv.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            for (var i = 0; i < n; i++)
-            {
-                var h = K.Text(FileColLabel(i), 11.5, TK.Text, FontWeights.SemiBold);
-                h.Margin = new Thickness(6, 2, 10, 2);
-                Grid.SetColumn(h, i);
-                pv.Children.Add(h);
-                for (var r = 0; r < rows.Count; r++)
-                {
-                    var t = K.Text(i < rows[r].Count ? GridModel.Plain(rows[r][i], "NULL", 60) : "", 11.5, TK.Text2);
-                    t.Margin = new Thickness(6, 1, 10, 1);
-                    Grid.SetColumn(t, i);
-                    Grid.SetRow(t, r + 1);
-                    pv.Children.Add(t);
-                }
-            }
-            var pvBox = K.Box(K.Scroll(pv, true), TK.Input, 5, TK.Border, new Thickness(4));
-            pvBox.MaxHeight = 170;
-            // 映射
-            var map = new StackPanel();
-            var opts = new List<(string, string)> { ("-1", L.T("dataio.skipColumn")) };
-            for (var i = 0; i < n; i++) opts.Add((i.ToString(), FileColLabel(i)));
-            foreach (var col in columns)
-            {
-                var name = col.Str("name");
-                var generated = col.Str("generated").Length > 0;
-                var cb = K.Combo(opts, mapping.TryGetValue(name, out var v) ? v.ToString() : "-1", x => { mapping[name] = int.Parse(x); go!.IsEnabled = mapping.Values.Any(m => m >= 0); }, 200);
-                cb.IsEnabled = !generated;
-                var row = K.Row(8, K.Width(K.Text(name, 12, TK.Text, mono: true), 180), K.Width(K.Faint(col.Str("type"), 11), 120), cb, generated ? K.Badge(L.T("dataio.generated")) : null);
-                row.Margin = new Thickness(0, 0, 0, 4);
-                map.Children.Add(row);
-            }
-            var mapBox = K.Box(K.Scroll(map), null, 0, null, new Thickness(0));
-            mapBox.MaxHeight = 220;
-            body.Child = K.Col(10, top, K.Text(L.T("dataio.preview", "n", rows.Count), 12, TK.Text2), pvBox,
-                K.Row(8, K.Text(L.T("dataio.mapping"), 12, TK.Text2), K.Faint(L.T("dataio.tableColumn") + " → " + L.T("dataio.fileColumn"), 11)), mapBox,
-                K.Row(16, emptyAsNull, K.Row(6, K.Text(L.T("dataio.nullMarker"), 12, TK.Text2), K.Width(nullMarker, 120))),
-                K.Row(8, K.Text(L.T("dataio.errorPolicy"), 12, TK.Text2), policy));
-        }
+        this.c = c;
+        this.db = db;
+        this.table = table;
+        this.catalog = catalog;
+        relational = NavRules.Relational(c);
         SetBody(body);
-        AddButton(L.T("common.close"), Cancel);
-        go = AddButton(L.T("dataio.doImport"), () => Ui.Run(async () =>
-        {
-            if (preview == null) return;
-            if (!mapping.Values.Any(v => v >= 0))
-            {
-                ShowError(L.T("dataio.noMapping"));
-                return;
-            }
-            busy = true;
-            go!.IsEnabled = false;
-            ClearError();
-            try
-            {
-                var m = new JObj();
-                foreach (var kv in mapping.Where(x => x.Value >= 0)) m[kv.Key] = kv.Value;
-                var p = Json.O("import_id", preview.Str("import_id"), "db", db, "table", table, "sheet", sheet, "header", header.IsChecked == true, "mapping", m,
-                    "empty_as_null", emptyAsNull.IsChecked == true, "null_text", nullMarker.Text, "skip_errors", policy.Value == "skip");
-                if (catalog.Length > 0) p["catalog"] = catalog;
-                var r = await Core.Post(c.Server.Id, $"/connections/{c.Id}/import/run", p);
-                imported = true;
-                step = 3;
-                var failed = r.Num("failed");
-                var col = K.Col(8,
-                    K.Row(8, K.Icon("success", 18, TK.Success), K.Semi(failed > 0 ? L.T("dataio.importedWithFailed", "n", r.Num("inserted"), "f", failed) : L.T("dataio.imported", "n", r.Num("inserted")), 13)),
-                    K.Faint(L.T("dataio.duration", "ms", r.Num("duration_ms"))));
-                foreach (var e in r.ArrOrEmpty("errors").Objs().Take(50))
-                    col.Children.Add(K.Text($"{L.T("dataio.errLine")} {e.Str("row", e.Str("line"))} · {e.Str("error")}", 12, TK.Danger, wrap: true));
-                body.Child = K.Scroll(col);
-                Render();
-            }
-            catch (Exception e)
-            {
-                ShowError(e);
-                if (Errors.Code(e) == "import_expired")
-                {
-                    preview = null;
-                    step = 1;
-                    Render();
-                }
-            }
-            finally
-            {
-                busy = false;
-                if (step == 2) go!.IsEnabled = true;
-            }
-        }), BtnKind.Primary, "upload");
         Render();
-        Loaded += (_, _) => Ui.Run(async () =>
+        Loaded += (_, _) => Ui.Run(LoadColumns);
+    }
+
+    /// <summary>导入目标：关系库为表的列；文档库为集合里已有的顶层字段（新集合或取不到结构时为空，按文件表头新建字段）</summary>
+    private async Task LoadColumns()
+    {
+        try
         {
-            try
+            var t = await Core.Get(c.Server.Id, $"/connections/{c.Id}/databases/{Uri.EscapeDataString(db)}/tables/{Uri.EscapeDataString(table)}",
+                catalog.Length > 0 ? Json.O("catalog", catalog) : null);
+            columns = relational
+                ? t.ArrOrEmpty("columns").Objs().Select(x => new Target(x.Str("name"), x.Str("type"), x.Str("generated").Length > 0)).ToList()
+                : t.ArrOrEmpty("fields").Objs().Where(f => !f.Str("name").Contains('.'))
+                    .Select(f => new Target(f.Str("name"), string.Join(" | ", f.ObjOrEmpty("types").Select(kv => kv.Key)), false)).ToList();
+            if (pv != null) AutoMap();
+            Render();
+        }
+        catch (Exception e)
+        {
+            if (relational) ShowError(e);
+        }
+    }
+
+    // ================= 文件与预览 =================
+
+    /// <summary>上传的是 JSON / NDJSON 文档（原样写入，不需要映射）</summary>
+    private bool IsDocFile => pv?.Str("format") is "json" or "ndjson";
+
+    private List<JArr> Sample() => pv?.ArrOrEmpty("sample").Select(x => x as JArr ?? new JArr()).ToList() ?? new List<JArr>();
+
+    private List<string> HeaderRow() => header && Sample() is { Count: > 0 } s ? s[0].Select(x => Json.AsString(x)).ToList() : new List<string>();
+
+    /// <summary>文件的列（文档文件为字段）</summary>
+    private List<string> FileCols()
+    {
+        if (IsDocFile) return pv!.Strs("fields");
+        var s = Sample();
+        var n = s.Select(r => r.Count).DefaultIfEmpty(0).Max();
+        var head = HeaderRow();
+        return Enumerable.Range(0, n).Select(i => i < head.Count && head[i].Length > 0 ? head[i] : L.T("dataio.colN", "n", i + 1)).ToList();
+    }
+
+    /// <summary>预览的前 8 行（文档文件按字段列出，嵌套的值写成紧凑 JSON）</summary>
+    private List<List<string>> SampleRows()
+    {
+        if (IsDocFile)
+        {
+            var fields = pv!.Strs("fields");
+            return pv.ArrOrEmpty("docs").Take(8).Select(d => fields.Select(f => d is JObj o && o.Has(f) ? Cell(o[f]) : "").ToList()).ToList();
+        }
+        return Sample().Skip(header ? 1 : 0).Take(8).Select(r => r.Select(x => Json.AsString(x)).ToList()).ToList();
+    }
+
+    private static string Cell(object? v)
+    {
+        var s = v as string ?? Json.Stringify(v);
+        return s.Length > 200 ? s.Substring(0, 200) + "…" : s;
+    }
+
+    /// <summary>映射目标：关系库为表的列；文档库为已有字段加上文件表头里的新字段</summary>
+    private List<Target> Targets()
+    {
+        if (relational) return columns;
+        var outList = new List<Target>(columns);
+        foreach (var h in HeaderRow().Select(x => x.Trim()).Where(x => x.Length > 0))
+            if (outList.All(x => x.Name != h)) outList.Add(new Target(h, "", false));
+        return outList;
+    }
+
+    private int MappedCount => mapping.Values.Count(v => v >= 0);
+
+    /// <summary>自动对应（同网页版 autoMapping）：有表头时按名称（先忽略大小写，再忽略空白、下划线、连字符与点），没有表头时按位置</summary>
+    private void AutoMap()
+    {
+        mapping.Clear();
+        if (IsDocFile) return;
+        var names = Targets().Where(x => !x.Generated).Select(x => x.Name).ToList();
+        var n = FileCols().Count;
+        foreach (var name in names) mapping[name] = -1;
+        if (!header)
+        {
+            for (var i = 0; i < names.Count && i < n; i++) mapping[names[i]] = i;
+            return;
+        }
+        var head = HeaderRow();
+        var used = new HashSet<int>();
+        static string Norm(string s) => new(s.Trim().ToLowerInvariant().Where(ch => !char.IsWhiteSpace(ch) && ch is not ('_' or '-' or '.')).ToArray());
+        foreach (var key in new Func<string, string>[] { x => x.Trim().ToLowerInvariant(), Norm })
+            foreach (var name in names)
             {
-                var t = await Core.Get(c.Server.Id, $"/connections/{c.Id}/databases/{Uri.EscapeDataString(db)}/tables/{Uri.EscapeDataString(table)}", catalog.Length > 0 ? Json.O("catalog", catalog) : null);
-                columns = t.ArrOrEmpty("columns").Objs().ToList();
+                if (mapping[name] >= 0) continue;
+                var k = key(name);
+                var i = head.FindIndex(h => key(h) == k);
+                while (i >= 0 && used.Contains(i)) i = head.FindIndex(i + 1, h => key(h) == k);
+                if (i < 0) continue;
+                mapping[name] = i;
+                used.Add(i);
             }
-            catch (Exception e) { ShowError(e); }
+    }
+
+    private void Pick()
+    {
+        var filter = relational ? "CSV / TSV / Excel|*.csv;*.tsv;*.txt;*.xlsx|*.*|*.*"
+            : "JSON / NDJSON / CSV / TSV / Excel|*.json;*.ndjson;*.jsonl;*.csv;*.tsv;*.txt;*.xlsx|*.*|*.*";
+        var dlg = new OpenFileDialog { Filter = filter };
+        if (dlg.ShowDialog() != true) return;
+        file = dlg.FileName;
+        try { fileSize = new System.IO.FileInfo(file).Length; }
+        catch { fileSize = 0; }
+        sheet = "";
+        Ui.Run(Upload);
+    }
+
+    private async Task Upload()
+    {
+        if (file.Length == 0) return;
+        uploading = true;
+        ClearError();
+        Render();
+        try
+        {
+            pv = await FileOps.Upload(c.Server.Id, $"/connections/{c.Id}/import/preview", file, sheet.Length > 0 ? Json.O("sheet", sheet) : null, "file", bar);
+            if (sheet.Length == 0 && pv.Strs("sheets").Count > 0) sheet = pv.Strs("sheets")[0];
+            AutoMap();
+        }
+        catch (Exception e)
+        {
+            pv = null;
+            ShowError(e);
+        }
+        finally
+        {
+            uploading = false;
+            bar.Visibility = Visibility.Collapsed;
+            Render();
+        }
+    }
+
+    private async Task Run()
+    {
+        if (pv == null) return;
+        if (!IsDocFile && MappedCount == 0)
+        {
+            ShowError(L.T("dataio.noMapping"));
+            return;
+        }
+        busy = true;
+        ClearError();
+        Render();
+        try
+        {
+            var m = new JObj();
+            foreach (var kv in mapping.Where(x => x.Value >= 0)) m[kv.Key] = kv.Value;
+            var p = Json.O("import_id", pv.Str("import_id"), "db", db, "table", table, "sheet", sheet, "header", header, "mapping", m,
+                "empty_as_null", emptyAsNull, "null_text", nullText.Text, "skip_errors", skipErrors);
+            if (catalog.Length > 0) p["catalog"] = catalog;
+            result = await Core.Post(c.Server.Id, $"/connections/{c.Id}/import/run", p);
+            imported = true;
+            step = 3;
+        }
+        catch (Exception e)
+        {
+            ShowError(e);
+            if (Errors.Code(e) == "import_expired")
+            {
+                pv = null;
+                step = 1;
+            }
+        }
+        finally
+        {
+            busy = false;
+            Render();
+        }
+    }
+
+    // ================= 界面 =================
+
+    private void Render()
+    {
+        var col = K.Col(14, Steps());
+        col.Children.Add(step switch
+        {
+            1 => StepFile(),
+            2 when IsDocFile => StepDocOptions(),
+            2 => StepMapping(),
+            _ => StepDone(),
         });
+        body.Child = col;
+        Footer.Children.Clear();
+        if (step == 1)
+        {
+            AddButton(L.T("common.cancel"), Cancel);
+            AddButton(L.T("common.next"), () =>
+            {
+                step = 2;
+                ClearError();
+                Render();
+            }, BtnKind.Primary).IsEnabled = pv != null && !uploading;
+        }
+        else if (step == 2)
+        {
+            AddButton(L.T("common.back"), () =>
+            {
+                step = 1;
+                Render();
+            }).IsEnabled = !busy;
+            // 进行中：按钮显示「正在导入…」并且不能再点
+            if (busy) AddButton(L.T("dataio.importing"), () => { }, BtnKind.Primary, "upload").IsEnabled = false;
+            else AddButton(L.T("dataio.doImport"), () => Ui.Run(Run), BtnKind.Primary, "upload").IsEnabled = IsDocFile || MappedCount > 0;
+        }
+        else AddButton(L.T("common.done"), Accept, BtnKind.Primary);
+    }
+
+    /// <summary>步骤条：当前步骤强调色，已完成的打勾</summary>
+    private FrameworkElement Steps()
+    {
+        var row = K.Row(18);
+        var names = new[] { "stepFile", IsDocFile ? "stepOptions" : "stepMap", "stepDone" };
+        for (var i = 0; i < names.Length; i++)
+        {
+            var n = i + 1;
+            var on = step == n;
+            var done = step > n;
+            UIElement mark = done ? K.Icon("check", 11, TK.Accent) : K.Text(n.ToString(), 11, on ? TK.AccentText : TK.Text2, FontWeights.SemiBold);
+            if (mark is FrameworkElement fe) fe.HorizontalAlignment = HorizontalAlignment.Center;
+            var circle = new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(9), Child = mark };
+            circle.SetResourceReference(Border.BackgroundProperty, on ? TK.Accent : done ? TK.AccentSoft : TK.Hover);
+            row.Children.Add(K.Row(6, circle, K.Text(L.T("dataio." + names[i]), 12.5, on ? TK.Text : done ? TK.Text2 : TK.Text3, on ? FontWeights.SemiBold : FontWeights.Normal)));
+        }
+        return row;
+    }
+
+    private UIElement StepFile()
+    {
+        var col = K.Col(12);
+        var types = relational ? L.T("dataio.importFileTypes") : L.T("dataio.importFileTypesDocs");
+        var picker = K.Row(10, K.Icon("upload", 18, TK.Text2),
+            file.Length > 0 ? K.Grow(K.Text(IOPath.GetFileName(file), 13, TK.Text, FontWeights.SemiBold)) : K.Grow(K.Faint(L.T("dataio.chooseFile"), 13)),
+            file.Length > 0 && fileSize > 0 ? K.Faint(Fmt.Bytes(fileSize), 12) : null,
+            uploading ? K.Spin(14) : null);
+        // 点整块选文件（同网页版的选择框）
+        var pickBtn = new Btn
+        {
+            Child = picker, Padding = new Thickness(12, 10, 12, 10), CornerRadius = new CornerRadius(6), NormalKey = TK.Input, BorderKey = TK.BorderStrong,
+            BorderThickness = new Thickness(1), IsEnabled = !uploading,
+        };
+        pickBtn.UpdateLook();
+        pickBtn.Click += Pick;
+        col.Children.Add(K.Col(6, K.Row(4, K.Text(L.T("dataio.file"), 12, TK.Text2), K.Info(types)), pickBtn, bar));
+        if (pv == null) return col;
+        if (!IsDocFile)
+        {
+            var headerCheck = K.Check(L.T("dataio.hasHeader"), header, v =>
+            {
+                header = v;
+                AutoMap();
+                Render();
+            });
+            var sheets = pv.Strs("sheets");
+            col.Children.Add(K.Row(16, headerCheck,
+                sheets.Count > 0 ? K.Row(6, K.Text(L.T("dataio.sheet"), 12, TK.Text2), K.Combo(sheets.Select(s => (s, s)), sheet, v =>
+                {
+                    if (v == sheet) return;
+                    sheet = v;
+                    Ui.Run(Upload);
+                }, 180)) : null));
+        }
+        var rows = SampleRows();
+        col.Children.Add(K.Text(L.T("dataio.preview", "n", rows.Count), 12, TK.Text2));
+        col.Children.Add(PreviewTable(FileCols(), rows));
+        return col;
+    }
+
+    /// <summary>预览表：表头加最多 8 行，单元格等宽字体、超长截断</summary>
+    private static FrameworkElement PreviewTable(List<string> cols, List<List<string>> rows)
+    {
+        var g = new Grid();
+        for (var i = 0; i < cols.Count; i++) g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        for (var r = 0; r <= rows.Count; r++) g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        for (var i = 0; i < cols.Count; i++)
+        {
+            var h = K.Text(cols[i], 11.5, TK.Text2, FontWeights.SemiBold, mono: true);
+            h.Margin = new Thickness(8, 4, 12, 4);
+            h.MaxWidth = 220;
+            h.TextTrimming = TextTrimming.CharacterEllipsis;
+            Grid.SetColumn(h, i);
+            g.Children.Add(h);
+            for (var r = 0; r < rows.Count; r++)
+            {
+                var t = K.Text(i < rows[r].Count ? rows[r][i] : "", 11.5, TK.Text, mono: true);
+                t.Margin = new Thickness(8, 2, 12, 2);
+                t.MaxWidth = 220;
+                t.TextTrimming = TextTrimming.CharacterEllipsis;
+                Grid.SetColumn(t, i);
+                Grid.SetRow(t, r + 1);
+                g.Children.Add(t);
+            }
+        }
+        var box = K.Box(K.Scroll(g, true), TK.BgAlt, 6, TK.Border, new Thickness(2));
+        box.MaxHeight = 240;
+        return box;
+    }
+
+    private UIElement StepDocOptions() => K.Col(14,
+        K.Row(6, K.Top(K.Margin(K.Icon("info", 14, TK.Text2), 0, 2, 0, 0)), K.Grow(K.Text(L.T("dataio.docsAsIs"), 13, TK.Text2, wrap: true))),
+        K.FormRow(L.T("dataio.errorPolicy"), K.Left(DocPolicy()), null, 150));
+
+    private Segmented DocPolicy()
+    {
+        var s = new Segmented(new[] { ("stop", L.T("dataio.stopOnErrorDocs")), ("skip", L.T("dataio.skipBadDocs")) }, skipErrors ? "skip" : "stop");
+        s.Changed += v => skipErrors = v == "skip";
+        return s;
+    }
+
+    private UIElement StepMapping()
+    {
+        var col = K.Col(10);
+        col.Children.Add(K.Row(8, K.Text(L.T("dataio.mapping"), 12, TK.Text2), K.Spacer(), K.Link(L.T("dataio.autoMap"), () =>
+        {
+            AutoMap();
+            Render();
+        })));
+        var fileCols = FileCols();
+        var opts = new List<(string, string)> { ("-1", L.T("dataio.skipColumn")) };
+        for (var i = 0; i < fileCols.Count; i++) opts.Add((i.ToString(), fileCols[i]));
+        var list = new StackPanel();
+        foreach (var t in Targets())
+        {
+            var name = t.Name;
+            var g = new Grid { Margin = new Thickness(10, 5, 10, 5) };
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var typeText = t.Type + (t.Generated ? " · " + L.T("dataio.generated") : "");
+            var left = K.Col(1, K.Text(name, 12.5, TK.Text, mono: true), typeText.Length > 0 ? K.Faint(typeText, 11) : null);
+            var arrow = K.Center(K.Icon("arrow-left", 14, TK.Text3));
+            var cb = K.Combo(opts, mapping.TryGetValue(name, out var v) ? v.ToString() : "-1", x =>
+            {
+                mapping[name] = int.Parse(x);
+                Render();
+            }, 0);
+            cb.HorizontalAlignment = HorizontalAlignment.Stretch;
+            cb.IsEnabled = !t.Generated;
+            Grid.SetColumn(arrow, 1);
+            Grid.SetColumn(cb, 2);
+            g.Children.Add(left);
+            g.Children.Add(arrow);
+            g.Children.Add(cb);
+            list.Children.Add(g);
+            list.Children.Add(K.HLine());
+        }
+        if (list.Children.Count > 0) list.Children.RemoveAt(list.Children.Count - 1);
+        var box = K.Box(K.Scroll(list), null, 6, TK.Border, new Thickness(0));
+        box.MaxHeight = 300;
+        col.Children.Add(box);
+        var emptyCheck = K.Check(L.T("dataio.emptyAsNull"), emptyAsNull, v => emptyAsNull = v);
+        Segmented policy;
+        if (relational)
+        {
+            policy = new Segmented(new[] { ("rollback", L.T("dataio.rollbackAll")), ("skip", L.T("dataio.skipBadRows")) }, skipErrors ? "skip" : "rollback");
+            policy.Changed += v => skipErrors = v == "skip";
+        }
+        else policy = DocPolicy();
+        col.Children.Add(K.Col(8,
+            K.FormRow("", emptyCheck, null, 150),
+            K.FormRow(L.T("dataio.nullMarker"), K.Width(nullText, 200), null, 150),
+            K.FormRow(L.T("dataio.errorPolicy"), K.Left(policy), null, 150)));
+        return col;
+    }
+
+    private UIElement StepDone()
+    {
+        var col = K.Col(10);
+        if (result == null) return col;
+        var failed = result.Num("failed");
+        var inserted = result.Num("inserted");
+        var title = relational
+            ? failed > 0 ? L.T("dataio.importedWithFailed", "n", inserted, "f", failed) : L.T("dataio.imported", "n", inserted)
+            : failed > 0 ? L.T("dataio.importedDocsWithFailed", "n", inserted, "f", failed) : L.T("dataio.importedDocs", "n", inserted);
+        col.Children.Add(K.Row(12, K.Icon(failed > 0 ? "warning" : "success", 22, failed > 0 ? TK.Warning : TK.Success),
+            K.Col(2, K.Text(title, 15, TK.Text, FontWeights.SemiBold), K.Faint(L.T("dataio.duration", "ms", result.Num("duration_ms")), 12))));
+        // 出错的行：服务端给文字（旧版为 {row, error}）
+        var errs = result.ArrOrEmpty("errors").Select(e => e switch
+        {
+            string s => s,
+            JObj o => $"{L.T("dataio.errLine")} {o.Str("row", o.Str("line"))} · {o.Str("error")}",
+            _ => Json.AsString(e),
+        }).Where(s => s.Length > 0).Take(200).ToList();
+        if (errs.Count > 0)
+        {
+            col.Children.Add(K.Text(L.T("dataio.importErrors"), 12, TK.Text2));
+            var list = K.Col(2);
+            foreach (var e in errs) list.Children.Add(K.Selectable(e, 12, TK.Danger, mono: true));
+            var box = K.Box(K.Scroll(list), TK.BgAlt, 6, TK.Border, new Thickness(10, 6, 10, 6));
+            box.MaxHeight = 200;
+            col.Children.Add(box);
+        }
+        return col;
     }
 }

@@ -17,7 +17,9 @@ func TestPathologicalInputsFast(t *testing.T) {
 		strings.Repeat("// c\nGET a\n{\"a\": [1, {\"b\": 2}]}\n", 2000),
 		strings.Repeat("'", 5001),
 	}
-	limit := 500 * time.Millisecond
+	// 单独跑全部用例不到 1 秒；全量测试时几十个包并行抢 CPU，单个用例会慢到 2 秒左右。
+	// 平方级的退化在这些长度上是 7 秒以上（3000 个 + 曾要 2.5 秒，这里是 5000 个），3 秒的上限既不误报也能抓到。
+	limit := 3 * time.Second
 	if raceEnabled {
 		limit *= 20
 	}

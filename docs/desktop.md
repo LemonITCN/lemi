@@ -111,6 +111,15 @@
 - 帧的细节：
   - 每条消息以 `\n` 结尾；核心写出的 JSON 不转义 `<>&`，字符串里的换行一律是 `\n` 转义，内嵌的原始 JSON（接口响应体、服务器推送）也会被压缩成一行。界面发来的超过 512 MB 的一行整行丢弃。
   - 成功响应一定带 `r`（没有内容时是 `{}`）；`e` 的 `status` 是 HTTP 状态（核心自己的错误没有），`extra` 原样来自服务端错误体或核心附加的信息。
+  - 说明文字的语言：核心自己产生的说明按当前生效的界面语言给出中文或英文（设置里的 `lang`；没设时用 `core.hello` 的 `lang`；再没有时用启动参数 `--lang`）。包括 `e.message`、`extra` 里的说明（例如 `tls_untrusted` 的 `extra.reason`），以及：
+    - `update.check` 的 `reason` / `error`；
+    - `servers.list` 与 `server.state` 里服务器的 `error`；
+    - `service.get` / `service.state` 的 `error`；
+    - deb / rpm 时 `update.apply` 的 `message`；
+    - `core.hello` 的 `update_error.message`；
+    - `core.fatal` 的 `message`。
+
+    改了语言以后，后面的回复与快照都用新语言（已经保存的说明也按新语言重新给出）。服务端（本机内核、远程 Lemi）返回的错误原样转发，不翻译；核心转述服务端说明时，只有核心自己加的部分跟随界面语言，例如反向代理的错误页按「状态说明：原文」给出。界面按 `code` 判断，不解析 `message`。
   - 不是合法 JSON 的行、没有合法 `id`（必须是正整数，字符串不行）的请求直接忽略（记日志，不回复）；`p` 缺省按 `{}` 处理；未知方法回 `bad_request`；同一个 `id` 还在处理中时又来一个，后来的回 `bad_request`。
   - `cancel` 回 `{"canceled": true|false}`（目标不存在或已结束为 false）；被取消的请求回 `e.code = "canceled"`。
   - `core.shutdown` 先回 `{}`，随后核心退出（界面等标准输出结束即可）。
@@ -364,6 +373,12 @@ Go 的参考客户端：`lemi-service/internal/desktop/rpctest`（发请求、�
 - 占位符 `{name}`，界面自己替换。复数不做特殊处理。
 - 新增文案只改这两个文件；三端不得写死中文或英文。语言跟随系统（中文系统用 zh-CN，其余 en），可在设置里改。
 - 与平台相关的说法（§9.5 关闭窗口、菜单名「偏好设置」/「设置」等）用后缀区分：`*.macos`、`*.windows`、`*.linux`，界面优先取带自己平台后缀的键。核心合并时已经把 hello 的 `ui` 对应的带后缀键写到不带后缀的键上（例如 Windows 上 `settings.close.tray_desc` 就是 `settings.close.tray_desc.windows` 的文字），界面直接取不带后缀的键即可；带后缀的原键也保留。这个替换在每种语言内部做，不会出现中英混用。
+- 核心自己产生的说明（错误说明、不能升级的原因、断线原因等）不走 `core.strings`，规则见 §4.1。
+  - 代码里照常写中文格式串（`Tf`、`Errf`、`badRequest`），英文写在 `internal/desktop/i18n_en.go` 的 `enMessages` 里，以中文格式串为键；键不给界面。
+  - 发给界面时按生效的界面语言选格式串再填参数。
+  - 日志与命令行输出仍是中文，供诊断用。
+  - 测试检查三件事：代码里每个中文格式串都有英文，英文里没有中文与全角标点，不会有中文字面量绕过这套机制直接到界面。
+  - 内核账号校验与 GitHub 检查失败的几种中文说明，核心按原文认出后换成可翻译的文字；认不出的原样给出。
 
 ### 8.1.1 平台文件里的通用文案迁移对照（2026-12-03）
 
@@ -599,9 +614,9 @@ Act：`{"kind": "toggle_series", "index": 2}`、`{"kind": "toggle_node", "id": "
 补充约定：
 
 - 语言名也接受别名：mysql / mariadb / sql → `sql:mysql`，sqlite → `sql:sqlite`，postgres / postgresql / pg → `sql:postgres`，mongodb → `mongo`，elasticsearch / opensearch → `es`；另有 `json`（只给着色、切分与美化）。未知语言：tokens、split、classify 返回空，statement_at 返回未找到，format 报 `bad_request`。所有返回的数组都不是 null。
-- `lang.tokens`：`text` 总是整个文档，`from`/`to`（UTF-16）只过滤返回的记号（与区间有交集的才返回，小于 0 或缺省表示不限）；词法总是从文本开头算，保证跨区域的块注释与字符串正确（1 MB SQL 约 20 ms）。SQL 里函数名只在紧跟 `(` 时标 `function`；Mongo 的对象键标 `field`、`$` 开头的键标 `keyword`、方法名标 `command`、`db` 标 `variable`；Redis 命令名（两词命令的第二个词也算）标 `command`，以 `#` 开头的行是注释（Lemi 控制台约定，执行时跳过）；ES 的方法标 `keyword`、`_` 开头的端点标 `function`、JSON 键标 `field`。
-- `lang.split` / `lang.statement_at`：注释与空白不算语句。MySQL/SQLite 与服务端 internal/sqlsplit 同一套规则；PostgreSQL 另认美元引号、`E''`、`::`、嵌套块注释与 `BEGIN ATOMIC … END`；Mongo 按顶层 `;` 或换行（下一行以 `.`、`?` 等开头时续行）；Redis 一行一条、行尾单独的 `\` 续行；ES 是「方法 路径」行到下一个方法行之前（第一条方法行之前的内容单独成一条，执行时报错）。`lang.statement_at` 返回 `{start, end, found}`：光标在语句内或其后的分隔符与空白里都算这一条；光标在两条语句之间、与上一条隔了换行、后面到下一条只有空白时取下一条（同网页版 sqlsplit.ts）；没有语句时 `found` 为 false、`start = end = pos`。
-- `lang.format`：`keyword_case` 为 upper（缺省）/ lower / preserve，`indent` 缺省 2（1~8），行宽 80。只改空白与关键字大小写（表名、列名、函数名一律不改大小写），去掉空语句，语句之间空一行，同一行的注释可能挪到行尾；结果幂等；排完重新做词法比对，对不上就退回只改大小写。SQL 完整排版 SELECT / WITH / INSERT / REPLACE / UPDATE / DELETE / VALUES / EXPLAIN / CREATE TABLE / CREATE VIEW / ALTER TABLE，其余语句（过程、触发器、GRANT、SET 等）只改关键字大小写；DELIMITER 指令保留。Mongo 对象与数组放不下才展开；ES 与网页版 formatES 逐条一致：只替换请求本身（请求之间的注释与空行不动、不插空行），请求行原样（方法名不改大小写、路径不动），请求体是单个合法 JSON 时按 2 格缩进美化（字符串与数字保留原文），NDJSON 接口（路径里有 `_bulk` 或 `_msearch`）每个 JSON 压成一行，请求体有注释、三引号、不是合法 JSON 或（非 NDJSON 时）不止一个值时原样，换行风格跟着原文；Redis 每条一行，只改命令名大小写；json 美化。
+- `lang.tokens`：`text` 总是整个文档，`from`/`to`（UTF-16）只过滤返回的记号（与区间有交集的才返回，小于 0 或缺省表示不限）；词法总是从文本开头算，保证跨区域的块注释与字符串正确（1 MB SQL 约 20 ms）。SQL 里函数名只在紧跟 `(` 时标 `function`；Mongo 的对象键标 `field`、`$` 开头的键标 `keyword`、方法名标 `command`、`db` 标 `variable`；Redis 命令名（两词命令的第二个词也算）标 `command`，命令开头的 `#` 到行尾是注释（Lemi 控制台约定，执行时跳过；续行之后、引号里的 `#` 不是注释），引号里带换行的值是一个跨行的 `string` 记号，续行的反斜杠标 `punct`；ES 的方法标 `keyword`、`_` 开头的端点标 `function`、请求行末尾的 `#` / `//` 注释标 `comment`、JSON 键标 `field`。
+- `lang.split` / `lang.statement_at`：注释与空白不算语句；切出的语句与服务端执行时切出的逐条相同（「执行当前语句」不会多发或少发）。SQL 三种方言直接用 internal/sqlsplit（PostgreSQL 另认美元引号、`E''`、`::`、嵌套块注释与 `BEGIN ATOMIC … END`）；mongo、redis、es 直接调用驱动注册的切分器（`sqlsplit.SplitLang`，与 `lang.classify` 调用驱动注册的分类器同一做法），不带驱动的构建退回引擎里同规则的移植，着色、补全、参数提示与格式化也用这份移植；三门语言与服务端、网页版共用的切分用例（`internal/driver/elasticsearch/testdata/devtools_cases.json`、`internal/driver/mongodb/mshell/testdata/split_cases.json`、`internal/driver/redis/testdata/split_cases.json`）都接进了引擎测试，另有随机拼接文本与服务端逐条对拍。规则：Mongo 按顶层 `;` 或换行，行尾是运算符、逗号、点、开括号或正则时续行，下一个非空非注释字符是 `.`（不是 `.5`）或 `?.` 时续行（以 `?`、`:`、`&&` 开头的行是新语句），见 docs/drivers/mongodb.md §5.3；Redis 一行一条，命令开头的 `#` 到行尾是注释，引号里的换行不切断命令（没闭合的引号一直到文本末尾），引号外「反斜杠 + 换行」续行（反斜杠可以紧贴参数），见 docs/drivers/redis.md §6.1、§6.2；ES 按 docs/drivers/elasticsearch.md §5.2 逐行处理，只看三引号：请求体里的括号、普通字符串、块注释都不影响切分，请求体括号没配平时下一个方法行照样开始新请求（第一条方法行之前的内容单独成一条，执行时报错）。`lang.statement_at` 返回 `{start, end, found}`：光标在语句内或其后的分隔符与空白里都算这一条；光标在两条语句之间、与上一条隔了换行、后面到下一条只有空白时取下一条（同网页版 sqlsplit.ts）；没有语句时 `found` 为 false、`start = end = pos`。
+- `lang.format`：`keyword_case` 为 upper（缺省）/ lower / preserve，`indent` 缺省 2（1~8），行宽 80。只改空白与关键字大小写（表名、列名、函数名一律不改大小写），去掉空语句，语句之间空一行，同一行的注释可能挪到行尾；结果幂等；排完重新做词法比对，对不上就退回只改大小写。SQL 完整排版 SELECT / WITH / INSERT / REPLACE / UPDATE / DELETE / VALUES / EXPLAIN / CREATE TABLE / CREATE VIEW / ALTER TABLE，其余语句（过程、触发器、GRANT、SET 等）只改关键字大小写；DELIMITER 指令保留。Mongo 对象与数组放不下才展开；ES 与网页版 formatES 逐条一致：只替换请求本身（请求之间的注释与空行不动、不插空行），请求行原样（方法名不改大小写、路径不动），请求体是单个合法 JSON 时按 2 格缩进美化（字符串与数字保留原文），NDJSON 接口（路径里有 `_bulk` 或 `_msearch`）每个 JSON 压成一行，请求体有注释、三引号、不是合法 JSON 或（非 NDJSON 时）不止一个值时原样，换行风格跟着原文；Redis 每条一行（续行合成一行，引号里的换行是值的一部分，原样），参数之间一个空格，只改命令名大小写，按 redis-cli 规则解析会出错的命令（引号没闭合、闭合引号后面不是空白）原样；json 美化。
 - `lang.signature`：不在函数参数里时返回 `{label: "", params: [], active: -1}`。SQL 按方言内置函数表（MySQL 约 230、PostgreSQL 约 200、SQLite 约 100 个），Mongo 按集合 / 游标 / db 方法与构造函数，Redis 按命令参数语法；ES 不提供。
 - 补全（`render.Complete`）：核心传入的 `schema` 格式——关系库为补全快照原样 `{"tables": {"表": ["列", …]}}`；Mongo `{"tables" 或 "collections": {"集合": ["字段", "a.b", …]}}`；ES `{"tables" 或 "indices": {"索引": ["字段", …]}, "aliases": ["别名", …]}`；Redis `{"keys": ["样例键", …], "prefixes": ["user:", …]}`。字段缺失或类型不对一律当空。返回项已过滤（先前缀匹配、再子串匹配，大小写不敏感，最多 200 项）并排好序（匹配程度 → 上下文类别 → 大小写也吻合的优先 → 原顺序；`sort` 为 0..n-1，界面继续输入时按它保持顺序）；关键字一律大写；需要引号的名字在 `insert` 里已加好（MySQL 反引号，PostgreSQL / SQLite 双引号，保留字也加），在引号里补全时替换范围从开引号算起；字符串与注释里不补全。`kind` 取值：alias、table、column、keyword、function、type、collection、field、operator、method、command、key、path、index、value。`explicit=false` 时光标不在词上不给结果；`render.Complete` 总是按 explicit=true 给（界面只在输入标识符字符、点号或手动触发时请求）。
 - `lang.classify`：界面在 workspace_run_sql 执行前、生产库危险语句确认时用（真正的只读保证仍在服务端）。逐条语句直接调用服务端注册的语言分类器（`sqlclass.ClassifyLang`：MySQL、SQLite、PostgreSQL 在 internal/sqlclass，MongoDB、Redis、Elasticsearch 由各驱动注册），与服务端执行前的判断、网页版各驱动的 danger 规则是同一套，引擎不另维护规则。`kind` 为 read / dml / ddl / admin / tx / session / call / other（分类器没有注册的语言为 other，按写处理）；`keyword` 为主命令（大写，ES 为「方法 接口」如 `DELETE _DATA_STREAM`）；`read_only` 为只读会话里允许执行；`dangerous` 为需要二次确认（分类器给出危险、必须确认或一律禁止的都算），`confirm` 为任何 AI 档位都必须逐条确认（删库、删索引、FLUSHALL 等），`forbidden` 为 Lemi 一律不执行（服务端会拒绝）；`reason` 是原因（禁止 > 危险 > 必须确认），按 `lang` 参数（zh-CN / en，缺省取 `render.SetLang`）给出：分类器的原因是中文，英文由引擎的对照表翻译（测试会扫描分类器源码，服务端新加的原因没有英文时测试失败）；`tables` 为引用的表 / 集合 / 键 / 索引，`tables_complete` 为是否解析完整。

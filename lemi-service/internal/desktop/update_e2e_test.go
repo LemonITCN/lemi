@@ -463,6 +463,10 @@ func TestUpdatePortableFailureKeepsOld(t *testing.T) {
 	if ue["version"] != "0.2.0" || !strings.Contains(fmt.Sprint(ue["message"]), "版本") || h["updated"] != nil {
 		t.Fatalf("hello 应带回 update_error：%v", h)
 	}
+	// 替换程序不知道界面语言，两种说明都记下：英文界面拿到英文
+	h = mustCall(t, c, "core.hello", map[string]any{"ui": "windows", "lang": "en", "install_kind": "portable"})
+	ue, _ = h["update_error"].(map[string]any)
+	englishOnly(t, "英文界面的 update_error.message", ue["message"])
 	if chk := mustCall(t, c, "update.check", map[string]any{"refresh": true}); chk["downloaded"] != pkg {
 		t.Fatalf("安装包应留着可以重试：%v", chk)
 	}

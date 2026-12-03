@@ -24,9 +24,13 @@ type ImportOptions struct {
 	// BatchDocs 每批最多篇数（默认 1000）；BatchBytes 每批最多字节（默认 10 MB）。
 	BatchDocs  int
 	BatchBytes int
-	// Overwrite 目标上已有同名索引 / 数据流时先删掉（还原前已经由用户确认）；为 false 时同名对象存在即报错。
+	// Overwrite 目标上已有同名的索引、数据流或别名时先删掉（别名是从原来指向的索引上去掉），同名模板替换
+	// （还原前已经由用户确认）；为 false 时同名的索引、数据流、别名存在即报错。
 	Overwrite bool
-	// Rename 改名（还原校验用：lemi_verify_<随机>_<名>）；nil 不改名。
+	// Mapping 还原时的名称映射：备份里的索引、数据流、别名名称 → 目标名称（没有的按原名）。模板按原名还原，
+	// 模板 index_patterns 里写明的索引名随映射改写，改了名的数据流加进它所用模板的 index_patterns。
+	Mapping map[string]string
+	// Rename 还原校验用：索引与数据流的目标名（lemi_verify_<随机>_<名>）；设置了 Rename 时不用 Mapping。
 	Rename func(name string) string
 	// VerifyMode 还原校验：数据流还原成普通索引；不建模板与别名，不设阻塞、管道、生命周期、分配规则；副本数 0。
 	VerifyMode bool
@@ -51,14 +55,24 @@ type ImportStats struct {
 const maxErrors = 50
 
 type importer struct {
-	ctx   context.Context
-	r     esapi.Requester
-	o     ImportOptions
-	st    *ImportStats
-	hdr   *Header
-	cur   *target // 正在导入的对象
-	batch bytes.Buffer
-	n     int
+	ctx      context.Context
+	r        esapi.Requester
+	o        ImportOptions
+	st       *ImportStats
+	hdr      *Header
+	tpls     []pendingTemplate // 包里的模板：读到第一个索引、数据流（或包尾）时统一改写、检查后写入
+	prepared bool
+	claimed  map[string]bool // 已经清过同名对象的别名目标名
+	cur      *target         // 正在导入的对象
+	batch    bytes.Buffer
+	n        int
+}
+
+// pendingTemplate 是还没写入的模板。
+type pendingTemplate struct {
+	kind string // component | index | legacy（包里的目录名）
+	name string
+	body json.RawMessage
 }
 
 // target 是正在导入文档的索引或数据流。
@@ -77,9 +91,18 @@ func (im *importer) errorf(format string, a ...any) {
 	}
 }
 
-func (im *importer) rename(n string) string {
+// dest 索引或数据流写入的目标名。
+func (im *importer) dest(n string) string {
 	if im.o.Rename != nil {
 		return im.o.Rename(n)
+	}
+	return im.mapped(n)
+}
+
+// mapped 按映射的目标名（索引、数据流、别名）。
+func (im *importer) mapped(n string) string {
+	if v := strings.TrimSpace(im.o.Mapping[n]); v != "" {
+		return v
 	}
 	return n
 }
@@ -153,6 +176,9 @@ func (im *importer) entry(name string, r io.Reader) error {
 		im.hdr = &h
 		return nil
 	case name == "summary.json":
+		if err := im.prepare(); err != nil {
+			return err
+		}
 		b, err := readAll(r, 64<<20)
 		if err != nil {
 			return err
@@ -181,6 +207,9 @@ func (im *importer) entry(name string, r io.Reader) error {
 	case len(parts) == 3 && (parts[0] == "indices" || parts[0] == "datastreams"):
 		n, err := decName(parts[1])
 		if err != nil {
+			return err
+		}
+		if err := im.prepare(); err != nil {
 			return err
 		}
 		switch {
@@ -219,18 +248,147 @@ func (im *importer) call(method string, path []string, q url.Values, body any, o
 	return esapi.Call(im.ctx, im.r, method, path, q, body, out)
 }
 
+var templateAPI = map[string]string{"component": "_component_template", "index": "_index_template", "legacy": "_template"}
+
+// template 记下包里的模板（还原校验不建模板）。模板在所有索引之前，prepare 时统一写入。
 func (im *importer) template(kind, name string, body []byte) error {
+	if templateAPI[kind] == "" {
+		return fmt.Errorf("不认识的模板类型 %s", kind)
+	}
+	if im.prepared {
+		return fmt.Errorf("备份包里模板 %s 出现在索引之后", name)
+	}
+	if !im.o.VerifyMode {
+		im.tpls = append(im.tpls, pendingTemplate{kind, name, esapi.CleanTemplate(json.RawMessage(body))})
+	}
+	return nil
+}
+
+// prepare 在写任何索引之前做一次：对照包头检查映射；按映射改写模板（index_patterns 里写明的索引名换成新名称，
+// 改了名的数据流加进它所用模板的 index_patterns）；检查每个数据流的目标名都有开启 data_stream 的模板匹配；
+// 写入模板；最后清掉目标上与别名同名的对象（覆盖，已确认）。前三步失败时还没有写过东西。
+func (im *importer) prepare() error {
+	if im.prepared {
+		return nil
+	}
+	im.prepared = true
+	if im.hdr == nil {
+		return errors.New("不是 Lemi 的 Elasticsearch 备份包（lemies.json 不在开头）")
+	}
 	if im.o.VerifyMode {
 		return nil
 	}
-	api := map[string]string{"component": "_component_template", "index": "_index_template", "legacy": "_template"}[kind]
-	if api == "" {
-		return fmt.Errorf("不认识的模板类型 %s", kind)
+	objs := objectsOfHeader(im.hdr)
+	targets, err := objs.resolve(im.o.Mapping, false)
+	if err != nil {
+		return err
 	}
-	if err := im.call(http.MethodPut, []string{api, name}, nil, esapi.CleanTemplate(json.RawMessage(body)), nil); err != nil {
-		return fmt.Errorf("还原模板 %s 失败：%w", name, err)
+	// index_patterns 里写明的名称：索引与数据流按映射换成新名称
+	rename := func(n string) string {
+		if to, ok := targets[n]; ok && objs.kinds[n] != KindAlias {
+			return to
+		}
+		return n
 	}
-	im.st.Templates++
+	// 改了名的数据流：它所用的模板（在包里时）改写后匹配不上新名称，就把新名称加进去
+	pkg := map[string]tplInfo{}
+	for _, t := range im.tpls {
+		if t.kind == "index" {
+			pkg[t.name] = tplInfoOf(t.name, t.body)
+		}
+	}
+	extra := map[string][]string{}
+	for _, ds := range im.hdr.DataStreams {
+		to, tn := im.dest(ds), im.hdr.StreamTemplates[ds]
+		t, ok := pkg[tn]
+		if to == ds || !ok {
+			continue
+		}
+		var renamed []string
+		for _, p := range t.patterns {
+			if !strings.Contains(p, "*") {
+				p = rename(p)
+			}
+			renamed = append(renamed, p)
+		}
+		if !matchesAny(renamed, to) {
+			extra[tn] = append(extra[tn], to)
+		}
+	}
+	for i, t := range im.tpls {
+		if t.kind == "component" {
+			continue
+		}
+		var add []string
+		if t.kind == "index" {
+			add = extra[t.name]
+		}
+		body, _, err := rewritePatterns(t.body, rename, add)
+		if err != nil {
+			return fmt.Errorf("模板 %s 的定义损坏：%w", t.name, err)
+		}
+		im.tpls[i].body = body
+		if t.kind == "index" {
+			pkg[t.name] = tplInfoOf(t.name, body)
+		}
+	}
+	// 每个数据流的目标名要有开启 data_stream 的组合式模板匹配：目标上已有的模板加上包里改写后的（同名的以包里为准）
+	if len(im.hdr.DataStreams) > 0 {
+		all, err := im.clusterIndexTemplates()
+		if err != nil {
+			return err
+		}
+		for n, t := range pkg {
+			all[n] = t
+		}
+		for _, ds := range im.hdr.DataStreams {
+			to := im.dest(ds)
+			w, ok := winner(all, to)
+			what := "数据流 " + ds
+			if to != ds {
+				what += " 还原成 " + to + " 时"
+			}
+			switch {
+			case !ok:
+				return fmt.Errorf("%s在目标上没有匹配的索引模板（建数据流需要开启了 data_stream 的索引模板）", what)
+			case !w.dataStream:
+				return fmt.Errorf("%s匹配到的索引模板 %s 没有开启 data_stream，建不了数据流", what, w.name)
+			}
+		}
+	}
+	for _, kind := range []string{"component", "index", "legacy"} {
+		for _, t := range im.tpls {
+			if t.kind != kind {
+				continue
+			}
+			if err := im.call(http.MethodPut, []string{templateAPI[kind], t.name}, nil, t.body, nil); err != nil {
+				return fmt.Errorf("还原模板 %s 失败：%w", t.name, err)
+			}
+			im.st.Templates++
+		}
+	}
+	im.tpls = nil
+	// 别名覆盖：目标上已有同名的别名先从原来指向的索引上去掉，同名的索引或数据流删掉（包头里没列出的别名在 finish 时补做）
+	for _, a := range im.hdr.Aliases {
+		if err := im.claimAlias(im.mapped(a)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// claimAlias 第一次用到某个别名的目标名时清掉目标上的同名对象；之后还原的索引都加进这个别名，不再清。
+func (im *importer) claimAlias(name string) error {
+	if im.claimed[name] {
+		return nil
+	}
+	if err := im.clear(name); err != nil {
+		return err
+	}
+	if im.claimed == nil {
+		im.claimed = map[string]bool{}
+	}
+	im.claimed[name] = true
 	return nil
 }
 
@@ -356,11 +514,15 @@ func (im *importer) createIndex(dest string, settings map[string]json.RawMessage
 	return nil
 }
 
+// rolloverAliasSettings 引用别名名称的设置（ILM / ISM 的滚动别名）：别名改了名时随映射改写。
+var rolloverAliasSettings = []string{"index.lifecycle.rollover_alias", "index.plugins.index_state_management.rollover_alias",
+	"index.opendistro.index_state_management.rollover_alias"}
+
 func (im *importer) startIndex(name string, def *IndexDef) error {
 	if err := im.finish(); err != nil {
 		return err
 	}
-	dest := im.rename(name)
+	dest := im.dest(name)
 	if err := im.clear(dest); err != nil {
 		return err
 	}
@@ -368,15 +530,23 @@ func (im *importer) startIndex(name string, def *IndexDef) error {
 	for k, v := range def.Settings {
 		settings[k] = v
 	}
-	var aliases json.RawMessage
 	if im.o.VerifyMode {
 		settings = verifySettings(settings)
 	} else {
 		// 写入期间不跑管道（导出的 _source 已经是处理过的结果），写完再设回去
 		settings["index.default_pipeline"] = json.RawMessage(`"_none"`)
 		settings["index.final_pipeline"] = json.RawMessage(`"_none"`)
+		for _, k := range rolloverAliasSettings {
+			var a string
+			if v, ok := settings[k]; ok && json.Unmarshal(v, &a) == nil && im.mapped(a) != a {
+				settings[k], _ = esapi.Marshal(im.mapped(a))
+			}
+		}
 	}
-	if err := im.createIndex(dest, settings, def.Mappings, aliases); err != nil {
+	if err := im.createIndex(dest, settings, def.Mappings, nil); err != nil {
+		return err
+	}
+	if err := im.dropAutoAliases(dest); err != nil {
 		return err
 	}
 	im.st.Indices++
@@ -388,7 +558,7 @@ func (im *importer) startStream(name string, def *StreamDef) error {
 	if err := im.finish(); err != nil {
 		return err
 	}
-	dest := im.rename(name)
+	dest := im.dest(name)
 	if err := im.clear(dest); err != nil {
 		return err
 	}
@@ -397,6 +567,9 @@ func (im *importer) startStream(name string, def *StreamDef) error {
 		delete(settings, "index.default_pipeline")
 		delete(settings, "index.final_pipeline")
 		if err := im.createIndex(dest, settings, stripStreamMeta(def.Mappings), nil); err != nil {
+			return err
+		}
+		if err := im.dropAutoAliases(dest); err != nil {
 			return err
 		}
 		im.cur = &target{name: name, dest: dest}
@@ -519,7 +692,10 @@ func (im *importer) finish() error {
 		if err := json.Unmarshal(t.def.Aliases, &aliases); err == nil && len(aliases) > 0 {
 			var actions []any
 			for a, d := range aliases {
-				add := map[string]any{"index": t.dest, "alias": a}
+				if err := im.claimAlias(im.mapped(a)); err != nil {
+					return err
+				}
+				add := map[string]any{"index": t.dest, "alias": im.mapped(a)}
 				var m map[string]json.RawMessage
 				_ = json.Unmarshal(d, &m)
 				for k, v := range m {
@@ -543,6 +719,33 @@ func (im *importer) finish() error {
 		if err := im.call(http.MethodPost, []string{t.dest, "_close"}, nil, nil, nil); err != nil {
 			return fmt.Errorf("关闭 %s 失败：%w", t.dest, err)
 		}
+	}
+	return nil
+}
+
+// dropAutoAliases 建索引时目标上的模板可能自动加上别名：还原的索引只要备份里的别名（finish 时按映射加），
+// 这里先全部去掉，免得还原的副本（特别是改了名的）混进目标上已有的别名。
+func (im *importer) dropAutoAliases(dest string) error {
+	var out map[string]struct {
+		Aliases map[string]json.RawMessage `json:"aliases"`
+	}
+	if err := im.call(http.MethodGet, []string{dest, "_alias"}, nil, nil, &out); err != nil {
+		if esapi.IsStatus(err, http.StatusNotFound) {
+			return nil
+		}
+		return fmt.Errorf("读取 %s 的别名失败：%w", dest, err)
+	}
+	var actions []any
+	for idx, v := range out {
+		for a := range v.Aliases {
+			actions = append(actions, map[string]any{"remove": map[string]any{"index": idx, "alias": a}})
+		}
+	}
+	if len(actions) == 0 {
+		return nil
+	}
+	if err := im.call(http.MethodPost, []string{"_aliases"}, nil, map[string]any{"actions": actions}, nil); err != nil {
+		return fmt.Errorf("去掉模板给 %s 加上的别名失败：%w", dest, err)
 	}
 	return nil
 }

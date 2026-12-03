@@ -65,6 +65,8 @@ export default {
     title: 'Restore backup', target: 'Restore into', targetHelp: 'Only connections of the same type in this workspace that you can write to.', noTarget: 'No connection to restore into (same type and write access required)',
     source: 'Read from storage target', auto: 'Automatic', method: 'Restore with', methodMysql: 'mysql client', methodPsql: 'psql client', methodMongorestore: 'mongorestore', methodLemi: 'Lemi importer', methodFile: 'Replace the database file', methodCommands: 'Run the command text',
     mappingPg: 'Schema mapping', mappingHelpPg: 'Left: schemas in the backup. Right: the schema to restore into (created if missing). Only the Lemi importer can rename.',
+    mappingEs: 'Name mapping', mappingHelpEs: 'Left: indices, data streams and aliases in the backup. Right: the names to restore them as. Templates keep their names; index names written in templates follow the mapping, and a renamed data stream is added to the patterns of the template it uses.',
+    docs: '{n} documents', esConfirm: '{n} objects with the same names already exist on the target and will be overwritten: indices and data streams are deleted and recreated, aliases point only to the restored indices, and templates are replaced. Type the connection name "{name}" to confirm.',
     mapping: 'Database names', mappingHelp: 'Left: databases in the backup. Right: database to restore into (created if missing).', from: 'In backup', to: 'Restore into',
     precheck: 'Check', prechecking: 'Checking…', exists: 'Exists', notExists: 'Will be created', tables: '{n} objects', empty: 'Empty',
     needConfirm: 'The target is not empty; objects with the same names will be overwritten. Type "{name}" to confirm.', confirmPh: 'Type {name}',

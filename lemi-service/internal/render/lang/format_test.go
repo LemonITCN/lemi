@@ -1,11 +1,13 @@
 package lang
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/LemonITCN/lemi/lemi-service/internal/driver/redis/rsyntax"
 	"github.com/LemonITCN/lemi/lemi-service/internal/render/golden"
 )
 
@@ -46,6 +48,37 @@ func sqlCode(src string, d dialect) []string {
 		out = append(out, s)
 	}
 	return out
+}
+
+// sameRedisCommands 格式化前后按服务端 rsyntax 切分、解析出的命令相同（命令名与子命令不分大小写；解析出错的命令原文相同）。
+func sameRedisCommands(a, b string) bool {
+	sa, sb := rsyntax.Split(a), rsyntax.Split(b)
+	if len(sa) != len(sb) {
+		return false
+	}
+	for i := range sa {
+		pa, ea := rsyntax.Parse(sa[i].Text)
+		pb, eb := rsyntax.Parse(sb[i].Text)
+		if (ea != nil) != (eb != nil) {
+			return false
+		}
+		if ea != nil {
+			if sa[i].Text != sb[i].Text {
+				return false
+			}
+			continue
+		}
+		if len(pa) != len(pb) {
+			return false
+		}
+		for j := range pa {
+			if j < 2 && bytes.EqualFold(pa[j], pb[j]) || bytes.Equal(pa[j], pb[j]) {
+				continue
+			}
+			return false
+		}
+	}
+	return true
 }
 
 func sqlDialectOf(l string) dialect {
@@ -90,6 +123,10 @@ func TestFormatGolden(t *testing.T) {
 			case LangMongo:
 				if !sameJSTokens(string(in), out) {
 					t.Errorf("格式化改变了 Mongo 语句")
+				}
+			case LangRedis:
+				if !sameRedisCommands(string(in), out) {
+					t.Errorf("格式化改变了 Redis 命令")
 				}
 			}
 		})
