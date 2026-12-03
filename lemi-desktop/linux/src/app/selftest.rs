@@ -122,7 +122,6 @@ pub struct Env {
     pub ws: String,
     /// 示例 SQLite 连接「示例库」
     pub conn: crate::core::model::Conn,
-    pub db: String,
 }
 
 /// 只跑部分自测（开发时用）：环境变量 `LEMI_SELFTEST_ONLY=core,backup,…`；不设为全部。
@@ -472,7 +471,7 @@ pub async fn run(main: Rc<MainWindow>, out: PathBuf, data: PathBuf) {
     // 第二轮各模块（每个模块自己出页面截图与检查项）：先收起 AI 面板，各页按完整的工作区宽度截图
     main.hide_ai();
     settle(main.window.upcast_ref(), 300).await;
-    let env = Env { main: main.clone(), seed: seed.clone(), server: SERVER.to_string(), ws: ws.clone(), conn: conn.clone(), db: db.clone() };
+    let env = Env { main: main.clone(), seed: seed.clone(), server: SERVER.to_string(), ws: ws.clone(), conn: conn.clone() };
     if want("backup") {
         crate::features::backup::selftest(&mut rep, &env).await;
     }

@@ -61,7 +61,6 @@ pub struct ChannelPicker {
     data: RefCell<Channels>,
     chips: gtk::Box,
     list: gtk::Box,
-    changed: RefCell<Vec<Rc<dyn Fn()>>>,
 }
 
 impl ChannelPicker {
@@ -96,7 +95,6 @@ impl ChannelPicker {
             data: RefCell::new(Channels::default()),
             chips,
             list,
-            changed: RefCell::new(Vec::new()),
         });
         me.render_chips();
         let w = Rc::downgrade(&me);
@@ -119,10 +117,6 @@ impl ChannelPicker {
 
     pub fn selected(&self) -> Vec<String> {
         self.selected.borrow().clone()
-    }
-
-    pub fn connect_changed(&self, f: impl Fn() + 'static) {
-        self.changed.borrow_mut().push(Rc::new(f));
     }
 
     fn render_chips(&self) {
@@ -202,10 +196,6 @@ impl ChannelPicker {
                     }
                 }
                 me.render_chips();
-                let fs: Vec<Rc<dyn Fn()>> = me.changed.borrow().clone();
-                for f in fs {
-                    f();
-                }
             });
             self.list.append(&row);
         }
