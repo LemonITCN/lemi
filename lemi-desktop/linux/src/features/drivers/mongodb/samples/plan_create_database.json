@@ -1,0 +1,7 @@
+{
+  "atomic": false,
+  "statements": [
+    "db.getSiblingDB(\"reporting\").createCollection(\"daily\")"
+  ],
+  "warnings": []
+}

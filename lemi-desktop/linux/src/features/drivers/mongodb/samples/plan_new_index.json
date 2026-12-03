@@ -1,0 +1,9 @@
+{
+  "atomic": false,
+  "statements": [
+    "db.getSiblingDB(\"shop\").orders.createIndex({\"address.city\":1,\"created\":-1}, {\"name\":\"city_created\"})"
+  ],
+  "warnings": [
+    "大集合上建索引需要一些时间，期间写入会变慢"
+  ]
+}

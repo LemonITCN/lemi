@@ -1,0 +1,7 @@
+{
+  "atomic": false,
+  "statements": [
+    "db.getSiblingDB(\"shop\").createCollection(\"events\", {\"capped\":true,\"size\":1048576,\"max\":10000})"
+  ],
+  "warnings": []
+}
