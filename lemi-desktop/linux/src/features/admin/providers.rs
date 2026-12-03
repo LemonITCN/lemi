@@ -400,11 +400,12 @@ async fn edit_dialog(parent: Option<&gtk::Window>, server: &str, p: Option<&Valu
         sw.set_propagate_natural_height(true);
         d.content.append(&sw);
     }
-    // 测试
+    // 测试：模型 ID 可选（填了再发一句话），说明在「i」里
     let trow = util::hbox(8);
     trow.set_margin_top(8);
-    let test_model = util::entry("", &tr("agent.prov.testModel"));
-    test_model.set_width_chars(26);
+    let test_model = util::entry("", &tr("agent.prov.modelId"));
+    test_model.add_css_class("lemi-mono");
+    test_model.set_width_chars(22);
     let test_btn = util::button(Some("play"), &tr("common.test"));
     let result = util::label("");
     result.set_wrap(true);
@@ -413,6 +414,7 @@ async fn edit_dialog(parent: Option<&gtk::Window>, server: &str, p: Option<&Valu
     result.set_selectable(true);
     trow.append(&test_model);
     trow.append(&test_btn);
+    trow.append(&util::info_tip(&tr("agent.prov.testModel")));
     trow.append(&result);
     d.content.append(&trow);
     d.add_button(&tr("common.cancel"), "cancel", "");

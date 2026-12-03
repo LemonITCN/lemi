@@ -36,9 +36,9 @@ pub async fn run(parent: Option<&gtk::Window>, server: &str, report: &Value) {
     let link_box = util::vbox(6);
     d.content.append(&link_box);
     let g = util::FormGrid::new();
-    let pw = util::password_entry(&tr("reports.passwordPh"));
+    let pw = util::password_entry(&tr("common.optional"));
     pw.set_hexpand(true);
-    g.add(&tr("reports.password"), "", &pw);
+    g.add(&tr("reports.password"), &tr("reports.passwordPh"), &pw);
     let days: Vec<(String, String)> = vec![
         ("1".into(), trf!("agent.mcp.days", n = 1)),
         ("7".into(), trf!("agent.mcp.days", n = 7)),
@@ -126,7 +126,7 @@ pub async fn run(parent: Option<&gtk::Window>, server: &str, report: &Value) {
     d.close();
 }
 
-/// 生成后的链接：可选中、可复制；只在这里显示一次。
+/// 生成后的链接：可选中、可复制（「只显示一次」的说明在「i」里）；别人打不开时下面一行警示。
 fn show_link(bx: &gtk::Box, link: &str, reachable: bool) {
     util::clear_box(bx);
     let row = util::hbox(6);
@@ -146,19 +146,9 @@ fn show_link(bx: &gtk::Box, link: &str, reachable: bool) {
         util::toast_info(&tr("common.copied"));
     });
     row.append(&copy);
+    row.append(&util::info_tip(&tr("reports.linkOnce")));
     bx.append(&row);
-    let hint = util::label(&tr("reports.linkOnce"));
-    hint.add_css_class("lemi-muted");
-    hint.add_css_class("lemi-small");
-    hint.set_wrap(true);
-    hint.set_max_width_chars(60);
-    bx.append(&hint);
     if !reachable {
-        let h2 = util::label(&tr("linux.reports.localLinkHint"));
-        h2.add_css_class("lemi-warning");
-        h2.add_css_class("lemi-small");
-        h2.set_wrap(true);
-        h2.set_max_width_chars(60);
-        bx.append(&h2);
+        bx.append(&super::local_link_warning());
     }
 }

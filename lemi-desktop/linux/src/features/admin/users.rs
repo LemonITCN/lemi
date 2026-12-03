@@ -75,8 +75,7 @@ pub fn page() -> gtk::Widget {
             match api::post(&server, "/admin/invites", json!({"role": "user", "workspace_id": ws, "workspace_role": "member"})).await {
                 Ok(v) => {
                     let (link, reachable) = crate::features::reports::public_link(&server, "", api::s(&v, "path"));
-                    let extra = if reachable { None } else { Some(tr("linux.reports.localLinkHint")) };
-                    common::show_secret(parent.as_ref(), &tr("settings.inviteLink"), &tr("settings.shownOnce"), &link, extra).await;
+                    common::show_secret(parent.as_ref(), &tr("settings.inviteLink"), &tr("settings.shownOnce"), &link, !reachable).await;
                 }
                 Err(e) => util::toast_error(&e.text()),
             }
@@ -202,7 +201,7 @@ async fn run_action(parent: Option<&gtk::Window>, server: &str, u: &Value, actio
             .await
             {
                 Ok(v) => {
-                    common::show_secret(parent, &tr("settings.tempPassword"), &tr("settings.shownOnce"), api::s(&v, "temp_password"), None).await;
+                    common::show_secret(parent, &tr("settings.tempPassword"), &tr("settings.shownOnce"), api::s(&v, "temp_password"), false).await;
                     false
                 }
                 Err(e) => {
@@ -308,12 +307,8 @@ async fn create_dialog(parent: Option<&gtk::Window>, server: &str) -> bool {
     g.add(&tr("settings.instanceRole"), "", &role);
     g.add(&tr("settings.joinWorkspace"), "", &ws);
     d.content.append(&g.grid);
-    let hint = util::label(&tr("settings.tempPasswordHint"));
-    hint.add_css_class("lemi-muted");
-    hint.add_css_class("lemi-small");
-    hint.set_wrap(true);
-    hint.set_max_width_chars(56);
-    d.content.append(&hint);
+    // 临时口令怎么用：放在底部左侧的「i」里
+    d.footer_start.append(&util::info_tip(&tr("settings.tempPasswordHint")));
     d.add_button(&tr("common.cancel"), "cancel", "");
     let ok = d.add_button(&tr("common.create"), "ok", "primary");
     d.set_default(&ok);
@@ -338,7 +333,7 @@ async fn create_dialog(parent: Option<&gtk::Window>, server: &str) -> bool {
                 d.close();
                 let pw = api::s(&v, "temp_password");
                 if !pw.is_empty() {
-                    common::show_secret(parent, &tr("settings.tempPassword"), &tr("settings.shownOnce"), pw, None).await;
+                    common::show_secret(parent, &tr("settings.tempPassword"), &tr("settings.shownOnce"), pw, false).await;
                 }
                 return true;
             }

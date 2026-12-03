@@ -102,11 +102,12 @@ pub fn personal_page() -> gtk::Widget {
 pub fn workspace_page() -> gtk::Widget {
     let root = util::vbox(8);
     let Some((server, ws, _)) = current() else { return root.upcast() };
-    root.append(&common::header(&tr("agent.settings.workspace"), "", &[]));
+    let can_edit = crate::features::reports::ws_rank(&server, &ws) >= 3;
+    // 只读（不是空间管理员）的原因放在标题旁的「i」里
+    root.append(&common::header(&tr("agent.settings.workspace"), &if can_edit { String::new() } else { tr("linux.admin.wsAiReadonly") }, &[]));
     let body = util::vbox(0);
     body.append(&util::spinner());
     root.append(&body);
-    let can_edit = crate::features::reports::ws_rank(&server, &ws) >= 3;
     glib::spawn_future_local(async move {
         let s = api::get(&server, &format!("/workspaces/{}/ai/settings", api::enc(&ws))).await;
         let m = api::get_q(&server, &format!("/workspaces/{}/ai/models", api::enc(&ws)), json!({"all": "1"})).await;
@@ -126,11 +127,6 @@ pub fn workspace_page() -> gtk::Widget {
 fn workspace_form(body: &gtk::Box, server: &str, ws: &str, s: &Value, m: &Value, can_edit: bool) {
     let all: Vec<Value> = api::arr(m, "models").to_vec();
     let enabled: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(api::arr(s, "models").iter().filter_map(|x| x.as_str().map(String::from)).collect()));
-    if !can_edit {
-        let h = util::message_box("hint", &tr("linux.admin.wsAiReadonly"));
-        h.set_margin_bottom(8);
-        body.append(&h);
-    }
     // 可用模型
     let mh = util::hbox(4);
     mh.append(&util::heading(&tr("agent.ws.models")));

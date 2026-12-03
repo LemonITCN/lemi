@@ -185,16 +185,10 @@ pub fn spin(v: f64, min: f64, max: f64) -> gtk::SpinButton {
     s
 }
 
-/// 只显示一次的密钥 / 链接（临时口令、邀请链接、访问令牌）：可选中、可复制。
-pub async fn show_secret(parent: Option<&gtk::Window>, title: &str, hint: &str, value: &str, extra: Option<String>) {
+/// 只显示一次的密钥 / 链接（临时口令、邀请链接、访问令牌）：可选中、可复制；「只显示一次」等说明在「i」里。
+/// `unreachable`：链接别人暂时打不开（本机没开对外服务），下面加一行警示。
+pub async fn show_secret(parent: Option<&gtk::Window>, title: &str, tip: &str, value: &str, unreachable: bool) {
     let d = Dialog::new(parent, title, 480);
-    if !hint.is_empty() {
-        let h = util::label(hint);
-        h.add_css_class("lemi-muted");
-        h.set_wrap(true);
-        h.set_max_width_chars(54);
-        d.content.append(&h);
-    }
     let row = util::hbox(6);
     row.add_css_class("lemi-hintbox");
     let l = util::label(value);
@@ -205,14 +199,14 @@ pub async fn show_secret(parent: Option<&gtk::Window>, title: &str, hint: &str, 
     l.set_max_width_chars(48);
     l.set_hexpand(true);
     row.append(&l);
+    if !tip.is_empty() {
+        let t = util::info_tip(tip);
+        t.set_valign(gtk::Align::Start);
+        row.append(&t);
+    }
     d.content.append(&row);
-    if let Some(e) = extra {
-        let x = util::label(&e);
-        x.add_css_class("lemi-warning");
-        x.add_css_class("lemi-small");
-        x.set_wrap(true);
-        x.set_max_width_chars(54);
-        d.content.append(&x);
+    if unreachable {
+        d.content.append(&crate::features::reports::local_link_warning());
     }
     let copy = d.add_button(&tr("common.copy"), "copy", "");
     let done = d.add_button(&tr("common.done"), "done", "primary");

@@ -183,6 +183,21 @@ pub fn public_link(server: &str, url: &str, path: &str) -> (String, bool) {
     }
 }
 
+/// 链接别人暂时打不开（本机没开对外服务）：一行警示，怎么办放在「i」里。公开链接与邀请链接共用。
+pub fn local_link_warning() -> gtk::Box {
+    use gtk::prelude::*;
+    let row = crate::widgets::util::hbox(6);
+    let ic = crate::core::icons::image("warning", 14);
+    ic.add_css_class("lemi-warning");
+    row.append(&ic);
+    let l = crate::widgets::util::label(&tr("linux.reports.localLinkOff"));
+    l.add_css_class("lemi-warning");
+    crate::widgets::util::ellipsize(&l);
+    row.append(&l);
+    row.append(&crate::widgets::util::info_tip(&tr("linux.reports.localLinkHint")));
+    row
+}
+
 /// 界面语言（导出 HTML 的 lang）。
 pub(crate) fn ui_lang() -> &'static str {
     if crate::core::strings::is_zh() {

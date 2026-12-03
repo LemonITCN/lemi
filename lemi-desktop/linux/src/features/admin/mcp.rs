@@ -392,7 +392,7 @@ async fn create_token(parent: Option<&gtk::Window>, server: &str) -> bool {
         match r {
             Ok(v) => {
                 d.close();
-                common::show_secret(parent, &tr("agent.mcp.tokenCreated"), &tr("agent.mcp.tokenOnce"), api::s(&v, "token"), None).await;
+                common::show_secret(parent, &tr("agent.mcp.tokenCreated"), &tr("agent.mcp.tokenOnce"), api::s(&v, "token"), false).await;
                 return true;
             }
             Err(e) => util::toast_error(&e.text()),

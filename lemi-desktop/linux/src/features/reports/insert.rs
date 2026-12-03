@@ -174,9 +174,9 @@ pub async fn run(parent: Option<&gtk::Window>, server: &str, ws: &str, kind: &st
     let g = util::FormGrid::new();
     let caption = util::entry("", &tr("common.optional"));
     g.add(&tr("linux.reports.caption"), &tr("linux.reports.captionTip"), &caption);
-    let manual = util::entry("", &tr("linux.reports.byIdPh"));
+    let manual = util::entry("", &tr("common.optional"));
     manual.add_css_class("lemi-mono");
-    g.add(&tr("linux.reports.byId"), "", &manual);
+    g.add(&tr("linux.reports.byId"), &tr("linux.reports.byIdPh"), &manual);
     d.content.append(&g.grid);
     d.add_button(&tr("common.cancel"), "cancel", "");
     let ok = d.add_button(&tr("linux.reports.insertDo"), "ok", "primary");

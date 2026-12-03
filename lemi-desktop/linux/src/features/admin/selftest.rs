@@ -139,6 +139,33 @@ pub async fn run(rep: &mut Report, env: &Env) {
 
         // 对话框
         match id {
+            "users" => {
+                // 新建用户（临时口令的说明在底部「i」里）、生成邀请链接（只显示一次，本机没开对外服务时有警示）
+                for (label, title, shot) in [
+                    (tr("settings.newUser"), tr("settings.newUser"), "settings-users-new"),
+                    (tr("settings.invite"), tr("settings.inviteLink"), "settings-users-invite"),
+                ] {
+                    let btn = page.as_ref().and_then(|p| {
+                        find_all::<gtk::Button>(p).into_iter().find(|b| find_all::<gtk::Label>(b.upcast_ref()).iter().any(|l| l.text().as_str() == label.as_str()))
+                    });
+                    let Some(btn) = btn else {
+                        rep.check(shot, Err(format!("button {label} not found")));
+                        continue;
+                    };
+                    btn.emit_clicked();
+                    let t2 = title.clone();
+                    if wait_until(6, move || window_titled(&t2).is_some()).await {
+                        if let Some(d) = window_titled(&title) {
+                            settle(d.upcast_ref(), 500).await;
+                            rep.shot(shot, &d, None).await;
+                            d.close();
+                        }
+                    } else {
+                        rep.check(shot, Err(format!("dialog {title} did not open")));
+                    }
+                    glib::timeout_future(std::time::Duration::from_millis(200)).await;
+                }
+            }
             "system" => {
                 // 下半页：网络策略、查询与 AI 限制、保存
                 if let Some(sw) = page.as_ref().and_then(|p| p.clone().downcast::<gtk::ScrolledWindow>().ok()) {
