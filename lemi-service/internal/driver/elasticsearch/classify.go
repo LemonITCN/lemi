@@ -361,6 +361,9 @@ func (c *classifier) classify() {
 		}
 		if m == "PUT" || m == "POST" || m == "DELETE" {
 			c.set(sqlclass.DDL)
+			if m == "DELETE" {
+				c.info.Dangerous = "删除别名"
+			}
 			if c.hasIdx {
 				c.refIdxOnly()
 				if len(c.api) > 1 {
@@ -646,8 +649,10 @@ func (c *classifier) snapshotRules() {
 		c.info.Forbidden = "注册或修改快照仓库（仓库可以读写服务器上的任意目录，请在服务器上配置）"
 	case last == "_verify" || last == "_cleanup" || last == "_analyze":
 		c.set(sqlclass.Admin)
+		c.info.Dangerous = "快照仓库或快照的写操作"
 	case n <= 2 && m == "DELETE":
 		c.set(sqlclass.Admin)
+		c.info.Dangerous = "快照仓库或快照的写操作"
 		c.info.Confirm = "删除快照仓库的注册必须由用户确认"
 	case last == "_restore" || last == "_mount":
 		c.set(sqlclass.Admin)
@@ -657,6 +662,7 @@ func (c *classifier) snapshotRules() {
 	default:
 		c.set(sqlclass.Admin)
 		c.info.Confirm = "快照的创建、克隆与删除必须由用户确认"
+		c.info.Dangerous = "快照仓库或快照的写操作"
 		if m == "DELETE" {
 			c.info.Dangerous = "删除快照"
 		}
