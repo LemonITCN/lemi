@@ -13,6 +13,7 @@ type axisDef struct {
 	explicit bool // 写了 data（类目由配置给出）
 	cats     []string
 	catIdx   map[string]int
+	nf       numFmt // lemi_format
 }
 
 func parseAxisDefs(v any, dim string) []*axisDef {
@@ -32,7 +33,7 @@ func parseAxisDefs(v any, dim string) []*axisDef {
 		default:
 			k = def
 		}
-		d := &axisDef{opt: ao, kind: k, dim: dim, index: i, catIdx: map[string]int{}}
+		d := &axisDef{opt: ao, kind: k, dim: dim, index: i, catIdx: map[string]int{}, nf: parseNumFmt(ao["lemi_format"])}
 		if k == "category" {
 			if data := asArr(ao["data"]); data != nil {
 				d.explicit = true
@@ -78,7 +79,8 @@ func (c *Chart) prepareSeries() {
 			so = obj{}
 		}
 		t := getStr(so, "", "type")
-		s := &series{idx: i, raw: t, typ: normType(t), name: getStr(so, "", "name"), opt: so}
+		s := &series{idx: i, raw: t, typ: normType(t), name: getStr(so, "", "name"), opt: so,
+			nf: parseNumFmt(so["lemi_format"]), tipTpl: getStr(so, "", "tooltip", "valueFormatter")}
 		c.series = append(c.series, s)
 		switch {
 		case cartesianTypes[s.typ]:

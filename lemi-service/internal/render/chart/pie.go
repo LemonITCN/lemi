@@ -188,7 +188,7 @@ func (r *renderer) drawPie(s *series) {
 		if sum > 0 {
 			pct = sl.v / sum * 100
 		}
-		el.Tip = r.sc.AddTip(scene.Tip{Title: s.name, Rows: []scene.TipRow{{Color: sl.col, Label: sl.it.name, Value: fmtNum(sl.v) + " (" + fmtFixed(pct, 2) + "%)"}}})
+		el.Tip = r.sc.AddTip(scene.Tip{Title: s.name, Rows: []scene.TipRow{{Color: sl.col, Label: sl.it.name, Value: r.tipVal(s, nil, sl.v) + " (" + fmtFixed(pct, 2) + "%)"}}})
 		r.mid = append(r.mid, el)
 		// 标签
 		lb := mergeObj(lbBase, sl.it.label)
@@ -198,7 +198,7 @@ func (r *renderer) drawPie(s *series) {
 		pctStr := fmtNum(roundTo(pct, int(clamp(getNum(s.opt, 2, "percentPrecision"), 0, 6))))
 		text := sl.it.name
 		if f, ok := lb["formatter"].(string); ok {
-			text = applyTpl(f, tplCtx{a: s.name, b: sl.it.name, c: fmtNum(sl.v), d: pctStr, dims: s.dims, vals: sl.it.raw})
+			text = applyTpl(f, tplCtx{a: s.name, b: sl.it.name, c: r.labelVal(s, nil, sl.v), d: pctStr, dims: s.dims, vals: sl.it.raw})
 		}
 		if text == "" {
 			continue
@@ -454,7 +454,7 @@ func (r *renderer) drawFunnel(s *series) {
 		if sum > 0 {
 			pct = sl.v / sum * 100
 		}
-		el.Tip = r.sc.AddTip(scene.Tip{Title: s.name, Rows: []scene.TipRow{{Color: sl.col, Label: sl.it.name, Value: fmtNum(sl.v)}}})
+		el.Tip = r.sc.AddTip(scene.Tip{Title: s.name, Rows: []scene.TipRow{{Color: sl.col, Label: sl.it.name, Value: r.tipVal(s, nil, sl.v)}}})
 		r.mid = append(r.mid, el)
 		ilb := mergeObj(lb, sl.it.label)
 		if !getBool(ilb, true, "show") {
@@ -462,7 +462,7 @@ func (r *renderer) drawFunnel(s *series) {
 		}
 		text := sl.it.name
 		if f, ok := ilb["formatter"].(string); ok {
-			text = applyTpl(f, tplCtx{a: s.name, b: sl.it.name, c: fmtNum(sl.v), d: fmtFixed(pct, 2), dims: s.dims, vals: sl.it.raw})
+			text = applyTpl(f, tplCtx{a: s.name, b: sl.it.name, c: r.labelVal(s, nil, sl.v), d: fmtFixed(pct, 2), dims: s.dims, vals: sl.it.raw})
 		}
 		if text == "" {
 			continue

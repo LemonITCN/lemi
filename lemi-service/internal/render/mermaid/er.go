@@ -227,6 +227,9 @@ func (m *erModel) render(c *ctx) *scene.Scene {
 		g.Edges = append(g.Edges, le)
 	}
 	res := layout.Layout(g)
+	if compactSpacing(g, res) {
+		res = layout.Layout(g)
+	}
 	b := scene.New(0, 0, "")
 	// 关系线
 	type lbl struct {

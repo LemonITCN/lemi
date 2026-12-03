@@ -224,17 +224,19 @@ func (it *item) val(i int) float64 {
 }
 
 type series struct {
-	idx   int
-	typ   string // 规范后的类型（effectScatter → scatter，pictorialBar → bar）
-	raw   string // 原始类型
-	name  string
-	opt   obj
-	items []*item
-	dims  []string // 维度名（dataset 来的）
-	coord string   // cartesian | radar | polar | none | gl | calendar
-	xi    int      // xAxisIndex
-	yi    int      // yAxisIndex
-	stack string
+	idx    int
+	typ    string // 规范后的类型（effectScatter → scatter，pictorialBar → bar）
+	raw    string // 原始类型
+	name   string
+	opt    obj
+	items  []*item
+	dims   []string // 维度名（dataset 来的）
+	coord  string   // cartesian | radar | polar | none | gl | calendar
+	xi     int      // xAxisIndex
+	yi     int      // yAxisIndex
+	stack  string
+	nf     numFmt // lemi_format
+	tipTpl string // tooltip.valueFormatter（字符串模板）
 	// 桑基图
 	links []*link
 	// 不支持

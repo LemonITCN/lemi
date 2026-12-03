@@ -23,7 +23,38 @@ func sample() *scene.Scene {
 		&scene.Group{Items: []scene.Item{&scene.Text{X: 0, Y: 0, S: "rot", Size: 10, Color: "#c00", Rot: -45, MaxW: 30}}, Clip: &[4]float64{0, 0, 200, 120}, Opacity: 0.5, TX: 170, TY: 100},
 	)
 	s.Camera = &scene.Camera{Alpha: 30, Beta: 40, Distance: 200}
+	s.AxisPointer = &scene.AxisPointer{Type: "line", Color: "#b9bec9", SW: 1, Dash: []float64{4, 4}}
+	s.AxisTips = []scene.AxisTip{{X0: 0, X1: 100, Y0: 10, Y1: 110, Line: 50, Tip: 0}, {X0: 100, X1: 200, Y0: 10, Y1: 110, Line: 150.004, Tip: 0}}
 	return s
+}
+
+func TestAxisTips(t *testing.T) {
+	s := sample()
+	b, _ := json.Marshal(s)
+	for _, want := range []string{`"axis_pointer":{"type":"line","color":"#b9bec9","sw":1,"dash":[4,4]}`,
+		`"axis_tips":[{"x0":0,"x1":100,"y0":10,"y1":110,"line_x":50,"tip":0},{"x0":100,"x1":200,"y0":10,"y1":110,"line_x":150,"tip":0}]`} {
+		if !strings.Contains(string(b), want) {
+			t.Fatalf("缺少 %s：%s", want, b)
+		}
+	}
+	if i := s.AxisTipAt(120, 50); i != 1 {
+		t.Fatalf("分段命中：%d", i)
+	}
+	if i := s.AxisTipAt(120, 200); i != -1 {
+		t.Fatalf("绘图区外不应命中：%d", i)
+	}
+	// 横向（条形图）分段：line_y
+	h := scene.New(100, 100, "")
+	h.AxisPointer = &scene.AxisPointer{Type: "shadow", Color: "#d2dbee33"}
+	h.AxisTips = []scene.AxisTip{{X0: 10, X1: 90, Y0: 0, Y1: 50, Line: 25, Horiz: true, Tip: 0}}
+	hb, _ := json.Marshal(h)
+	if !strings.Contains(string(hb), `"line_y":25`) || strings.Contains(string(hb), `"line_x"`) {
+		t.Fatalf("横向分段：%s", hb)
+	}
+	var back scene.Scene
+	if err := json.Unmarshal(hb, &back); err != nil || len(back.AxisTips) != 1 || !back.AxisTips[0].Horiz || back.AxisPointer.Type != "shadow" {
+		t.Fatalf("解码：%+v %v", back.AxisTips, err)
+	}
 }
 
 func TestJSONRoundTrip(t *testing.T) {

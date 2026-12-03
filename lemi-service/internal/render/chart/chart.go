@@ -26,6 +26,8 @@ type Chart struct {
 	gl       [3]*axisDef // 3D 的 x、y、z 轴
 	colors   []string    // option.color
 	trigger  string      // tooltip.trigger：item | axis | none
+	tipNF    numFmt      // tooltip.lemi_format
+	tipTpl   string      // tooltip.valueFormatter（字符串模板）
 
 	// 只在 Prepare 期间用：等类目收集完再解析坐标的数据项
 	pend  []pending
@@ -86,6 +88,8 @@ func (c *Chart) prepare() {
 	if getBool(opt, true, "tooltip", "show") == false {
 		c.trigger = "none"
 	}
+	c.tipNF = parseNumFmt(get(opt, "tooltip", "lemi_format"))
+	c.tipTpl = getStr(opt, "", "tooltip", "valueFormatter")
 	c.datasets = parseDatasets(opt)
 	c.xAxes = parseAxisDefs(opt["xAxis"], "x")
 	c.yAxes = parseAxisDefs(opt["yAxis"], "y")

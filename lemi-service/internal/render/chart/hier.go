@@ -222,7 +222,7 @@ func (r *renderer) drawTreemap(s *series) {
 				el.Fill = ""
 			}
 			if leaf {
-				el.Tip = r.sc.AddTip(scene.Tip{Title: strings.Join(n.path[:len(n.path)-1], " / "), Rows: []scene.TipRow{{Color: n.color, Label: n.name, Value: fmtNum(n.v)}}})
+				el.Tip = r.sc.AddTip(scene.Tip{Title: strings.Join(n.path[:len(n.path)-1], " / "), Rows: []scene.TipRow{{Color: n.color, Label: n.name, Value: r.tipVal(s, nil, n.v)}}})
 				if el.Tip != nil && r.sc.Tips[*el.Tip].Title == "" {
 					r.sc.Tips[*el.Tip].Title = s.name
 				}
@@ -260,7 +260,7 @@ func (r *renderer) treemapLabel(s *series, n *tnode, lb obj, rc [4]float64) {
 	}
 	text := n.name
 	if f, ok := lb["formatter"].(string); ok {
-		text = applyTpl(f, tplCtx{a: s.name, b: n.name, c: fmtNum(n.v)})
+		text = applyTpl(f, tplCtx{a: s.name, b: n.name, c: r.labelVal(s, nil, n.v)})
 	}
 	if text == "" {
 		return
@@ -356,7 +356,7 @@ func (r *renderer) drawSunburst(s *series) {
 				}
 			}
 			el := &scene.Path{D: sectorPath(cx, cy, ir, or, lo, hi).D, Fill: n.color, Stroke: bc, SW: sw, Join: "round"}
-			el.Tip = r.sc.AddTip(scene.Tip{Title: strings.Join(n.path, " / "), Rows: []scene.TipRow{{Color: n.color, Label: n.name, Value: fmtNum(n.v)}}})
+			el.Tip = r.sc.AddTip(scene.Tip{Title: strings.Join(n.path, " / "), Rows: []scene.TipRow{{Color: n.color, Label: n.name, Value: r.tipVal(s, nil, n.v)}}})
 			r.mid = append(r.mid, el)
 			ilb := mergeObj(mergeObj(lb, getObj(lv, "label")), n.it.label)
 			if getBool(ilb, true, "show") && n.name != "" {

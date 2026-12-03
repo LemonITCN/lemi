@@ -1,0 +1,136 @@
+{
+ "_size": [
+  640,
+  260
+ ],
+ "id": "01testpercentarea0000000000",
+ "kind": "echarts",
+ "title": "",
+ "option": {
+  "color": [
+   "#2a78d6"
+  ],
+  "title": {
+   "text": "CPU 使用率",
+   "textStyle": {
+    "fontSize": 13
+   }
+  },
+  "tooltip": {
+   "trigger": "axis",
+   "lemi_format": {
+    "type": "percent",
+    "decimals": 1
+   }
+  },
+  "grid": {
+   "left": 8,
+   "right": 16,
+   "top": 36,
+   "bottom": 8,
+   "containLabel": true
+  },
+  "xAxis": {
+   "type": "category",
+   "boundaryGap": false,
+   "data": [
+    "00:00",
+    "01:00",
+    "02:00",
+    "03:00",
+    "04:00",
+    "05:00",
+    "06:00",
+    "07:00",
+    "08:00",
+    "09:00",
+    "10:00",
+    "11:00",
+    "12:00",
+    "13:00",
+    "14:00",
+    "15:00",
+    "16:00",
+    "17:00",
+    "18:00",
+    "19:00",
+    "20:00",
+    "21:00",
+    "22:00",
+    "23:00"
+   ]
+  },
+  "yAxis": {
+   "type": "value",
+   "max": 100,
+   "lemi_format": "percent"
+  },
+  "series": [
+   {
+    "name": "CPU",
+    "type": "line",
+    "smooth": true,
+    "showSymbol": false,
+    "data": [
+     21.0,
+     22.75,
+     23.0,
+     26.41,
+     32.14,
+     34.79,
+     32.02,
+     27.89,
+     26.89,
+     62.5,
+     59.65,
+     52.5,
+     11.05,
+     9.3,
+     9.79,
+     7.64,
+     3.03,
+     1.16,
+     4.79,
+     10.16,
+     12.4,
+     12.4,
+     15.19,
+     22.14
+    ],
+    "areaStyle": {
+     "color": {
+      "type": "linear",
+      "x": 0,
+      "y": 0,
+      "x2": 0,
+      "y2": 1,
+      "colorStops": [
+       {
+        "offset": 0,
+        "color": "rgba(42,120,214,0.35)"
+       },
+       {
+        "offset": 1,
+        "color": "rgba(42,120,214,0.02)"
+       }
+      ]
+     }
+    },
+    "markLine": {
+     "data": [
+      {
+       "yAxis": 80,
+       "name": "告警线"
+      }
+     ],
+     "lineStyle": {
+      "color": "#d44c47"
+     },
+     "label": {
+      "formatter": "告警 {c}"
+     }
+    }
+   }
+  ]
+ }
+}

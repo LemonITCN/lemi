@@ -77,6 +77,25 @@ func TestCoreAndCharts(t *testing.T) {
 	if pal["bg"] != "#191919" || len(pal["chart.series"].([]any)) == 0 || pal["syntax.keyword"] == nil {
 		t.Fatalf("深色颜色表：%v", pal)
 	}
+	for _, th := range []string{"light", "dark"} {
+		p := call(t, "core.palette", map[string]any{"theme": th})
+		if mon, _ := p["chart.monitor"].([]any); len(mon) != 2 {
+			t.Fatalf("%s 缺少 chart.monitor 两色：%v", th, p["chart.monitor"])
+		}
+		for _, k := range []string{"success_soft", "danger_soft", "warning_soft", "chart.pointer", "chart.pointer_shadow"} {
+			if v, _ := p[k].(string); len(v) != 7 && len(v) != 9 {
+				t.Fatalf("%s 的 %s 不是颜色：%v", th, k, p[k])
+			}
+		}
+	}
+	// 按坐标轴触发的提示：场景里带 axis_pointer 与 axis_tips
+	mon := call(t, "render.chart", map[string]any{"chart": chartJSON(t, "monitor-bytes.json"), "width": 640, "height": 240})["scene"].(map[string]any)
+	if ap, _ := mon["axis_pointer"].(map[string]any); ap == nil || ap["type"] != "line" {
+		t.Fatalf("axis_pointer：%v", mon["axis_pointer"])
+	}
+	if tips, _ := mon["axis_tips"].([]any); len(tips) != 60 || tips[0].(map[string]any)["line_x"] == nil {
+		t.Fatalf("axis_tips：%d", len(tips))
+	}
 	sc := call(t, "render.chart", map[string]any{"chart": chartJSON(t, "bar-basic.json"), "width": 640, "height": 360, "theme": "light"})["scene"].(map[string]any)
 	if sc["w"] != float64(640) || len(sc["items"].([]any)) == 0 || len(sc["acts"].([]any)) == 0 {
 		t.Fatalf("图表场景：%v", sc["w"])

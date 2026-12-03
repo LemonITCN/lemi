@@ -297,6 +297,45 @@ func (s *Scene) MarshalJSON() ([]byte, error) {
 		writeNum(&b, s.Camera.Distance)
 		b.WriteByte('}')
 	}
+	if s.AxisPointer != nil && len(s.AxisTips) > 0 {
+		p := s.AxisPointer
+		w.key("axis_pointer")
+		pw := &jw{b: &b, first: true}
+		b.WriteByte('{')
+		typ := p.Type
+		if typ == "" {
+			typ = "line"
+		}
+		pw.str("type", typ)
+		pw.strNZ("color", p.Color)
+		pw.numNZ("sw", p.SW)
+		pw.nums("dash", p.Dash)
+		b.WriteByte('}')
+	}
+	if len(s.AxisTips) > 0 {
+		w.key("axis_tips")
+		b.WriteByte('[')
+		for i, t := range s.AxisTips {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			tw := &jw{b: &b, first: true}
+			b.WriteByte('{')
+			tw.num("x0", t.X0)
+			tw.num("x1", t.X1)
+			tw.num("y0", t.Y0)
+			tw.num("y1", t.Y1)
+			if t.Horiz {
+				tw.num("line_y", t.Line)
+			} else {
+				tw.num("line_x", t.Line)
+			}
+			tw.key("tip")
+			b.WriteString(strconv.Itoa(t.Tip))
+			b.WriteByte('}')
+		}
+		b.WriteByte(']')
+	}
 	b.WriteByte('}')
 	return b.Bytes(), nil
 }
@@ -343,13 +382,28 @@ type rawItem struct {
 }
 
 type rawScene struct {
-	W      float64           `json:"w"`
-	H      float64           `json:"h"`
-	Bg     string            `json:"bg"`
-	Items  []json.RawMessage `json:"items"`
-	Tips   []Tip             `json:"tips"`
-	Acts   []Act             `json:"acts"`
-	Camera *Camera           `json:"camera"`
+	W           float64           `json:"w"`
+	H           float64           `json:"h"`
+	Bg          string            `json:"bg"`
+	Items       []json.RawMessage `json:"items"`
+	Tips        []Tip             `json:"tips"`
+	Acts        []Act             `json:"acts"`
+	Camera      *Camera           `json:"camera"`
+	AxisPointer *struct {
+		Type  string    `json:"type"`
+		Color string    `json:"color"`
+		SW    float64   `json:"sw"`
+		Dash  []float64 `json:"dash"`
+	} `json:"axis_pointer"`
+	AxisTips []struct {
+		X0    float64  `json:"x0"`
+		X1    float64  `json:"x1"`
+		Y0    float64  `json:"y0"`
+		Y1    float64  `json:"y1"`
+		LineX *float64 `json:"line_x"`
+		LineY *float64 `json:"line_y"`
+		Tip   int      `json:"tip"`
+	} `json:"axis_tips"`
 }
 
 // 解码上限，防止界面传来的超大或过深的绘制指令拖垮核心。
@@ -365,6 +419,20 @@ func (s *Scene) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	s.W, s.H, s.Bg, s.Tips, s.Acts, s.Camera = r.W, r.H, r.Bg, r.Tips, r.Acts, r.Camera
+	s.AxisPointer, s.AxisTips = nil, nil
+	if p := r.AxisPointer; p != nil {
+		s.AxisPointer = &AxisPointer{Type: p.Type, Color: p.Color, SW: p.SW, Dash: p.Dash}
+	}
+	for _, t := range r.AxisTips {
+		at := AxisTip{X0: t.X0, X1: t.X1, Y0: t.Y0, Y1: t.Y1, Tip: t.Tip}
+		switch {
+		case t.LineY != nil:
+			at.Horiz, at.Line = true, *t.LineY
+		case t.LineX != nil:
+			at.Line = *t.LineX
+		}
+		s.AxisTips = append(s.AxisTips, at)
+	}
 	count := 0
 	items, err := decodeItems(r.Items, 0, &count)
 	if err != nil {

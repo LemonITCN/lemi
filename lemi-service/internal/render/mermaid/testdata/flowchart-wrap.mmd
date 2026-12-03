@@ -1,0 +1,6 @@
+flowchart LR
+    A[收到用户提交的退款申请后先核对订单状态、支付渠道与优惠券使用情况再决定后续流程] -->|订单已发货且超过七天无理由退货期限的需要人工审核| B{是否需要人工审核}
+    B -->|是| C[Assign the request to the customer service team for a manual review within one business day]
+    B -->|否| D[自动退款]
+    C --> E[通知用户]
+    D --> E

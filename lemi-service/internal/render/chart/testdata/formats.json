@@ -1,0 +1,99 @@
+{
+ "_size": [
+  640,
+  320
+ ],
+ "id": "01testformats00000000000000",
+ "kind": "echarts",
+ "title": "",
+ "option": {
+  "title": {
+   "text": "请求量与延迟"
+  },
+  "legend": {
+   "top": 4,
+   "right": 10
+  },
+  "tooltip": {
+   "trigger": "axis",
+   "axisPointer": {
+    "type": "shadow"
+   }
+  },
+  "xAxis": {
+   "type": "category",
+   "data": [
+    "12-01",
+    "12-02",
+    "12-03",
+    "12-04",
+    "12-05",
+    "12-06",
+    "12-07"
+   ]
+  },
+  "yAxis": [
+   {
+    "type": "value",
+    "lemi_format": "compact"
+   },
+   {
+    "type": "value",
+    "axisLabel": {
+     "formatter": "{value} ms"
+    },
+    "splitLine": {
+     "show": false
+    }
+   }
+  ],
+  "series": [
+   {
+    "name": "请求数",
+    "type": "bar",
+    "data": [
+     1284000,
+     1356000,
+     990500,
+     1720300,
+     2015000,
+     860200,
+     745800
+    ],
+    "label": {
+     "show": true,
+     "position": "top",
+     "formatter": "{c}"
+    }
+   },
+   {
+    "name": "平均延迟",
+    "type": "line",
+    "yAxisIndex": 1,
+    "data": [
+     86,
+     92,
+     140,
+     101,
+     188,
+     77,
+     70
+    ],
+    "tooltip": {
+     "valueFormatter": "{value} ms"
+    },
+    "markLine": {
+     "data": [
+      {
+       "type": "average",
+       "name": "平均"
+      }
+     ],
+     "label": {
+      "formatter": "{c} ms"
+     }
+    }
+   }
+  ]
+ }
+}
