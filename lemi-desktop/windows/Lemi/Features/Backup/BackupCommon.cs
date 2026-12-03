@@ -197,9 +197,9 @@ internal sealed class BackupData
     public string P(string rest) => $"/workspaces/{Ws}/backups{rest}";
     public List<ConnInfo> Conns => AppState.CachedConns(Server, Ws)?.List ?? new List<ConnInfo>();
     public ConnInfo? Conn(string id) => Conns.FirstOrDefault(c => c.Id == id);
-    /// <summary>能做备份的连接（同网页版：MySQL 与 SQLite）</summary>
+    /// <summary>能做备份的连接（同网页版：驱动描述里有备份方式的，见 BackupDrivers.Backupable）</summary>
     public List<ConnInfo> BackupConns => Conns.Where(Backupable).OrderBy(c => c.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
-    public static bool Backupable(ConnInfo c) => c.Driver is "mysql" or "sqlite";
+    public static bool Backupable(ConnInfo c) => BackupDrivers.Backupable(c);
 
     public JObj? Kind(string id) => Kinds.FirstOrDefault(k => k.Str("id") == id);
     public string KindName(string id) => Kind(id) is { } k ? BackupUi.KindName(k) : id;
@@ -272,11 +272,15 @@ internal static class BackupUi
 
     public static string Method(string m) => Tr("backup.method.", m);
 
+    /// <summary>还原方式的名称（还原向导、还原记录；网页版 methodLabel）</summary>
     public static string RestoreMethod(string m) => m switch
     {
         "mysql" => L.T("backup.restore.methodMysql"),
+        "psql" => L.T("backup.restore.methodPsql"),
+        "mongorestore" => L.T("backup.restore.methodMongorestore"),
         "lemi" => L.T("backup.restore.methodLemi"),
         "sqlite_file" => L.T("backup.restore.methodFile"),
+        "commands" => L.T("backup.restore.methodCommands"),
         _ => m,
     };
 

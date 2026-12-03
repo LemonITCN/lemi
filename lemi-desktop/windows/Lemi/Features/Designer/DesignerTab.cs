@@ -8,8 +8,9 @@ namespace Lemi;
 /// <summary>
 /// 表结构设计器（spec §10、网页版 modules/designer）：读表结构成草稿，分区编辑列 / 索引 / 外键 / 表选项；
 /// 提交给 POST /designer 由服务端按差异生成 ALTER（或 SQLite 重建表流程），执行前预览。草稿规则与网页版 design.ts 相同。
+/// PostgreSQL 的专属部分（identity、USING、检查约束、索引方法与 INCLUDE / WHERE、表空间，只读的分区、存储参数与行级安全）在 DesignerTabPg.cs。
 /// </summary>
-internal sealed class DesignerTab : TabPage
+internal sealed partial class DesignerTab : TabPage
 {
     public override string Kind => "designer";
     public override string Icon => "columns";
@@ -20,6 +21,8 @@ internal sealed class DesignerTab : TabPage
     {
         public string OrigName = "", Name = "", Type = "", DefMode = "none", DefValue = "", Comment = "", Charset = "", Collation = "", OnUpdate = "", Generated = "", GenerationExpr = "", Extra = "";
         public bool Nullable = true, AutoInc, Pk, Invisible;
+        /// <summary>PostgreSQL：identity 方式（by default / always）、改类型时的 USING 表达式、serial 列拥有的序列（只读）</summary>
+        public string Identity = "", Using = "", Sequence = "";
     }
 
     private sealed class IdxDraft
@@ -27,6 +30,9 @@ internal sealed class DesignerTab : TabPage
         public string OrigName = "", Name = "", Kind = "index", Comment = "", OrigType = "", Locked = "";
         public List<(string Name, string Length)> Columns = new();
         public JObj? Raw;
+        /// <summary>PostgreSQL：索引方法（BTREE / HASH / GIN …，同 IndexInfo.type）、INCLUDE 列、部分索引条件</summary>
+        public string Method = "", Where = "";
+        public List<string> Include = new();
     }
 
     private sealed class FkDraft
@@ -70,6 +76,14 @@ internal sealed class DesignerTab : TabPage
 
     protected override FrameworkElement Build()
     {
+        var root = BuildRoot();
+        Ui.Run(Load);
+        return root;
+    }
+
+    /// <summary>工具栏 + 内容区（自测的样例视图不经 Load，直接用它）</summary>
+    private Grid BuildRoot()
+    {
         toolbar = new Region(BuildToolbar);
         content = new Region(BuildContent);
         var root = new Grid();
@@ -78,7 +92,6 @@ internal sealed class DesignerTab : TabPage
         root.Children.Add(toolbar);
         Grid.SetRow(content, 1);
         root.Children.Add(content);
-        Ui.Run(Load);
         return root;
     }
 
@@ -102,12 +115,15 @@ internal sealed class DesignerTab : TabPage
             cols.Clear();
             idx.Clear();
             fks.Clear();
+            PgReset();
             if (!IsNew)
             {
                 var q = Catalog.Length > 0 ? Json.O("catalog", Catalog) : null;
                 var t = await Core.Get(ServerId, $"/connections/{ConnectionId}/databases/{Uri.EscapeDataString(Db)}/tables/{Uri.EscapeDataString(Table)}", q);
                 if (t.Str("kind") == "view")
                 {
+                    // PostgreSQL 的物化视图（options.relkind = matview）在 DDL 接口里是 matview
+                    viewKind = IsPg && t.ObjOrEmpty("options").Str("relkind") == "matview" ? "matview" : "view";
                     error = L.T("designer.isView");
                     return;
                 }
@@ -133,10 +149,16 @@ internal sealed class DesignerTab : TabPage
     {
         try
         {
-            var r = await Core.Get(ServerId, $"/connections/{ConnectionId}/databases/{Uri.EscapeDataString(Db)}/objects");
+            // PostgreSQL 的表在 catalog（数据库）下：带上它，否则列的是连接默认库里同名模式的表
+            var r = await Core.Get(ServerId, $"/connections/{ConnectionId}/databases/{Uri.EscapeDataString(Db)}/objects", Catalog.Length > 0 ? Json.O("catalog", Catalog) : null);
             tables = r.ArrOrEmpty("tables").Objs().Select(o => o.Str("name")).ToList();
+            pgSequences = r.ArrOrEmpty("sequences").Objs().Select(o => o.Str("name")).ToList();
         }
-        catch { tables = new List<string>(); }
+        catch
+        {
+            tables = new List<string>();
+            pgSequences = new List<string>();
+        }
     }
 
     private void FromTable(JObj t)
@@ -148,6 +170,7 @@ internal sealed class DesignerTab : TabPage
                 OrigName = c.Str("name"), Name = c.Str("name"), Type = c.Str("type"), Nullable = c.Bool("nullable"), AutoInc = c.Bool("auto_increment"),
                 Pk = c.Bool("primary_key"), Comment = c.Str("comment"), Charset = c.Str("charset"), Collation = c.Str("collation"), OnUpdate = c.Str("on_update"),
                 Invisible = c.Bool("invisible"), Generated = c.Str("generated"), GenerationExpr = c.Str("generation_expr"), Extra = c.Str("extra"),
+                Identity = c.Str("identity"), Sequence = c.Str("sequence"),
             };
             if (c["default"] == null) d.DefMode = "none";
             else if (c.Bool("default_is_expr")) { d.DefMode = "expr"; d.DefValue = c.Str("default"); }
@@ -160,14 +183,22 @@ internal sealed class DesignerTab : TabPage
         {
             if (ix.Bool("primary")) { pk = ix; continue; }
             var type = ix.Str("type").ToUpperInvariant();
-            var locked = !IsMy && ix.Str("name").StartsWith("sqlite_autoindex_", StringComparison.Ordinal) ? "auto" : ix.Strs("columns").Contains("(表达式)") ? "expr" : "";
+            var locked = IsPg ? PgLock(ix)
+                : !IsMy && ix.Str("name").StartsWith("sqlite_autoindex_", StringComparison.Ordinal) ? "auto" : ix.Strs("columns").Contains("(表达式)") ? "expr" : "";
             var lengths = ix.ArrOrEmpty("lengths");
-            idx.Add(new IdxDraft
+            var d = new IdxDraft
             {
                 OrigName = ix.Str("name"), Name = ix.Str("name"), Kind = type == "FULLTEXT" ? "fulltext" : type == "SPATIAL" ? "spatial" : ix.Bool("unique") ? "unique" : "index",
                 Comment = ix.Str("comment"), OrigType = ix.Str("type"), Locked = locked, Raw = locked.Length > 0 ? ix : null,
                 Columns = ix.Strs("columns").Select((c, i) => (c, i < lengths.Count && Json.AsNumber(lengths[i]) > 0 ? Json.FormatNumber(Json.AsNumber(lengths[i])) : "")).ToList(),
-            });
+            };
+            if (IsPg)
+            {
+                d.Method = type.Length > 0 ? type : "BTREE";
+                d.Include = ix.Strs("include");
+                d.Where = ix.Str("where");
+            }
+            idx.Add(d);
         }
         foreach (var f in t.ArrOrEmpty("foreign_keys").Objs())
         {
@@ -187,11 +218,12 @@ internal sealed class DesignerTab : TabPage
         optCollation = t.Str("collation");
         optAutoInc = t.Num("auto_increment") > 0 ? Json.FormatNumber(t.Num("auto_increment")) : "";
         pkOrder = pk != null ? pk.Strs("columns") : cols.Where(c => c.Pk).Select(c => c.Name).ToList();
+        if (IsPg) PgFromTable(t);
     }
 
     private void NewDraft()
     {
-        cols.Add(new ColDraft { Name = "id", Type = IsMy ? "bigint unsigned" : "INTEGER", Nullable = false, Pk = true, AutoInc = true });
+        cols.Add(new ColDraft { Name = "id", Type = IsMy ? "bigint unsigned" : IsPg ? "bigint" : "INTEGER", Nullable = false, Pk = true, AutoInc = true });
         optName = "";
         optComment = "";
         optEngine = IsMy ? "InnoDB" : "";
@@ -227,6 +259,7 @@ internal sealed class DesignerTab : TabPage
         {
             if (ix.Locked == "auto") continue;
             if (ix.Locked == "expr" && ix.Raw != null) { indexes.Add(ix.Raw); continue; }
+            if (IsPg) { indexes.Add(PgIndexDesign(ix)); continue; }
             var o = ix.OrigType.ToUpperInvariant();
             var type = ix.Kind == "fulltext" ? "FULLTEXT" : ix.Kind == "spatial" ? "SPATIAL" : o is "FULLTEXT" or "SPATIAL" ? "BTREE" : ix.OrigType;
             indexes.Add(Json.O("name", ix.Name.Trim(), "columns", Json.A(ix.Columns.Select(c => c.Name)),
@@ -234,19 +267,22 @@ internal sealed class DesignerTab : TabPage
                 "unique", ix.Kind == "unique", "primary", false, "type", type, "comment", IsMy ? ix.Comment : ""));
         }
         var autoInc = optAutoInc.Trim();
-        return Json.O(
+        var design = Json.O(
             "name", optName.Trim(), "comment", optComment, "engine", IsMy ? optEngine.Trim() : "", "charset", IsMy ? optCharset.Trim() : "",
             "collation", IsMy ? optCollation.Trim() : "",
             "auto_increment", autoInc.Length > 0 && autoInc != origAutoInc && long.TryParse(autoInc, out var ai) ? Math.Max(0, ai) : 0,
-            "columns", new JArr(cols.Select(c => (object?)Json.O(
+            "columns", new JArr(cols.Select(c => (object?)PgColumnDesign(c, Json.O(
                 "orig_name", c.OrigName, "name", c.Name.Trim(), "type", c.Type.Trim(), "nullable", !c.Pk && c.Nullable,
                 "default", c.DefMode switch { "null" => "NULL", "value" => c.DefValue, "expr" => c.DefValue.Trim(), _ => null },
-                "default_is_expr", c.DefMode == "expr", "auto_increment", c.AutoInc, "comment", IsMy ? c.Comment : "",
-                "charset", IsMy && IsTextType(c.Type) ? c.Charset.Trim() : "", "collation", IsMy && IsTextType(c.Type) ? c.Collation.Trim() : "",
-                "primary_key", c.Pk, "on_update", IsMy ? c.OnUpdate.Trim() : "", "invisible", IsMy && c.Invisible, "generated", c.Generated, "generation_expr", c.GenerationExpr))),
+                "default_is_expr", c.DefMode == "expr", "auto_increment", c.AutoInc, "comment", IsMy || IsPg ? c.Comment : "",
+                "charset", IsMy && IsTextType(c.Type) ? c.Charset.Trim() : "",
+                "collation", IsMy && IsTextType(c.Type) || IsPg && IsPgTextType(c.Type) ? c.Collation.Trim() : "",
+                "primary_key", c.Pk, "on_update", IsMy ? c.OnUpdate.Trim() : "", "invisible", IsMy && c.Invisible, "generated", c.Generated, "generation_expr", c.GenerationExpr)))),
             "indexes", indexes,
             "foreign_keys", new JArr(fks.Select(f => (object?)Json.O("name", f.Name.Trim(), "table", "", "columns", Json.A(f.Pairs.Select(p => p.Column)),
                 "ref_database", f.RefDatabase, "ref_table", f.RefTable, "ref_columns", Json.A(f.Pairs.Select(p => p.RefColumn)), "on_delete", f.OnDelete, "on_update", f.OnUpdate))));
+        if (IsPg) PgTableDesign(design);
+        return design;
     }
 
     private string Snapshot() => Json.Stringify(Design()) + "|" + optAutoInc;
@@ -265,7 +301,7 @@ internal sealed class DesignerTab : TabPage
             var n = cols[i].Name.Trim();
             if (n.Length == 0) outList.Add(("columns", L.T("designer.err.colName", "n", i + 1)));
             else if (!seen.Add(n)) outList.Add(("columns", L.T("designer.err.colDup", "name", n)));
-            if (IsMy && cols[i].Type.Trim().Length == 0) outList.Add(("columns", L.T("designer.err.colType", "name", n.Length > 0 ? n : (i + 1).ToString())));
+            if ((IsMy || IsPg) && cols[i].Type.Trim().Length == 0) outList.Add(("columns", L.T("designer.err.colType", "name", n.Length > 0 ? n : (i + 1).ToString())));
             if (cols[i].DefMode == "expr" && cols[i].DefValue.Trim().Length == 0) outList.Add(("columns", L.T("designer.err.colExpr", "name", n.Length > 0 ? n : (i + 1).ToString())));
         }
         var colNames = new HashSet<string>(cols.Select(c => c.Name.Trim()));
@@ -279,6 +315,7 @@ internal sealed class DesignerTab : TabPage
             else if (!ixSeen.Add(n)) outList.Add(("indexes", L.T("designer.err.idxDup", "name", n)));
             if (ix.Columns.Count == 0) outList.Add(("indexes", L.T("designer.err.idxCols", "name", n.Length > 0 ? n : (i + 1).ToString())));
             foreach (var c in ix.Columns.Where(c => !colNames.Contains(c.Name))) outList.Add(("indexes", L.T("designer.err.idxMissing", "name", n, "col", c.Name)));
+            if (IsPg) outList.AddRange(PgValidateIndex(ix, n.Length > 0 ? n : (i + 1).ToString(), colNames));
         }
         for (var i = 0; i < fks.Count; i++)
         {
@@ -289,6 +326,7 @@ internal sealed class DesignerTab : TabPage
             if (f.Pairs.Count == 0 || f.Pairs.Any(p => p.Column.Length == 0 || p.RefColumn.Length == 0)) outList.Add(("fks", L.T("designer.err.fkCols", "name", n)));
             foreach (var p in f.Pairs.Where(p => p.Column.Length > 0 && !colNames.Contains(p.Column))) outList.Add(("fks", L.T("designer.err.fkMissing", "name", n, "col", p.Column)));
         }
+        if (IsPg) outList.AddRange(PgValidateChecks());
         return outList;
     }
 
@@ -324,23 +362,34 @@ internal sealed class DesignerTab : TabPage
 
     private JObj Payload(bool execute)
     {
-        var p = Json.O("db", Db, "table", Table, "design", Design(), "execute", execute);
+        var design = Design();
+        // PostgreSQL：索引用 CONCURRENTLY 创建与删除是执行选项，不算草稿改动（不进 Snapshot）；新建表时服务端不用它
+        if (IsPg && pgConcurrently && !IsNew) design["concurrently"] = true;
+        var p = Json.O("db", Db, "table", Table, "design", design, "execute", execute);
         if (Catalog.Length > 0) p["catalog"] = Catalog;
         return p;
     }
 
-    private void ShowPreview(List<string> statements, bool forExec)
+    private void ShowPreview(List<string> statements, bool forExec) => BuildPreview(statements, forExec).ShowModal();
+
+    private Dialog BuildPreview(List<string> statements, bool forExec)
     {
         var sql = string.Join("\n\n", statements.Select(s => s.Trim().TrimEnd(';') + ";"));
         var d = new Dialog(forExec ? L.T("designer.confirmExec") : L.T("designer.previewSql"), 760, 500, resizable: true);
         var ed = new SqlEditor(sql) { QueryLanguage = conn?.Language ?? "sql:mysql" };
         ed.Editor.IsReadOnly = true;
-        var rebuild = statements.Any(s => s.IndexOf("_lemi_new", StringComparison.OrdinalIgnoreCase) >= 0 || s.IndexOf("__temp__", StringComparison.OrdinalIgnoreCase) >= 0);
-        d.SetBody(K.Col(8, rebuild && !IsMy ? K.Text(L.T("designer.rebuildHint"), 12, TK.Warning, wrap: true) : null, K.Height(K.Box(ed, null, 6, TK.Border), 360)));
-        d.AddButton(L.T("common.copy"), () => Clipboard2.SetText(sql), BtnKind.Ghost);
-        d.AddButton(L.T("designer.toConsole"), () => { if (conn != null) MainWindow.OpenConsole(conn, Db, Catalog, sql); d.Accept(); }, BtnKind.Ghost);
+        if (IsPg) d.SetBody(PgPreviewBody(K.Box(ed, null, 6, TK.Border), statements));
+        else
+        {
+            var rebuild = statements.Any(s => s.IndexOf("_lemi_new", StringComparison.OrdinalIgnoreCase) >= 0 || s.IndexOf("__temp__", StringComparison.OrdinalIgnoreCase) >= 0);
+            d.SetBody(K.Col(8, rebuild && !IsMy ? K.Text(L.T("designer.rebuildHint"), 12, TK.Warning, wrap: true) : null, K.Height(K.Box(ed, null, 6, TK.Border), 360)));
+        }
+        // PostgreSQL 同网页版：没有语句时只显示「没有需要执行的修改」，不给复制、在控制台打开与执行
+        var any = statements.Count > 0 || !IsPg;
+        if (any) d.AddButton(L.T("common.copy"), () => Clipboard2.SetText(sql), BtnKind.Ghost);
+        if (any) d.AddButton(L.T("designer.toConsole"), () => { if (conn != null) MainWindow.OpenConsole(conn, Db, Catalog, sql); d.Accept(); }, BtnKind.Ghost);
         d.AddButton(L.T("common.close"), d.Cancel);
-        if (conn?.CanWrite == true)
+        if (conn?.CanWrite == true && any)
         {
             Btn? exec = null;
             exec = d.AddButton(L.T("designer.execute"), () => Ui.Run(async () =>
@@ -375,28 +424,32 @@ internal sealed class DesignerTab : TabPage
                 finally { exec!.IsEnabled = true; }
             }), conn.IsProd ? BtnKind.Danger : BtnKind.Primary);
         }
-        d.ShowModal();
+        return d;
     }
 
     // ================= 界面 =================
 
     private UIElement BuildToolbar()
     {
-        var sections = new Segmented(new[]
-        {
-            ("columns", L.T("designer.sec.columns")), ("indexes", L.T("designer.sec.indexes")), ("fks", L.T("designer.sec.fks")), ("options", L.T("designer.sec.options")),
-        }, Section);
-        sections.Changed += s => { Section = s; content.Refresh(); Workbench.Current?.Persist(); };
+        var options = new List<(string, string)> { ("columns", L.T("designer.sec.columns")), ("indexes", L.T("designer.sec.indexes")), ("fks", L.T("designer.sec.fks")) };
+        // PostgreSQL 另有「约束」分区：检查约束（可编辑）与排除约束（只读）
+        if (IsPg) options.Add(("checks", L.T("win.designer.pg.constraints")));
+        options.Add(("options", L.T("designer.sec.options")));
+        var sections = new Segmented(options, Section);
+        // 「新增」按钮跟着分区变，换分区时工具栏也要重建
+        sections.Changed += s => { Section = s; content.Refresh(); toolbar.Invalidate(); Workbench.Current?.Persist(); };
         var add = Section switch
         {
-            "columns" => K.ToolButton(L.T("designer.addColumn"), "plus", () => { cols.Add(new ColDraft { Type = IsMy ? "varchar(255)" : "TEXT" }); Changed2(); }),
-            "indexes" => K.ToolButton(L.T("designer.addIndex"), "plus", () => { idx.Add(new IdxDraft()); Changed2(); }),
+            "columns" => K.ToolButton(L.T("designer.addColumn"), "plus", () => { cols.Add(new ColDraft { Type = IsMy ? "varchar(255)" : IsPg ? "text" : "TEXT" }); Changed2(); }),
+            "indexes" => K.ToolButton(L.T("designer.addIndex"), "plus", () => { idx.Add(new IdxDraft { Method = IsPg ? "BTREE" : "" }); Changed2(); }),
             "fks" => K.ToolButton(L.T("designer.addFk"), "plus", () => { fks.Add(new FkDraft { RefDatabase = Db, Pairs = { ("", "") } }); Changed2(); }),
+            "checks" when IsPg => K.ToolButton(L.T("postgres.designer.addCheck"), "plus", PgAddCheck),
             _ => null,
         };
+        var title = IsNew ? (optName.Length > 0 ? optName : L.T("designer.newTable")) : Table;
         var items = new List<UIElement?>
         {
-            K.Icon("columns", 15, TK.Text2), K.Semi(IsNew ? (optName.Length > 0 ? optName : L.T("designer.newTable")) : Table, 12.5),
+            K.Icon("columns", 15, TK.Text2), IsPg ? PgTitle(title) : K.Semi(title, 12.5),
             IsNew ? K.Badge(L.T("designer.newBadge"), TK.Accent, TK.AccentSoft) : null,
             Dirty ? K.Badge(L.T("designer.unsaved"), TK.Warning, TK.WarningSoft) : null,
             K.Gap(8), sections, add, loading ? K.Spin(14) : null, K.Spacer(),
@@ -433,14 +486,15 @@ internal sealed class DesignerTab : TabPage
     private UIElement BuildContent()
     {
         if (error.Length > 0)
-            return K.Margin(K.Col(10, K.Error(error), error == L.T("designer.isView") && conn != null ? K.Left(K.Button(L.T("designer.viewDdl"), () => MainWindow.OpenDdl(conn, Db, "view", Table, Catalog), "code")) : null), 16);
+            return K.Margin(K.Col(10, K.Error(error), error == L.T("designer.isView") && conn != null ? K.Left(K.Button(L.T("designer.viewDdl"), () => MainWindow.OpenDdl(conn, Db, viewKind, Table, Catalog), "code")) : null), 16);
         if (loading && cols.Count == 0) return K.Center(K.Spin(18));
         FrameworkElement body = Section switch
         {
-            "indexes" => IndexesPane(),
+            "indexes" => IsPg ? PgIndexesPane() : IndexesPane(),
             "fks" => FksPane(),
-            "options" => OptionsPane(),
-            _ => ColumnsPane(),
+            "checks" when IsPg => PgChecksPane(),
+            "options" => IsPg ? PgOptionsPane() : OptionsPane(),
+            _ => IsPg ? PgColumnsPane() : ColumnsPane(),
         };
         var sv = K.Scroll(body, true);
         sv.SetResourceReference(ScrollViewer.BackgroundProperty, TK.Bg);

@@ -6,7 +6,7 @@ namespace Lemi;
 
 /// <summary>
 /// 计划（网页版 PlansPane.vue）：按连接分组列出备份计划——名称、方式、执行时间与下次运行、上次结果（点开看详情）、立即备份与更多操作；
-/// 运行中的计划行内显示实时进度。管理员看得到还没有计划的 MySQL / SQLite 连接，可以直接建计划。点一行看它的运行记录。
+/// 运行中的计划行内显示实时进度。管理员看得到还没有计划的能备份的连接（驱动有备份方式的），可以直接建计划。点一行看它的运行记录。
 /// </summary>
 internal sealed class BackupPlansPane : BackupPane
 {
@@ -42,7 +42,7 @@ internal sealed class BackupPlansPane : BackupPane
             return;
         }
 
-        // 分组：计划所在的连接；管理员另加所有 MySQL / SQLite 连接（可以直接建计划）
+        // 分组：计划所在的连接；管理员另加所有能备份的连接（可以直接建计划）
         var ids = new List<string>();
         foreach (var p in Data.Plans)
             if (!ids.Contains(p.Str("connection_id"))) ids.Add(p.Str("connection_id"));
@@ -115,7 +115,8 @@ internal sealed class BackupPlansPane : BackupPane
             p.Bool("encrypt") ? BackupUi.IconTip("lock", 12, TK.Text3, L.T("backup.passphraseSet")) : null,
             enabled ? null : K.Badge(L.T("backup.disabled")));
         var dbs = p.Strs("databases");
-        var name = K.Col(3, nameLine, dbs.Count > 0 ? K.Faint(string.Join(", ", dbs), 11.5) : null);
+        var driver = Data.Conn(p.Str("connection_id"))?.Driver ?? "";
+        var name = K.Col(3, nameLine, dbs.Count > 0 ? K.Faint(BackupDrivers.DbLabels(driver, dbs), 11.5) : null);
         var liveId = live?.Str("id") ?? p.Str("busy");
         if (busy) name.Children.Add(new BackupProgressView(Data.Server, liveId, true));
 

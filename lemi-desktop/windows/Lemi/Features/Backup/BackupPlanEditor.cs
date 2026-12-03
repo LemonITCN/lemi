@@ -6,8 +6,9 @@ using TK = Lemi.Theme.K;
 namespace Lemi;
 
 /// <summary>
-/// 新建 / 编辑备份计划（网页版 PlanEditor.vue）：连接、方式（不可用时显示原因与警告）、范围（MySQL 选库）、压缩与级别、加密（备份密码只写不读）、
-/// 存储目标（可以就地新建）、执行时间、保留、还原校验（空间共用的校验连接）、成功 / 失败通知。修改要空间管理员。
+/// 新建 / 编辑备份计划（网页版 PlanEditor.vue）：连接、方式（按 GET /backups/methods 的驱动方式；不可用时显示原因与警告，说明按驱动）、
+/// 范围（接口说能选库时选库、模式或逻辑库，显示名按驱动）、压缩与级别、加密（备份密码只写不读）、存储目标（可以就地新建）、执行时间、保留、
+/// 还原校验（接口说需要时选本驱动在空间里共用的校验连接）、成功 / 失败通知。修改要空间管理员。
 /// 输入框、计划编辑器等控件常驻，局部区域按需重画，不会丢掉正在输入的内容。
 /// </summary>
 internal sealed class BackupPlanEditor : Dialog
@@ -24,6 +25,12 @@ internal sealed class BackupPlanEditor : Dialog
     private int level;
     private readonly JObj spec, verifySpec, retention;
     private string verifyConn = "", verifyConnOrig = "";
+    /// <summary>空间备份设置里各驱动的校验连接（打开时取一次，保存后更新）</summary>
+    private BackupVerifyConns verifySettings = new();
+    /// <summary>连接的方式信息：0 读取中、1 已取到、2 取失败（取到之前不显示范围与校验连接，也不能保存，免得按错的范围保存）</summary>
+    private int infoState;
+    /// <summary>GET /backups/methods：计划能否选库（MySQL 的库、PostgreSQL 的模式、MongoDB 的库、Redis 的逻辑库）、校验是否需要校验连接（SQLite 不需要）</summary>
+    private bool selectDbs, needVerifyConn;
     private int infoSeq;
 
     // 常驻控件
@@ -34,7 +41,7 @@ internal sealed class BackupPlanEditor : Dialog
     private readonly CheckBox afterBox;
     private readonly BackupScheduleEditor schedule, verifySchedule;
     private readonly BackupChannelPicker notifyOk, notifyFail;
-    private readonly Region connRow, detail, methodsView, scopeView, compressionView, passView, targetsView, retentionView, verifyConnView;
+    private readonly Region connRow, detail, methodsView, scopeView, compressionView, passView, targetsView, retentionView, verifyHead, verifyConnView;
     private readonly Btn saveBtn;
 
     public static void Open(BackupData data, JObj? plan, string connectionId, DependencyObject? anchor, Action saved)
@@ -88,6 +95,7 @@ internal sealed class BackupPlanEditor : Dialog
         passView = new Region(BuildPass);
         targetsView = new Region(BuildTargets);
         retentionView = new Region(BuildRetention);
+        verifyHead = new Region(BuildVerifyHead);
         verifyConnView = new Region(BuildVerifyConn);
         connRow = new Region(BuildConnRow);
         detail = new Region(BuildDetail);
@@ -115,7 +123,8 @@ internal sealed class BackupPlanEditor : Dialog
     }
 
     private ConnInfo? Conn => data.Conn(connId);
-    private bool IsMySQL => Conn?.Driver == "mysql";
+    private string Driver => Conn?.Driver ?? "";
+    private bool IsMySQL => Driver == "mysql";
 
     // ================= 加载 =================
 
@@ -124,14 +133,12 @@ internal sealed class BackupPlanEditor : Dialog
         try
         {
             await AppState.Connections(data.Server, data.Ws);
-            var s = await Core.Get(data.Server, data.P("/settings"));
-            verifyConn = verifyConnOrig = s.Str("verify_connection_id");
+            verifySettings = BackupVerifyConns.From(await Core.Get(data.Server, data.P("/settings")));
         }
         catch (Exception e) { ShowError(e); }
         var choices = data.BackupConns;
         if (connId.Length == 0 && choices.Count == 1) connId = choices[0].Id;
         connRow.Refresh();
-        verifyConnView.Refresh();
         _ = LoadChannels();
         await LoadConnInfo(false);
     }
@@ -150,18 +157,24 @@ internal sealed class BackupPlanEditor : Dialog
         catch (Exception e) { Log.Error("取通知渠道失败：" + e.Message); }
     }
 
-    /// <summary>换了连接（或打开时）：取可用的备份方式（选默认）；MySQL 再取库清单。换连接时清掉方式与选的库</summary>
+    /// <summary>
+    /// 换了连接（或打开时）：取这个连接的备份方式（选默认）、能否选库、要不要校验连接；能选库时再取库清单。
+    /// 校验连接取空间设置里这个驱动的那一项（MySQL 为 verify_connection_id）。换连接时清掉方式与选的库
+    /// </summary>
     private async Task LoadConnInfo(bool changed)
     {
         var my = ++infoSeq;
         methods = new List<JObj>();
         dbChoices = new List<string>();
+        infoState = 0;
+        selectDbs = needVerifyConn = false;
         if (changed)
         {
             method = "";
             dbs = new List<string>();
             allDbs = true;
         }
+        verifyConn = verifyConnOrig = verifySettings.For(Driver);
         detail.Refresh();
         if (connId.Length == 0)
         {
@@ -175,12 +188,24 @@ internal sealed class BackupPlanEditor : Dialog
             var r = await Core.Get(data.Server, data.P("/methods"), Json.O("connection", connId));
             if (my != infoSeq) return;
             methods = r.ArrOrEmpty("methods").Objs().ToList();
+            // 旧版服务器没有这两项：按原来的固定规则（只有 MySQL 能选库、要校验连接）
+            selectDbs = r.Has("select_databases") ? r.Bool("select_databases") : IsMySQL;
+            needVerifyConn = r.Has("verify_connection") ? r.Bool("verify_connection") : IsMySQL;
+            infoState = 1;
             if (method.Length == 0)
                 method = (methods.FirstOrDefault(m => m.Bool("default") && m.Bool("available")) ?? methods.FirstOrDefault(m => m.Bool("available")))?.Str("id") ?? "";
         }
         catch (Exception e)
         {
-            if (my == infoSeq) ShowError(e);
+            if (my != infoSeq) return;
+            infoState = 2;
+            // 取不到方式信息时 MySQL、SQLite 照原来的固定规则（MySQL 能选库、要校验连接，SQLite 都不要），其他驱动不让保存
+            if (Driver is "mysql" or "sqlite")
+            {
+                infoState = 1;
+                selectDbs = needVerifyConn = IsMySQL;
+            }
+            ShowError(e);
         }
         finally
         {
@@ -188,17 +213,20 @@ internal sealed class BackupPlanEditor : Dialog
             {
                 methodsLoading = false;
                 methodsView.Refresh();
+                scopeView.Refresh();
+                verifyHead.Refresh();
+                verifyConnView.Refresh();
                 Validate();
             }
         }
-        if (my != infoSeq || !IsMySQL) return;
+        if (my != infoSeq || !selectDbs || Conn is not { } c) return;
         dbsLoading = true;
         scopeView.Refresh();
         try
         {
-            var r = await Core.Get(data.Server, $"/connections/{connId}/databases");
+            var list = await LoadDbChoices(c);
             if (my != infoSeq) return;
-            dbChoices = r.ArrOrEmpty("databases").Objs().Where(d => !d.Bool("system")).Select(d => d.Str("name")).ToList();
+            dbChoices = list;
         }
         catch (Exception e)
         {
@@ -212,6 +240,23 @@ internal sealed class BackupPlanEditor : Dialog
                 scopeView.Refresh();
             }
         }
+    }
+
+    /// <summary>
+    /// 可选的库（同网页版）：关系库按 /databases（PostgreSQL 为默认数据库里的模式），不含系统库；
+    /// 非关系库没有 /databases，按对象树根层的库节点（MongoDB 的库、Redis 有键的逻辑库），不含系统库
+    /// </summary>
+    private async Task<List<string>> LoadDbChoices(ConnInfo c)
+    {
+        if (c.DriverInfo?.Model is null or "" or "relational")
+        {
+            var r = await Core.Get(data.Server, $"/connections/{c.Id}/databases");
+            return r.ArrOrEmpty("databases").Objs().Where(d => !d.Bool("system")).Select(d => d.Str("name")).ToList();
+        }
+        var nav = await Core.Get(data.Server, $"/connections/{c.Id}/nav", Json.O("path", "[]"));
+        return nav.ArrOrEmpty("nodes").Objs().Where(n => n.Str("kind") == "database" && !n.Bool("system"))
+            .Select(n => n.ObjOrEmpty("ref").Str("db") is { Length: > 0 } db ? db : n.Str("name"))
+            .Where(n => n.Length > 0).Distinct(StringComparer.Ordinal).ToList();
     }
 
     // ================= 界面 =================
@@ -245,7 +290,7 @@ internal sealed class BackupPlanEditor : Dialog
             BackupUi.Head(L.T("backup.form.targets")), targetsView,
             BackupUi.Head(L.T("backup.form.schedule")), schedule,
             BackupUi.Head(L.T("backup.form.retention"), L.T("backup.form.retHelp")), retentionView,
-            BackupUi.Head(L.T("backup.form.verify"), IsMySQL ? null : L.T("backup.form.sqliteVerify")),
+            verifyHead,
             afterBox,
             K.Margin(K.FormRow(L.T("backup.form.verifySchedule"), verifySchedule, null, 150, top: true), 0, 10, 0, 0),
             verifyConnView,
@@ -265,8 +310,9 @@ internal sealed class BackupPlanEditor : Dialog
             var id = m.Str("id");
             var avail = m.Bool("available");
             var on = method == id;
+            var help = BackupDrivers.MethodHelp(id, Driver);
             var head = K.Row(6, K.Text(BackupUi.Method(id), 12.5, TK.Text, FontWeights.SemiBold),
-                !avail ? K.Badge(L.T("backup.unavailable")) : L.Has("backup.methodHelp." + id) ? K.Info(L.T("backup.methodHelp." + id)) : null);
+                !avail ? K.Badge(L.T("backup.unavailable")) : help != null ? K.Info(help) : null);
             var col = K.Col(4, head);
             if (!avail && m.Str("reason").Length > 0) col.Children.Add(K.Text(m.Str("reason"), 12, TK.Text3, wrap: true));
             foreach (var w in m.Strs("warnings"))
@@ -286,23 +332,32 @@ internal sealed class BackupPlanEditor : Dialog
         return grid;
     }
 
-    /// <summary>范围：MySQL 全部用户库或勾选；SQLite 整个文件</summary>
+    /// <summary>
+    /// 范围（同网页版）：接口说能选库时为「全部 / 选择」+ 库清单（叫法按驱动：PostgreSQL 为模式、Redis 为逻辑库；显示名按驱动，例如 db0）；
+    /// 不能选库时说明备份的是什么（SQLite 整个文件、Elasticsearch 全部索引…）
+    /// </summary>
     private UIElement BuildScope()
     {
-        if (!IsMySQL) return K.Text(L.T("backup.form.sqliteScope"), 12, TK.Text2);
+        if (infoState == 0) return K.Row(6, K.Spin(12), K.Faint(L.T("common.loading"), 12));
+        if (infoState == 2) return K.Faint("—", 12);
+        if (!selectDbs) return K.Text(BackupDrivers.WholeScope(Driver), 12, TK.Text2, wrap: true);
+        var word = BackupDrivers.DbWord(Conn);
+        var generic = IsMySQL || word.Length == 0;
         var group = "scope" + GetHashCode();
-        var all = new RadioButton { GroupName = group, IsChecked = allDbs, Content = L.T("backup.form.allDbs") };
-        var some = new RadioButton { GroupName = group, IsChecked = !allDbs, Content = L.T("backup.form.someDbs") };
+        var all = new RadioButton { GroupName = group, IsChecked = allDbs, Content = generic ? L.T("backup.form.allDbs") : L.T("backup.form.allOf", "what", word) };
+        var some = new RadioButton { GroupName = group, IsChecked = !allDbs, Content = generic ? L.T("backup.form.someDbs") : L.T("backup.form.someOf", "what", word) };
         all.Checked += (_, _) => { allDbs = true; scopeView.Invalidate(); Validate(); };
         some.Checked += (_, _) => { allDbs = false; scopeView.Invalidate(); Validate(); };
         var col = K.Col(8, K.Row(20, all, some));
         if (allDbs) return col;
+        // 计划里已选、但现在不在清单里的库（例如 Redis 里已经没有键的逻辑库）也列出来，免得看不见却照样保存
+        var choices = dbChoices.Concat(dbs.Where(d => !dbChoices.Contains(d))).ToList();
         if (dbsLoading) col.Children.Add(K.Row(6, K.Spin(12), K.Faint(L.T("backup.form.loadingDbs"), 12)));
-        else if (dbChoices.Count == 0) col.Children.Add(K.Faint(L.T("backup.form.noDbs"), 12));
+        else if (choices.Count == 0) col.Children.Add(K.Faint(L.T("backup.form.noDbs"), 12));
         else
         {
             var wrap = new WrapPanel();
-            foreach (var d in dbChoices)
+            foreach (var d in choices)
             {
                 var name = d;
                 var cb = K.Check("", dbs.Contains(d), v =>
@@ -311,7 +366,7 @@ internal sealed class BackupPlanEditor : Dialog
                     if (!v) dbs.Remove(name);
                     Validate();
                 });
-                cb.Content = K.Row(5, K.Icon("database", 13, TK.Text2), K.Text(d, 12, TK.Text));
+                cb.Content = K.Row(5, K.Icon("database", 13, TK.Text2), K.Text(BackupDrivers.DbLabel(Driver, d), 12, TK.Text));
                 cb.Margin = new Thickness(0, 0, 18, 6);
                 wrap.Children.Add(cb);
             }
@@ -426,21 +481,25 @@ internal sealed class BackupPlanEditor : Dialog
         };
     }
 
-    /// <summary>MySQL 的校验连接（整个空间共用一个，只有空间管理员能改）</summary>
+    /// <summary>还原校验的标题：不需要校验连接时（SQLite）说明在哪里校验</summary>
+    private UIElement BuildVerifyHead() => BackupUi.Head(L.T("backup.form.verify"), infoState == 1 && !needVerifyConn ? L.T("backup.form.sqliteVerify") : null);
+
+    /// <summary>
+    /// 校验连接（接口说需要时）：本驱动在空间里共用一个（MySQL 为 verify_connection_id，其他驱动在 verify_connections），
+    /// 候选为同类型、非只读的连接，说明按驱动；只有空间管理员能改，保存计划时一起保存
+    /// </summary>
     private UIElement? BuildVerifyConn()
     {
-        if (!IsMySQL) return null;
+        if (infoState != 1 || !needVerifyConn || Conn == null) return null;
         var admin = data.AtLeast("admin");
-        var items = new List<(string, string)> { ("", L.T("backup.form.verifyConnNone")) };
-        items.AddRange(data.Conns.Where(c => c.Driver == "mysql" && !c.ReadOnly).OrderBy(c => c.Name, StringComparer.CurrentCultureIgnoreCase).Select(c => (c.Id, c.Name)));
-        var cb = K.Combo(items, verifyConn, v => verifyConn = v, 260);
+        var cb = K.Combo(BackupVerifyConns.Choices(data.Conns, Driver, verifyConn), verifyConn, v => verifyConn = v, 260);
         cb.IsEnabled = admin;
         if (!admin)
         {
             K.Tip(cb, L.T("backup.form.verifyConnAdminOnly"));
             ToolTipService.SetShowOnDisabled(cb, true);
         }
-        return K.FormRow(L.T("backup.form.verifyConn"), K.Left(cb), L.T("backup.form.verifyConnHelp"), 150);
+        return K.FormRow(L.T("backup.form.verifyConn"), K.Left(cb), BackupDrivers.VerifyConnHelp(Driver), 150);
     }
 
     // ================= 校验与保存 =================
@@ -463,8 +522,9 @@ internal sealed class BackupPlanEditor : Dialog
         passErrorText.Text = err;
         passErrorText.Visibility = err.Length > 0 && (pass1.Password.Length > 0 || pass2.Password.Length > 0) ? Visibility.Visible : Visibility.Collapsed;
         var info = methods.FirstOrDefault(m => m.Str("id") == method);
-        var ok = nameBox.Text.Trim().Length > 0 && connId.Length > 0 && method.Length > 0 && (info == null || info.Bool("available", true)) && targets.Count > 0
-                 && (allDbs || !IsMySQL || dbs.Count > 0) && err.Length == 0;
+        // 方式信息没取到时不能保存：不知道能不能选库，按错的范围保存会把计划的选库清掉
+        var ok = nameBox.Text.Trim().Length > 0 && connId.Length > 0 && infoState == 1 && method.Length > 0 && (info == null || info.Bool("available", true))
+                 && targets.Count > 0 && (allDbs || !selectDbs || dbs.Count > 0) && err.Length == 0;
         saveBtn.IsEnabled = ok && !saving;
     }
 
@@ -476,16 +536,16 @@ internal sealed class BackupPlanEditor : Dialog
         Validate();
         try
         {
-            var mysql = IsMySQL;
-            if (mysql && data.AtLeast("admin") && verifyConn != verifyConnOrig)
+            // 校验连接改了：先存空间设置（本驱动的那一项，见 BackupVerifyConns.Save）
+            if (needVerifyConn && Conn != null && data.AtLeast("admin") && verifyConn != verifyConnOrig)
             {
-                await Core.Put(data.Server, data.P("/settings"), Json.O("verify_connection_id", verifyConn));
+                verifySettings = await BackupVerifyConns.Save(data.Server, data.Ws, Driver, verifyConn);
                 verifyConnOrig = verifyConn;
             }
             var vs = verifySpec.Str("kind") == "manual" ? null : BackupSchedule.Clean(verifySpec);
             var body = Json.O(
                 "connection_id", connId, "name", nameBox.Text.Trim(), "enabled", enabled, "method", method,
-                "databases", mysql && !allDbs ? Json.A(dbs) : new JArr(), "compression", compression,
+                "databases", selectDbs && !allDbs ? Json.A(dbs) : new JArr(), "compression", compression,
                 "compression_level", compression == "none" ? 0 : level, "encrypt", encrypt, "targets", Json.A(targets),
                 "schedule", BackupSchedule.Clean(spec), "retention", CleanRetention(retention),
                 "verify", Json.O("after_backup", afterBackup, "schedule", vs),

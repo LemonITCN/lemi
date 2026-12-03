@@ -143,8 +143,7 @@ internal sealed class BackupRunsPane : BackupPane
             new(L.T("backup.run.title"), () => tab.OpenRun(id), "info"),
             ok ? MenuSpec.Sep : null,
             ok ? new MenuSpec(L.T("backup.run.downloadRaw") + "…", () => Ui.Run(() => BackupRunDetail.Download(Data, id, "raw", "", null)), "download") : null,
-            ok ? new MenuSpec((r.Str("method") == "sqlite_file" ? L.T("backup.run.downloadDb") : L.T("backup.run.downloadSql")) + "…",
-                () => Ui.Run(() => BackupRunDetail.Download(Data, id, "sql", "", null)), "download") : null,
+            ok ? new MenuSpec(BackupDrivers.DownloadPlainLabel(r) + "…", () => Ui.Run(() => BackupRunDetail.Download(Data, id, "sql", "", null)), "download") : null,
             r.Str("file_name").Length > 0 ? new MenuSpec(L.T("common.copy") + " · " + L.T("backup.run.file"), () => Clipboard2.SetText(r.Str("file_name")), "copy") : null,
         };
     }

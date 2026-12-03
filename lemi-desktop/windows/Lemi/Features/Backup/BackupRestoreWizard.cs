@@ -5,8 +5,10 @@ using TK = Lemi.Theme.K;
 namespace Lemi;
 
 /// <summary>
-/// 还原向导（网页版 RestoreWizard.vue）：① 选目标连接、读取的存储目标、还原方式与库名映射 → ② 预检（目标不是空的要输入库名或连接名确认覆盖）
-/// → ③ 执行（实时进度，可取消）→ 结果。只能还原到同一空间、同类型、有写权限且不是只读的连接。
+/// 还原向导（网页版 RestoreWizard.vue）：① 选目标连接、读取的存储目标、还原方式（按备份方式：mysqldump 用 mysql 或自研导入器，pg_dump 用 psql
+/// 或自研导入器，mongodump 用 mongorestore 或自研归档还原，Redis 命令文本执行命令…）与库名映射（MySQL 库、PostgreSQL 模式（只有自研导入器能改）、
+/// MongoDB 库、Redis 逻辑库号）→ ② 预检（目标不是空的要输入库名或连接名确认覆盖）→ ③ 执行（实时进度，可取消）→ 结果。
+/// 只能还原到同一空间、同类型、有写权限且不是只读的连接。各驱动的差异见 BackupDrivers。
 /// </summary>
 internal sealed class BackupRestoreWizard : Dialog
 {
@@ -64,19 +66,16 @@ internal sealed class BackupRestoreWizard : Dialog
         Render();
     }
 
-    private bool IsMySQL => run.Str("driver") == "mysql";
+    private string Driver => run.Str("driver");
+    /// <summary>当前还原方式能不能改库名（PostgreSQL 随还原方式变）</summary>
+    private bool CanMap => BackupDrivers.CanMap(Driver, method);
 
-    private List<ConnInfo> Choices() => data.Conns.Where(c => c.Driver == run.Str("driver") && !c.ReadOnly && c.Access is "write" or "manage")
+    private List<ConnInfo> Choices() => data.Conns.Where(c => c.Driver == Driver && !c.ReadOnly && c.Access is "write" or "manage")
         .OrderBy(c => c.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
 
     private List<JObj> OkFiles() => run.ArrOrEmpty("files").Objs().Where(f => f.Str("status") == "ok").ToList();
 
-    private string[] MethodOptions() => run.Str("method") switch
-    {
-        "mysqldump" => new[] { "mysql", "lemi" },
-        "sqlite_file" => new[] { "sqlite_file" },
-        _ => new[] { "lemi" },
-    };
+    private string[] MethodOptions() => BackupDrivers.RestoreOptions(run.Str("method"));
 
     private bool Finished => rec != null && rec.Str("status") != "running";
 
@@ -85,7 +84,7 @@ internal sealed class BackupRestoreWizard : Dialog
     private JObj RequestBody()
     {
         var map = new JObj();
-        if (IsMySQL)
+        if (CanMap)
             foreach (var kv in mapping) map[kv.Key] = kv.Value.Trim();
         var conf = new JObj();
         foreach (var kv in confirm) conf[kv.Key] = kv.Value;
@@ -161,12 +160,18 @@ internal sealed class BackupRestoreWizard : Dialog
             col.Children.Add(K.FormRow(L.T("backup.restore.source"), K.Left(K.Combo(sources, source, v => source = v, 220)), null, 150));
         }
         var opts = MethodOptions();
-        var m = K.Combo(opts.Select(x => (x, BackupUi.RestoreMethod(x))), method, v => method = v, 220);
+        // 换还原方式可能改变能不能改名（PostgreSQL：psql 不能、自研导入器能），重画这一步
+        var m = K.Combo(opts.Select(x => (x, BackupUi.RestoreMethod(x))), method, v =>
+        {
+            if (v == method) return;
+            method = v;
+            Ui.Post(Render);
+        }, 220);
         m.IsEnabled = opts.Length > 1;
         col.Children.Add(K.FormRow(L.T("backup.restore.method"), K.Left(m), null, 150));
-        if (IsMySQL)
+        if (CanMap)
         {
-            // 库名映射：左边是备份里的库，右边是还原到的库（不存在会自动创建）
+            // 库名映射：左边是备份里的库（显示名按驱动，例如 Redis 的 db0），右边是还原到的库、模式或逻辑库号
             var map = K.Col(6);
             foreach (var d in run.Strs("databases"))
             {
@@ -177,7 +182,7 @@ internal sealed class BackupRestoreWizard : Dialog
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(28) });
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.2, GridUnitType.Star) });
-                var src = K.Text(db, 12, TK.Text, mono: true);
+                var src = K.Text(BackupDrivers.DbLabel(Driver, db), 12, TK.Text, mono: true);
                 var arrow = K.Center(K.Icon("arrow-right", 14, TK.Text3));
                 Grid.SetColumn(arrow, 1);
                 Grid.SetColumn(to, 2);
@@ -186,27 +191,32 @@ internal sealed class BackupRestoreWizard : Dialog
                 g.Children.Add(to);
                 map.Children.Add(g);
             }
-            col.Children.Add(K.FormRow(L.T("backup.restore.mapping"), map, L.T("backup.restore.mappingHelp"), 150, top: true));
+            col.Children.Add(K.FormRow(BackupDrivers.MappingLabel(Driver), map, BackupDrivers.MappingHelp(Driver), 150, top: true));
         }
-        else col.Children.Add(BackupUi.Note("warning", K.Text(L.T("backup.restore.sqliteReplace"), 12, TK.Text, wrap: true)));
+        else col.Children.Add(BackupUi.Note("warning", K.Text(BackupDrivers.NoMapHint(Driver), 12, TK.Text, wrap: true)));
         return col;
     }
 
+    /// <summary>
+    /// 预检结果（同网页版）：MySQL、PostgreSQL、MongoDB、Redis 按库列出（显示名按驱动），确认时输入库名（Redis 为 db&lt;号&gt;）；
+    /// SQLite、Elasticsearch 按整个连接，确认时输入连接名
+    /// </summary>
     private FrameworkElement StepPrecheck()
     {
         var col = K.Col(8);
         var connName = data.Conn(connId)?.Name ?? connId;
+        var perDb = BackupDrivers.PerDatabase(Driver);
         foreach (var it in items)
         {
             var need = it.Bool("need_confirm");
             var target = it.Str("target");
             var state = !it.Bool("exists") ? L.T("backup.restore.notExists") : it.Num("tables") > 0 ? L.T("backup.restore.tables", "n", it.Num("tables")) : L.T("backup.restore.empty");
             var inner = K.Col(8, K.Row(8, K.Icon(need ? "warning" : "success", 15, need ? TK.Warning : TK.Success),
-                K.Text(IsMySQL ? target : connName, 12.5, TK.Text, FontWeights.SemiBold, mono: IsMySQL), K.Faint(state, 12)));
+                K.Text(perDb ? BackupDrivers.DbLabel(Driver, target) : connName, 12.5, TK.Text, FontWeights.SemiBold, mono: perDb), K.Faint(state, 12)));
             if (need)
             {
                 var text = it.Str("confirm_text");
-                inner.Children.Add(K.Text(IsMySQL ? L.T("backup.restore.needConfirm", "name", text) : L.T("backup.restore.sqliteConfirm", "name", text), 12, TK.Text2, wrap: true));
+                inner.Children.Add(K.Text(perDb ? L.T("backup.restore.needConfirm", "name", text) : L.T("backup.restore.sqliteConfirm", "name", text), 12, TK.Text2, wrap: true));
                 var f = new Field(confirm.TryGetValue(target, out var cur) ? cur : "", L.T("backup.restore.confirmPh", "name", text), mono: true);
                 f.Changed += v =>
                 {
@@ -246,7 +256,11 @@ internal sealed class BackupRestoreWizard : Dialog
         }
         var prev = rec.ObjOrEmpty("result").Str("previous_file");
         if (prev.Length > 0) col.Children.Add(K.Selectable(L.T("backup.restore.previous", "f", prev), 12, TK.Text2));
-        return BackupUi.Note(ok ? "success" : "danger", col);
+        var note = BackupUi.Note(ok ? "success" : "danger", col);
+        // 还原工具给出的提示（mysql、psql 客户端成功时的输出，MongoDB 还原跳过的集合等）
+        var warns = rec.ObjOrEmpty("result").Strs("warnings").Where(w => w.Trim().Length > 0).ToList();
+        if (warns.Count == 0) return note;
+        return K.Col(8, note, BackupUi.Note("warning", K.Col(2, warns.Select(w => (UIElement?)K.Selectable("· " + w, 12, TK.Warning)))));
     }
 
     private async Task Precheck()
