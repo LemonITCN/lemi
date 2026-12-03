@@ -1,8 +1,10 @@
 # Lemi
 
-Lemi 是一个可以私有部署的 Web 数据库管理工具：DataGrip 式的库表管理与 SQL 控制台、databasus 式的定时备份与健康检查，内置 AI 智能体，同一套工具还以 MCP 开放给 Claude Code、Cursor、Codex 等外部智能体。一个可执行文件就是整个系统。
+Lemi 是一个可以私有部署的数据库管理工具：DataGrip 式的库表管理与查询控制台、databasus 式的定时备份与健康检查，内置 AI 智能体，同一套工具还以 MCP 开放给 Claude Code、Cursor、Codex 等外部智能体。支持 MySQL、MariaDB、SQLite、PostgreSQL、MongoDB、Redis、Elasticsearch / OpenSearch。
 
-> 项目处于早期开发阶段，第一个正式版发布前功能会持续补齐。架构与接口契约见 [docs/spec.md](docs/spec.md)。
+两种用法：**服务器版**（一个可执行文件就是整个系统，浏览器访问）与**原生客户端**（macOS、Windows、Linux 原生界面，类似 Navicat：自带本机内核直连数据库，也可以登录远程的 Lemi 服务器当它的界面，还能把本机开放成服务器）。
+
+> 项目处于早期开发阶段，第一个正式版发布前功能会持续补齐。架构与接口契约见 [docs/spec.md](docs/spec.md)，原生客户端见 [docs/desktop.md](docs/desktop.md)，多数据库驱动见 [docs/drivers.md](docs/drivers.md)。
 
 <!-- 截图占位：发布第一个正式版时补上 docs/images/ 下的截图 -->
 | 工作区（库表树 + SQL 控制台 + 表格） | 备份计划与记录 | AI 智能体 |
@@ -12,14 +14,15 @@ Lemi 是一个可以私有部署的 Web 数据库管理工具：DataGrip 式的�
 ## 功能
 
 **数据库管理（对标 DataGrip）**
-- MySQL（含 MariaDB）、SQLite；驱动是插件式的，以后加 PostgreSQL、MongoDB、Elasticsearch、Redis 不改主干
+- MySQL（含 MariaDB）、SQLite、PostgreSQL（数据库 → 模式两级、分区、物化视图、扩展）、MongoDB（shell 写法的控制台、整篇文档编辑、索引与校验规则）、Redis（单机 / 哨兵 / 集群，按前缀分组的键浏览器、按类型编辑的键视图）、Elasticsearch / OpenSearch（Dev Tools 写法的控制台、映射与设置、别名与模板）
+- 驱动按数据模型插件式接入，所有库共用对象树、控制台、表格编辑、监控、账号、备份、AI 工具
 - SSH 隧道（主机指纹固定）、SOCKS5 / HTTP 代理，可以叠加
 - 库表对象树、SQL 控制台（补全、格式化、手动事务、取消、EXPLAIN）
 - 像 Excel 一样编辑的大表格：框选、复制粘贴、撤销，提交前预览 SQL，整批在一个事务里执行，乐观并发防止覆盖别人刚改的值
 - 表结构设计器、导入导出（CSV、TSV、JSON、Excel、SQL、Markdown）、服务器监控、数据库账号与授权、ER 图、查询历史与收藏
 
 **备份（对标 databasus）**
-- mysqldump 或自研导出器（与 Navicat「转储 SQL 文件」格式一致），SQLite 文件快照
+- mysqldump 或自研导出器（与 Navicat「转储 SQL 文件」格式一致），SQLite 文件快照；PostgreSQL 用 pg_dump 或自研导出器，MongoDB 用 mongodump 或自研导出器，Redis 自研（DUMP / RESTORE，带 TTL），Elasticsearch 自研（一致读取导出映射与文档）
 - zstd / gzip 压缩，可选 AES-256-GCM 加密（离线也能用 `lemi backup-file` 加备份密码解开）
 - 存储目标：本地目录 / NAS、SFTP、WebDAV、FTP、SMB、S3 兼容（AWS、R2、MinIO）、腾讯云 COS、阿里云 OSS、Azure Blob、百度网盘
 - 每小时 / 天 / 周 / 月 / cron 计划，GFS 保留策略，失败重试，还原与还原校验
@@ -30,6 +33,13 @@ Lemi 是一个可以私有部署的 Web 数据库管理工具：DataGrip 式的�
 - 定时智能体任务（例如每天早上出一份数据报告）
 - MCP 端点 `/mcp`：OAuth 2.1 或个人访问令牌，每个授权单独选择每个连接的档位
 
+**原生客户端（macOS / Windows / Linux）**
+- 三端各自用系统原生技术实现：macOS Swift + AppKit，Windows WPF，Linux GTK4；图表（含 3D）、Mermaid 图、ER 图、报告都是原生绘制，不嵌网页
+- 本机免登录直连数据库，也可以就地打开电脑上任意位置的 SQLite 文件
+- 添加多台远程 Lemi 服务器（账号密码 + 两步验证登录），本机的库和各服务器的库在同一棵树里管理，远程库用服务器的网络与算力执行
+- 一键把本机开放成服务器（等同 `lemi serve`），浏览器与其他客户端都能连进来；关窗口可以留在菜单栏 / 系统托盘继续服务
+- 在线升级：校验发布签名后自动替换
+
 **安全（设计前提是直接暴露在公网）**
 - 首次启动一次性初始化令牌，管理员与空间管理员强制两步验证，登录限速与锁定
 - 连接口令等密钥字段级加密、只写不读；审计每一条执行的 SQL
@@ -37,6 +47,20 @@ Lemi 是一个可以私有部署的 Web 数据库管理工具：DataGrip 式的�
 - 多用户与工作空间、中文与英文界面，电脑、平板、手机浏览器都能用
 
 ## 快速开始
+
+### 原生客户端
+
+到 [Releases](https://github.com/LemonITCN/lemi/releases/latest) 下载：
+
+| 系统 | 文件 |
+|---|---|
+| macOS 12 及以上（Apple 芯片与 Intel 通用） | `Lemi-<版本>-macos-universal.dmg` |
+| Windows 10 / 11，x64 / ARM64 | 安装版 `Lemi-<版本>-windows-<x64\|arm64>-setup.exe`，免安装版 `Lemi-<版本>-windows-<x64\|arm64>-portable.zip` |
+| Linux x64 / ARM64（GTK 4.6 起，Ubuntu 22.04、Debian 12、Fedora 36 及以上） | `lemi_<版本>_<amd64\|arm64>.deb`、`lemi-<版本>.<x86_64\|aarch64>.rpm`、解压版 `Lemi-<版本>-linux-<x64\|arm64>-portable.tar.gz` |
+
+打开就能用，不需要登录；要管理服务器上的库，在左侧「添加服务器」填服务器地址并登录。
+
+### 服务器版
 
 三种方式任选其一。
 
@@ -224,7 +248,7 @@ bearer_token_env_var = "LEMI_TOKEN"
 
 ## 从源码构建
 
-需要 Go 1.26 及以上、Node.js 22 及以上（npm）。
+服务器版需要 Go 1.26 及以上、Node.js 22 及以上（npm）。
 
 ```sh
 scripts/build.sh                    # 构建前端 + 全部六个平台，产物在 dist/
@@ -240,6 +264,16 @@ scripts/build.sh --skip-console     # 前端已经构建过时跳过
 cd lemi-console && npm ci && npm run build && cp -R dist/. ../lemi-service/internal/web/dist/
 cd ../lemi-service && go run ./cmd/lemi serve --data ./tmp-data
 ```
+
+原生客户端（各自的前置要求写在脚本开头的注释里）：
+
+```sh
+lemi-desktop/scripts/build-macos.sh       # macOS：Xcode 26 / Swift 6.2，产出 Lemi.app 与 DMG
+bash lemi-desktop/scripts/build-windows.sh --installer   # Windows（Git Bash）：.NET SDK 8+、Inno Setup 6.3+
+lemi-desktop/scripts/build-linux.sh       # Linux：默认在 Docker 里构建；--no-docker 用本机的 GTK4 与 Rust
+```
+
+三端都带 `--selftest <目录>`：用临时数据启动真实核心，把各页面离屏渲染成 PNG 并输出 report.json。
 
 自己构建 Docker 镜像（构建上下文是仓库根目录；国内网络可以加 Dockerfile 开头注释里的镜像源参数）：
 
@@ -259,6 +293,8 @@ docker build -f docker/Dockerfile -t lemi .
 
 浏览器：最近两年的 Chrome、Edge、Firefox、Safari，电脑、平板、手机都适配。
 
+原生客户端：macOS 12 及以上（通用二进制）；Windows 10 1809 及以上（x64、ARM64，用系统自带的 .NET Framework 4.8）；Linux x64、ARM64（GTK 4.6 及以上，glibc 2.34 及以上）。
+
 ## 安全问题
 
 发现安全漏洞请不要公开提 Issue，用 GitHub 的 [私下报告漏洞](https://github.com/LemonITCN/lemi/security/advisories/new)。
@@ -271,6 +307,6 @@ docker build -f docker/Dockerfile -t lemi .
 
 ## English
 
-Lemi is a self-hosted web database tool: DataGrip-style schema browsing, SQL console and spreadsheet-like data editing; databasus-style scheduled backups (mysqldump or a built-in Navicat-compatible dumper, compression, encryption, local/SFTP/WebDAV/FTP/SMB/S3/COS/OSS/Azure targets, retention, restore verification) with health checks and notifications; plus a built-in AI agent whose tools are also exposed over MCP (OAuth 2.1 or personal access tokens) to Claude Code, Cursor, Codex and others. It ships as a single executable with the web UI embedded, supports MySQL/MariaDB and SQLite (pluggable drivers), multiple users and workspaces, and is designed to be exposed on the public internet (setup token, mandatory TOTP for admins, rate limiting, field-level encryption, full SQL audit).
+Lemi is a self-hosted web database tool: DataGrip-style schema browsing, SQL console and spreadsheet-like data editing; databasus-style scheduled backups (mysqldump or a built-in Navicat-compatible dumper, compression, encryption, local/SFTP/WebDAV/FTP/SMB/S3/COS/OSS/Azure targets, retention, restore verification) with health checks and notifications; plus a built-in AI agent whose tools are also exposed over MCP (OAuth 2.1 or personal access tokens) to Claude Code, Cursor, Codex and others. It ships as a single executable with the web UI embedded, supports MySQL/MariaDB, SQLite, PostgreSQL, MongoDB, Redis and Elasticsearch/OpenSearch (pluggable drivers), multiple users and workspaces, and is designed to be exposed on the public internet (setup token, mandatory TOTP for admins, rate limiting, field-level encryption, full SQL audit).
 
-Quick start: download a package from [Releases](https://github.com/LemonITCN/lemi/releases/latest) and run `./lemi` (listens on `127.0.0.1:7700`; the one-time setup token is printed to the console), install it as a service with `lemi service install`, or use Docker: `docker compose up -d` with [docker/docker-compose.yml](docker/docker-compose.yml). Builds are available for Windows 10/11 (x64 and native ARM64), macOS (Apple silicon and Intel), Linux (x64 and ARM64) and Docker (linux/amd64, linux/arm64). Releases are signed (Ed25519 over `SHA256SUMS`) and the built-in updater only installs correctly signed packages. Build from source with `scripts/build.sh` (Go 1.26+, Node.js 22+). Licensed under MIT.
+Quick start: download a package from [Releases](https://github.com/LemonITCN/lemi/releases/latest) and run `./lemi` (listens on `127.0.0.1:7700`; the one-time setup token is printed to the console), install it as a service with `lemi service install`, or use Docker: `docker compose up -d` with [docker/docker-compose.yml](docker/docker-compose.yml). Native desktop clients for macOS (Swift/AppKit), Windows (WPF) and Linux (GTK4) embed the same kernel: they work locally without login, can open any local SQLite file, connect to remote Lemi servers as a native UI, and can expose the local kernel as a server; charts, Mermaid and ER diagrams are drawn natively. Builds are available for Windows 10/11 (x64 and native ARM64), macOS (Apple silicon and Intel), Linux (x64 and ARM64) and Docker (linux/amd64, linux/arm64). Releases are signed (Ed25519 over `SHA256SUMS`) and the built-in updater only installs correctly signed packages. Build from source with `scripts/build.sh` (Go 1.26+, Node.js 22+). Licensed under MIT.
