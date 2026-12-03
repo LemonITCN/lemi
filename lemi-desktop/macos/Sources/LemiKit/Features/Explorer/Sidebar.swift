@@ -693,8 +693,8 @@ final class Sidebar: NSViewController, NSOutlineViewDataSource, NSOutlineViewDel
         case "new_table": Open.designer(s, w, conn, db: v.db, catalog: v.catalog)
         case "ddl": Open.ddl(s, w, conn, db: v.db, kind: v.objectType, name: v.objectName, catalog: v.catalog)
         case "erd": Open.erd(s, w, conn, db: v.db, catalog: v.catalog)
-        case "export": ExportDialog.present(on: win, server: s, conn: conn, db: v.db, table: v.objectName, where_: nil, orderBy: nil, sql: nil)
-        case "import": ImportDialog.present(on: win, server: s, conn: conn, db: v.db, table: v.objectName) {}
+        case "export": ExportDialog.present(on: win, server: s, conn: conn, db: v.db, table: v.objectName, where_: nil, orderBy: nil, sql: nil, catalog: v.catalog)
+        case "import": ImportDialog.present(on: win, server: s, conn: conn, db: v.db, table: v.objectName, catalog: v.catalog) {}
         case "dump": DumpExportDialog.present(on: win, server: s, conn: conn, db: v.db, tables: v.kind == "database" ? nil : [v.objectName])
         case "run_sql_file": RunSQLFileDialog.present(on: win, server: s, workspace: w, conn: conn, db: v.db)
         case "truncate", "drop": TableOps.danger(a, server: s, workspace: w, conn: conn, db: v.db, table: v.objectName, window: win)

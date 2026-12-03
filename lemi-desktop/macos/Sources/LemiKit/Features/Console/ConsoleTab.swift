@@ -465,7 +465,7 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
 
     private func exportResult() {
         guard let c = conn, activeResult < results.count else { return }
-        ExportDialog.present(on: view.window, server: tab.server, conn: c, db: database, table: nil, where_: nil, orderBy: nil, sql: results[activeResult]["statement"].str)
+        ExportDialog.present(on: view.window, server: tab.server, conn: c, db: database, table: nil, where_: nil, orderBy: nil, sql: results[activeResult]["statement"].str, catalog: catalog)
     }
 
     private func runSQLFile() {

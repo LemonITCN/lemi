@@ -225,6 +225,8 @@ enum SelfTest {
         await MongoUI.selfTest(content, server: local.id, ws: ws)
         await RedisUI.selfTest(content, server: local.id, ws: ws)
         await ESUI.selfTest(content, server: local.id, ws: ws)
+        // 非关系库的导入导出对话框（构造的数据）
+        await DataIOSelfTest.run(content, server: local.id, ws: ws)
 
         // 账号与权限：MySQL 授权表单（示例库是 SQLite，没有账号能力，只画对话框，不预览不执行）
         let my = Conn(["id": "selftest-mysql", "name": "MySQL", "driver": "mysql", "access": "manage"])
