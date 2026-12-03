@@ -33,10 +33,15 @@ internal static class DriverUi
     /// <summary>查询语言的界面约定（网页版 LanguageSpec 里客户端用得到的部分；着色、切分、分类、格式化都在核心）</summary>
     internal sealed class LanguageSpec
     {
-        /// <summary>model=document 的结果区默认视图：table / json / tree（mongo、es 默认 json）</summary>
+        /// <summary>model=document 的结果区默认视图：table / json / tree（同网页版：mongo 为 json，其余为 table）</summary>
         public string DocView { get; set; } = "table";
         /// <summary>「在控制台打开 / 浏览」生成的查询（table 为对象名，filter 为表格页的条件框内容，可空）</summary>
         public Func<string, string, string>? BrowseTemplate { get; set; }
+        /// <summary>
+        /// 执行前要用户确认的语句（网页版 LanguageSpec.danger）：返回确认的原因，不需要时为空串。控制台在任何环境都确认，
+        /// 与核心 lang.classify 的 dangerous 合在一起（两边的清单不完全一致时宁可多问一次）；SQL 系语言不用它
+        /// </summary>
+        public Func<string, string>? Danger { get; set; }
     }
 
     private static readonly Dictionary<string, Spec> Specs = new(StringComparer.Ordinal);
@@ -107,10 +112,22 @@ internal sealed class StructureContext
     public string Catalog { get; set; } = "";
     public string Db { get; set; } = "";
     public string Table { get; set; } = "";
-    /// <summary>打开时要显示的分区：fields / indexes / mapping / settings / stats（对应动作 design / indexes / mapping / settings / stats）</summary>
+    /// <summary>
+    /// 打开时要显示的分区：fields / indexes / mapping / settings / stats（对应动作 design / indexes / mapping / settings / stats）。
+    /// 驱动页切换分区时写回这里（标签保存的是它），驱动自己的分区名也可以
+    /// </summary>
     public string Section { get; set; } = "";
     /// <summary>所在的标签（改未提交时设 Dirty，关闭前确认用 Tab.ConfirmClose 的约定）</summary>
     public TabPage Tab { get; set; } = null!;
+
+    /// <summary>标签已经开着时又从对象树打开了某个分区（例如先「结构」后「索引」）：驱动页切过去</summary>
+    public event Action<string>? SectionRequested;
+
+    public void RequestSection(string section)
+    {
+        Section = section;
+        SectionRequested?.Invoke(section);
+    }
 }
 
 /// <summary>驱动数据视图的上下文（例如 Redis 键视图：Table 为键名，Db 为逻辑库号）</summary>

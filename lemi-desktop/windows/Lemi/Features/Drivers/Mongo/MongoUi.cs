@@ -29,7 +29,7 @@ internal static class MongoUi
         spec.Actions["create_database"] = ctx => MongoCreateDialog.Open(ctx, "create_database");
         spec.Actions["new_collection"] = ctx => MongoCreateDialog.Open(ctx, "new_collection");
         DriverUi.Register(DriverId, spec);
-        DriverUi.RegisterLanguage("mongo", new() { DocView = "json", BrowseTemplate = BrowseTemplate });
+        DriverUi.RegisterLanguage("mongo", new() { DocView = "json", BrowseTemplate = BrowseTemplate, Danger = MongoDanger.Reason });
     }
 
     // ================= 语言 =================

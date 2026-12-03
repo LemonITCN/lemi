@@ -79,7 +79,16 @@ internal sealed class MongoStructureView : Grid
         Children.Add(notice);
         SetRow(body, 3);
         Children.Add(body);
+        ctx.SectionRequested += GoToSection;
         if (preloaded == null) Ui.Run(() => Load(true));
+    }
+
+    /// <summary>标签已开着时又从对象树打开了某个分区（例如「索引」）：切过去</summary>
+    private void GoToSection(string s)
+    {
+        section = SectionOf.TryGetValue(s, out var mapped) ? mapped : s.Length > 0 ? s : "fields";
+        if (info != null && Sections().All(x => x.Value != section)) section = "fields";
+        RefreshAll();
     }
 
     private string Kind => info?.Str("kind") ?? "";
@@ -396,6 +405,8 @@ internal sealed class MongoStructureView : Grid
         seg.Changed += s =>
         {
             section = s;
+            ctx.Section = s;
+            Workbench.Current?.Persist();
             toolbar.Invalidate();
             body.Refresh();
         };

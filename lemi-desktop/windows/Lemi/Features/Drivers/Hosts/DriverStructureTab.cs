@@ -20,6 +20,7 @@ internal sealed class DriverStructureTab : TabPage
     public string Section = "";
     private readonly Border host = new();
     private DriverStructurePage? page;
+    private StructureContext? ctx;
 
     public static string KeyOf(ConnInfo c, string catalog, string db, string table) => $"structure:{c.Server.Id}:{c.Id}:{catalog}:{db}:{table}";
 
@@ -43,12 +44,14 @@ internal sealed class DriverStructureTab : TabPage
         {
             try
             {
-                host.Child = custom(new StructureContext { Conn = conn, Catalog = Catalog, Db = Db, Table = Table, Section = Section, Tab = this });
+                ctx = new StructureContext { Conn = conn, Catalog = Catalog, Db = Db, Table = Table, Section = Section, Tab = this };
+                host.Child = custom(ctx);
                 return;
             }
             catch (Exception e)
             {
                 // 驱动的结构页出错：退回通用的只读结构页
+                ctx = null;
                 Log.Error("驱动结构页出错：" + e);
                 Toast.Error(e);
             }
@@ -61,15 +64,19 @@ internal sealed class DriverStructureTab : TabPage
     public void ShowSection(string section)
     {
         Section = section;
-        page?.Select(section);
+        if (ctx != null) ctx.RequestSection(section);
+        else page?.Select(section);
         Workbench.Current?.Persist();
     }
+
+    /// <summary>当前分区：驱动页切换后写回 ctx.Section，以它为准</summary>
+    private string CurrentSection => ctx?.Section is { Length: > 0 } s ? s : Section;
 
     public override JObj Persist()
     {
         var o = base.Persist();
         o["table"] = Table;
-        o["section"] = Section;
+        o["section"] = CurrentSection;
         return o;
     }
 

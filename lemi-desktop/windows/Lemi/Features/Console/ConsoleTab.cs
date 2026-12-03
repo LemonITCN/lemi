@@ -307,10 +307,21 @@ internal sealed class ConsoleTab : TabPage
                 return results;
             }
             var dangerous = stmts.Where(st => st.Bool("dangerous")).ToList();
-            if (dangerous.Count > 0)
+            var reasonList = dangerous.Select(st => st.Str("reason", st.Str("keyword"))).ToList();
+            var sqlLang = NavRules.IsSql(conn);
+            // 驱动登记的确认规则（网页版 LanguageSpec.danger）：核心分类没标危险、网页版要确认的也确认
+            var hook = sqlLang ? null : DriverUi.Language(Editor.QueryLanguage)?.Danger;
+            if (hook != null)
+                foreach (var st in stmts)
+                {
+                    var s0 = Math.Max(0, Math.Min(sql.Length, st.Int("start")));
+                    var e0 = Math.Max(s0, Math.Min(sql.Length, st.Int("end", sql.Length)));
+                    if (hook(sql.Substring(s0, e0 - s0)) is { Length: > 0 } why) reasonList.Add(why);
+                }
+            if (dangerous.Count > 0 || reasonList.Count > 0)
             {
-                var reasons = string.Join(L.IsZh ? "；" : "; ", dangerous.Select(st => st.Str("reason", st.Str("keyword"))).Where(x => x.Length > 0).Distinct());
-                if (NavRules.IsSql(conn))
+                var reasons = string.Join(L.IsZh ? "；" : "; ", reasonList.Where(x => x.Length > 0).Distinct());
+                if (sqlLang)
                 {
                     if (conn.IsProd && !Dialogs.Confirm(L.T("console.prodDanger"), L.T("console.prodDangerHint", "name", conn.Name) + (reasons.Length > 0 ? "\n\n" + reasons : ""),
                             L.T("console.runAnyway"), true)) return null;
