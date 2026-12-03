@@ -11,6 +11,7 @@ thread_local! {
     static COLORS: RefCell<HashMap<String, gdk::RGBA>> = RefCell::new(HashMap::new());
     static SERIES: RefCell<Vec<gdk::RGBA>> = const { RefCell::new(Vec::new()) };
     static RAW: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+    static LISTS: RefCell<HashMap<String, Vec<String>>> = RefCell::new(HashMap::new());
 }
 
 /// 解析 `#rgb`、`#rrggbb`、`#rrggbbaa`。
@@ -32,20 +33,22 @@ pub fn load(v: &Value) {
     let mut map = HashMap::new();
     let mut raw = HashMap::new();
     let mut series = Vec::new();
+    let mut lists = HashMap::new();
     // 有的实现把颜色放在 colors 字段里
     let root = v.get("colors").unwrap_or(v);
-    walk("", root, &mut map, &mut raw, &mut series);
+    walk("", root, &mut map, &mut raw, &mut series, &mut lists);
     COLORS.with(|c| *c.borrow_mut() = map);
     RAW.with(|c| *c.borrow_mut() = raw);
     SERIES.with(|c| *c.borrow_mut() = series);
+    LISTS.with(|c| *c.borrow_mut() = lists);
 }
 
-fn walk(prefix: &str, v: &Value, map: &mut HashMap<String, gdk::RGBA>, raw: &mut HashMap<String, String>, series: &mut Vec<gdk::RGBA>) {
+fn walk(prefix: &str, v: &Value, map: &mut HashMap<String, gdk::RGBA>, raw: &mut HashMap<String, String>, series: &mut Vec<gdk::RGBA>, lists: &mut HashMap<String, Vec<String>>) {
     match v {
         Value::Object(m) => {
             for (k, x) in m {
                 let key = if prefix.is_empty() { k.clone() } else { format!("{prefix}.{k}") };
-                walk(&key, x, map, raw, series);
+                walk(&key, x, map, raw, series, lists);
             }
         }
         Value::String(s) => {
@@ -54,11 +57,28 @@ fn walk(prefix: &str, v: &Value, map: &mut HashMap<String, gdk::RGBA>, raw: &mut
                 raw.insert(prefix.to_string(), s.clone());
             }
         }
-        Value::Array(a) if prefix == "chart.series" => {
-            series.extend(a.iter().filter_map(|x| x.as_str()).filter_map(parse));
+        Value::Array(a) => {
+            let items: Vec<String> = a.iter().filter_map(|x| x.as_str().map(String::from)).collect();
+            if prefix == "chart.series" {
+                series.extend(items.iter().filter_map(|x| parse(x)));
+            }
+            lists.insert(prefix.to_string(), items);
         }
         _ => {}
     }
+}
+
+/// 颜色列表的原文（例如 `chart.monitor` 的两色、`chart.series`），组装图表 option 的 `color` 用。
+pub fn list(key: &str) -> Vec<String> {
+    LISTS.with(|c| c.borrow().get(key).cloned()).unwrap_or_default()
+}
+
+/// 单个颜色的原文（`#rrggbb` / `#rrggbbaa`），放进图表 option 等 JSON 用。
+pub fn hex(key: &str) -> String {
+    RAW.with(|c| c.borrow().get(key).cloned()).unwrap_or_else(|| {
+        let c = color(key);
+        format!("#{:02x}{:02x}{:02x}{:02x}", (c.red() * 255.0).round() as u8, (c.green() * 255.0).round() as u8, (c.blue() * 255.0).round() as u8, (c.alpha() * 255.0).round() as u8)
+    })
 }
 
 /// 取颜色；没有时用给定的兜底（只在核心尚未下发时出现）。

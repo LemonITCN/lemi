@@ -107,8 +107,8 @@ fn render(body: &gtk::Box, server: &str, users: &[Value], reload: Option<Rc<dyn 
         let admin = api::s(u, "role") == "admin";
         roles.append(&util::badge(&if admin { tr("settings.instanceAdmin") } else { tr("settings.instanceUser") }, if admin { "accent" } else { "" }));
         if api::b(u, "local_owner") {
-            let b = util::badge(&tr("linux.admin.localOwner"), "");
-            b.set_tooltip_text(Some(&tr("linux.admin.localOwnerTip")));
+            let b = util::badge(&tr("client.admin.local_owner"), "");
+            b.set_tooltip_text(Some(&tr("client.admin.local_owner_help")));
             roles.append(&b);
         }
         if !active {

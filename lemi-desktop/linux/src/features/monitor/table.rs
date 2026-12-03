@@ -640,7 +640,7 @@ impl KvTable {
             .style(|_| "lemi-muted")
             .tip_text()
             .sort_text(|r| format::text(r.get("k").unwrap_or(&Value::Null)));
-        let value_col = Column::new(&tr("linux.monitor.value"), 0, |r| {
+        let value_col = Column::new(&tr("client.monitor.value"), 0, |r| {
             let v = format::text(r.get("v").unwrap_or(&Value::Null));
             if v.is_empty() {
                 "—".into()

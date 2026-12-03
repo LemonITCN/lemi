@@ -78,7 +78,7 @@ fn group_title(group: &str) -> String {
     let cur = ctx().current_workspace();
     let remote = cur.as_ref().filter(|(s, _)| !s.is_local()).map(|(s, _)| s.display_name());
     match group {
-        "client" => tr("linux.settings.group_client"),
+        "client" => tr("client.prefs.group_client"),
         "account" => match remote {
             Some(n) => format!("{} · {n}", tr("settings.groupAccount")),
             None => tr("settings.groupAccount"),
@@ -774,7 +774,7 @@ fn page_security() -> gtk::Box {
     root.append(&section(&tr("settings.security")));
     root.append(&util::muted(&sname));
     if server == "local" {
-        root.append(&util::message_box("info", &tr("linux.settings.localNoLogin")));
+        root.append(&util::message_box("info", &tr("client.prefs.local_owner")));
     } else {
         // 改口令
         root.append(&util::heading(&tr("settings.changePassword")));

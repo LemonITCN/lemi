@@ -151,7 +151,7 @@ impl AuditPage {
         let count = util::label("");
         count.add_css_class("lemi-muted");
         count.add_css_class("lemi-small");
-        let export_btn = util::button(Some("download"), &tr("linux.admin.audit.export"));
+        let export_btn = util::button(Some("download"), &tr("client.audit.export_csv"));
         let progress = util::hbox(8);
         progress.add_css_class("lemi-hintbox");
         let pl = util::label(&tr("linux.admin.audit.exporting"));
@@ -535,7 +535,7 @@ impl AuditPage {
 
     async fn export(self: &Rc<Self>, parent: Option<&gtk::Window>) {
         let name = format!("lemi-audit-{}.csv", glib::DateTime::now_local().ok().and_then(|d| d.format("%Y%m%d-%H%M%S").ok()).map(|s| s.to_string()).unwrap_or_default());
-        let Some(dest) = dialogs::save_file(parent, &tr("linux.admin.audit.export"), &name, &[("CSV", &["*.csv"])]).await else { return };
+        let Some(dest) = dialogs::save_file(parent, &tr("client.audit.export_csv"), &name, &[("CSV", &["*.csv"])]).await else { return };
         self.export_btn.set_sensitive(false);
         self.progress.set_visible(true);
         self.pbar.set_fraction(0.0);

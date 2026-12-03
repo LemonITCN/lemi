@@ -153,7 +153,7 @@ fn show_boot_error(win: &gtk::ApplicationWindow, bx: &gtk::Box, err: &str, app: 
     let title = util::heading(&tr("client.core.start_failed"));
     title.set_halign(gtk::Align::Center);
     bx.append(&title);
-    let msg = if err == "lemi-core" { tr("linux.core.not_found") } else { err.to_string() };
+    let msg = if err == "lemi-core" { tr("client.core.not_found") } else { err.to_string() };
     let l = gtk::Label::new(Some(&msg));
     l.set_wrap(true);
     l.set_max_width_chars(60);

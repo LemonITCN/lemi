@@ -347,6 +347,12 @@ impl Ctx {
         self.health.borrow().get(&(server.to_string(), conn.to_string())).cloned()
     }
 
+    /// 连接关闭了健康检查：去掉它的状态（对象树不再显示状态点，同网页版）。
+    pub fn remove_health(&self, server: &str, conn: &str) {
+        self.health.borrow_mut().remove(&(server.to_string(), conn.to_string()));
+        self.notify(Topic::Health);
+    }
+
     pub fn set_health(&self, server: &str, conn: &str, v: Value) {
         self.health.borrow_mut().insert((server.to_string(), conn.to_string()), v);
         self.notify(Topic::Health);

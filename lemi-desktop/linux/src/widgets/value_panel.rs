@@ -89,7 +89,7 @@ pub async fn open(parent: Option<&gtk::Window>, col: &Col, value: Value, editabl
         modes.push(("text", tr("grid.text")));
         modes.push(("json", "JSON".into()));
         if is_date {
-            modes.push(("date", tr("linux.value.date")));
+            modes.push(("date", tr("client.value.date")));
         }
     }
     let initial_mode = if binary {
