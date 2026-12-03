@@ -314,6 +314,7 @@ internal static class SelfTest
         foreach (var (prefix, pages) in new (string, Func<IEnumerable<(string Name, double Width, double Height, Func<FrameworkElement> Build)>>)[]
                  {
                      ("60-pg", PostgresUi.SelfTestPages), ("61-mongo", MongoUi.SelfTestPages), ("62-redis", RedisUi.SelfTestPages), ("63-es", ElasticUi.SelfTestPages),
+                     ("64-backup", BackupRestoreWizard.SelfTestPages),
                  })
         {
             List<(string Name, double Width, double Height, Func<FrameworkElement> Build)> list;
