@@ -385,7 +385,7 @@ registerDriverUI(driverId: string, ui: DriverUI); driverUI(driverId); driverStru
 
 - 单元：Dev Tools 切分（与前端共用 `testdata/devtools_cases.json`）、解析与分类（大量用例，含路径注入：绝对 URL、`//host`、`..`、`%2e%2e`、反斜杠、`%5c`、`%0d%0a`、`#`、控制字符；最终 URL 的主机与前缀不变）、单元格编码、旧值比较、游标、条件与排序解析、设置展开、规范化哈希与集合哈希（顺序无关、进位）、错误解析、坏的备份包。
 - 集成：`LEMI_TEST_ES` 列出要测的集群，分号分隔的「名称=地址」，地址里的用户名口令按 basic 认证，查询参数 `tls=insecure` 或 `tls=fingerprint:<指纹>`，例如 `es8=http://127.0.0.1:9200;es8sec=https://elastic:口令@127.0.0.1:9201?tls=fingerprint:01:ED:…`。没有设置时跳过。两个包串行跑（`go test -p 1 ./internal/driver/elasticsearch/... ./internal/datadump/elasticsearch/...`），同一集群上互不干扰。覆盖：连接与探测、对象树、控制台各种结果与续取、只读与禁止、文档编辑与乐观并发冲突、_bulk 中途失败的撤销、超过 1 万篇的 PIT 深分页、设计器与对象动作、数据流与模板、监控与取消、账号（只读角色 + 用户 + 只读 API Key，只读 Key 写入被服务器拒绝）、经 HTTP 的端到端（照 `internal/conns/generic_test.go`）、智能体工具（白名单、删除索引必须确认、远程 reindex 禁止）、自研导出导入往返（随机文档、映射设置别名、管道与写入阻塞、组件与索引模板、数据流、关闭的索引、10 万篇大索引）、备份引擎的备份 / 下载 / 还原校验 / 预检 / 还原。
-- 本机实测通过：Elasticsearch 8.17.4（关闭安全；开启安全 + TLS 按 CA 指纹校验）、7.17.28、9.5.7。
+- 本机实测通过：Elasticsearch 8.17.4（关闭安全；开启安全 + TLS 按 CA 指纹校验）、7.17.28、9.5.7；OpenSearch 2.19.8（关闭安全插件；开启安全插件 + 自签名证书，测账号）。
 - CI：`.github/workflows/build.yml` 的 `es-test` 任务用容器起 Elasticsearch 8.19（开启安全，按 CA 指纹校验证书）、8.19、9.5、7.17 与 OpenSearch 2（关闭安全插件），跑上述测试；Docker 镜像与发布任务等它通过。
 
 ## 14. 已知限制
