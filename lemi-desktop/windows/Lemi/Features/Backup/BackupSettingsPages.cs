@@ -154,21 +154,29 @@ internal sealed class BackupVerifySettingsPage : Border
 }
 
 /// <summary>
-/// 设置 → 备份客户端工具（网页版 ToolsPage.vue，实例管理员；docs/drivers.md §8 的工具族）：
-/// MySQL 客户端为清单里各版本的下载状态，下载 / 删除，也可以指定服务器上已安装的 mysqldump 与 mysql（会被执行，所以要求近期验证过身份）；
-/// PostgreSQL 客户端（pg_dump、pg_restore、psql）与 MongoDB Database Tools（mongodump、mongorestore）服务端还没有管理接口
-/// （/admin/dumptools 只管 mysql 族），这里列出程序、版本规则与发布标签，备份或还原第一次用到时按清单自动下载。
+/// 设置 → 数据库工具（网页版 ToolsPage.vue，实例管理员；spec §23.2、docs/drivers.md §8 的工具族）：按族（MySQL、PostgreSQL、MongoDB）
+/// 分区，列出清单里各版本的下载状态，下载 / 删除，也可以指定服务器上已安装的这一族客户端（会被执行，所以要求近期验证过身份）。
+/// 旧版服务器的 GET /admin/dumptools 没有 families，只有 mysql 族的旧字段：当作只有 mysql 一族，并走旧路由。
 /// </summary>
 internal sealed class BackupToolsPage : Border
 {
+    /// <summary>一个工具族（GET /admin/dumptools 的 families 一项）</summary>
+    private sealed class Family
+    {
+        public string Id = "", Name = "", Platform = "", PlatformError = "", CustomVersion = "", CustomError = "";
+        public List<string> Programs = new();
+        public List<JObj> Versions = new();
+        public JObj Custom = new();
+    }
+
     private readonly ServerInfo? server;
-    private JObj? st;
-    private string error = "", installing = "";
-    private bool saving;
-    /// <summary>这台服务器的驱动描述（只用来判断有没有 pg_dump、mongodump 方式；取不到时各族都列出）</summary>
-    private List<DriverInfo>? drivers;
-    private readonly Field dump = new("", "/usr/bin/mysqldump", mono: true);
-    private readonly Field mysql = new("", "/usr/bin/mysql", mono: true);
+    private List<Family>? families;
+    private string baseUrl = "", error = "", current = "mysql";
+    /// <summary>正在下载的「族/版本」</summary>
+    private string installing = "";
+    private bool saving, legacy;
+    /// <summary>自定义路径表单：程序名 → 输入框（切换族或保存后按已保存的路径重填）</summary>
+    private readonly Dictionary<string, Field> paths = new(StringComparer.Ordinal);
     private readonly Region view;
 
     public BackupToolsPage(ServerInfo? s)
@@ -176,46 +184,85 @@ internal sealed class BackupToolsPage : Border
         server = s;
         view = new Region(Build);
         Child = view;
-        if (s is { Connected: true }) Ui.Run(Load);
+        if (s is { Connected: true }) Ui.Run(() => Load(true));
     }
 
-    private async Task Load()
+    private Family? Current => families?.FirstOrDefault(f => f.Id == current) ?? families?.FirstOrDefault();
+
+    /// <summary>resetPaths：用已保存的路径重填表单（下载、删除后不重填，免得丢掉正在填的路径）</summary>
+    private async Task Load(bool resetPaths)
     {
         if (server == null) return;
         try
         {
-            st = await Core.Get(server.Id, "/admin/dumptools");
-            dump.Text = st.ObjOrEmpty("custom").Str("mysqldump_path");
-            mysql.Text = st.ObjOrEmpty("custom").Str("mysql_path");
+            var st = await Core.Get(server.Id, "/admin/dumptools");
+            baseUrl = st.Str("base_url");
+            legacy = !st.Has("families");
+            families = legacy ? new List<Family> { LegacyFamily(st) } : st.ArrOrEmpty("families").Objs().Select(ParseFamily).ToList();
+            if (families.Count > 0 && families.All(f => f.Id != current)) current = families[0].Id;
             error = "";
+            if (resetPaths) FillPaths();
         }
         catch (Exception e) { error = Errors.Text(e); }
-        try { drivers ??= await AppState.Drivers(server.Id); }
-        catch (Exception e) { Log.Error("取驱动描述失败：" + e.Message); }
         view.Refresh();
     }
 
-    /// <summary>服务器上有这种驱动、而且它有这种备份方式（旧版服务器没有 PostgreSQL、MongoDB 时不列它们的工具族）</summary>
-    private bool HasMethod(string driver, string method) =>
-        drivers == null || drivers.Any(d => d.Id == driver && (!d.Raw.Has("methods") || BackupDrivers.Methods(d).Contains(method)));
+    private static Family ParseFamily(JObj o) => new()
+    {
+        Id = o.Str("id"), Name = o.Str("name"), Platform = o.Str("platform"), PlatformError = o.Str("platform_error"),
+        Programs = o.Strs("programs"), Versions = o.ArrOrEmpty("versions").Objs().ToList(), Custom = o.ObjOrEmpty("custom"),
+        CustomVersion = o.Str("custom_version"), CustomError = o.Str("custom_error"),
+    };
+
+    /// <summary>旧版服务器：mysql 族的旧字段（custom 为 {mysqldump_path, mysql_path}）</summary>
+    private static Family LegacyFamily(JObj st)
+    {
+        var c = st.ObjOrEmpty("custom");
+        var custom = new JObj();
+        if (c.Str("mysqldump_path").Length > 0) custom["mysqldump"] = c.Str("mysqldump_path");
+        if (c.Str("mysql_path").Length > 0) custom["mysql"] = c.Str("mysql_path");
+        return new Family
+        {
+            Id = "mysql", Name = "MySQL", Platform = st.Str("platform"), PlatformError = st.Str("platform_error"), Programs = new() { "mysqldump", "mysql" },
+            Versions = st.ArrOrEmpty("versions").Objs().ToList(), Custom = custom, CustomVersion = st.Str("custom_version"), CustomError = st.Str("custom_error"),
+        };
+    }
+
+    /// <summary>族的显示名：有 backup.tools.family.&lt;id&gt; 文案时用它，否则用服务端的名称</summary>
+    private static string Label(Family f) => L.Has("backup.tools.family." + f.Id) ? L.T("backup.tools.family." + f.Id) : f.Name.Length > 0 ? f.Name : f.Id;
+
+    private void FillPaths()
+    {
+        paths.Clear();
+        if (Current is not { } f) return;
+        foreach (var p in f.Programs) paths[p] = new Field(f.Custom.Str(p), "/usr/bin/" + p, mono: true);
+    }
 
     private UIElement Build()
     {
         if (server == null || !server.Connected) return K.Faint(L.T("win.settings.serverOffline"), 12, true);
-        if (st == null) return error.Length > 0 ? BackupUi.Note("danger", error) : K.Left(K.Spin(16));
+        if (families == null) return error.Length > 0 ? BackupUi.Note("danger", error) : K.Left(K.Spin(16));
         var col = K.Col(10);
         if (error.Length > 0) col.Children.Add(BackupUi.Note("danger", error));
+        if (Current is not { } f) return col;
 
-        // 本机平台、下载地址（各工具族共用）
-        col.Children.Add(K.Row(8, K.Faint(L.T("backup.tools.platform"), 12), K.Text(st.Str("platform").Length > 0 ? st.Str("platform") : "—", 12, TK.Text, FontWeights.SemiBold, mono: true),
-            K.Gap(10), K.Faint(L.T("backup.tools.baseUrl"), 12), K.Grow(K.Selectable(st.Str("base_url"), 12, TK.Text2, mono: true, wrap: false))));
-        if (st.Str("platform_error").Length > 0) col.Children.Add(BackupUi.Note("warning", st.Str("platform_error")));
+        // 族的切换、本机平台与下载地址
+        var seg = new Segmented(families.Select(x => (x.Id, Label(x))), f.Id);
+        seg.Changed += v =>
+        {
+            current = v;
+            FillPaths();
+            view.Refresh();
+        };
+        col.Children.Add(K.Row(6, seg, K.Info(L.T("backup.tools.introAll"))));
+        col.Children.Add(K.Row(8, K.Faint(L.T("backup.tools.platform"), 12), K.Text(f.Platform.Length > 0 ? f.Platform : "—", 12, TK.Text, FontWeights.SemiBold, mono: true),
+            K.Gap(10), K.Faint(L.T("backup.tools.baseUrl"), 12), K.Grow(K.Selectable(baseUrl, 12, TK.Text2, mono: true, wrap: false))));
 
-        // MySQL 客户端：清单里的版本（下载 / 删除）与指定服务器上已安装的客户端
-        col.Children.Add(FamilyHead("mysql", L.T("win.backup.tools.family.mysql"), L.T("backup.tools.intro"), first: true));
-        col.Children.Add(K.FormRow(L.T("win.backup.tools.programs"), K.Text("mysqldump · mysql", 12, TK.Text, mono: true), null, 150));
-        var versions = st.ArrOrEmpty("versions").Objs().ToList();
-        if (versions.Count == 0) col.Children.Add(K.Box(K.Faint(L.T("backup.tools.none"), 12, true), null, 6, TK.Border, new Thickness(12)));
+        // 官方客户端：清单里的版本（下载 / 删除）
+        var help = L.Has("backup.tools.familyHelp." + f.Id) ? L.T("backup.tools.familyHelp." + f.Id) : null;
+        col.Children.Add(BackupUi.Head(L.T("backup.tools.downloads"), help));
+        if (f.PlatformError.Length > 0) col.Children.Add(BackupUi.Note("warning", f.PlatformError));
+        if (f.Versions.Count == 0) col.Children.Add(K.Box(K.Faint(L.T("backup.tools.none"), 12, true), null, 6, TK.Border, new Thickness(12)));
         else
         {
             var table = new BackupTable(new BackupTable.Col[]
@@ -226,61 +273,36 @@ internal sealed class BackupToolsPage : Border
                 new(L.T("backup.tools.size"), new GridLength(90), Right: true),
                 new("", new GridLength(170)),
             }, scroll: false);
-            foreach (var v in versions) AddVersion(table, v);
+            foreach (var v in f.Versions) AddVersion(table, f, v);
             col.Children.Add(K.Box(table, null, 6, TK.Border));
         }
 
-        // 指定服务器上已安装的客户端
-        col.Children.Add(BackupUi.Head(L.T("backup.tools.custom"), L.T("backup.tools.customHelp")));
-        col.Children.Add(K.FormRow(L.T("backup.tools.mysqldump"), K.Width(dump, 380), null, 150));
-        col.Children.Add(K.FormRow(L.T("backup.tools.mysql"), K.Width(mysql, 380), null, 150));
-        if (st.Str("custom_version").Length > 0)
-            col.Children.Add(K.Margin(K.Row(6, K.Icon("success", 14, TK.Success), K.Text(L.T("backup.tools.customVersion", "v", st.Str("custom_version")), 12, TK.Success)), 150, 0, 0, 0));
-        if (st.Str("custom_error").Length > 0)
-            col.Children.Add(K.Margin(K.Row(6, K.Top(K.Icon("warning", 14, TK.Warning)), K.Grow(K.Text(L.T("backup.tools.customError", "e", st.Str("custom_error")), 12, TK.Warning, wrap: true))), 150, 0, 0, 0));
+        // 指定服务器上已安装的客户端（这一族的程序全部指定，全部留空表示取消）
+        col.Children.Add(BackupUi.Head(L.T("backup.tools.custom"), L.T("backup.tools.customHelpFamily", "programs", string.Join(" / ", f.Programs))));
+        foreach (var p in f.Programs)
+            if (paths.TryGetValue(p, out var field)) col.Children.Add(K.FormRow(L.T("backup.tools.path", "p", p), K.Width(field, 380), null, 150));
+        if (f.CustomVersion.Length > 0)
+            col.Children.Add(K.Margin(K.Row(6, K.Icon("success", 14, TK.Success), K.Text(L.T("backup.tools.customVersion", "v", f.CustomVersion), 12, TK.Success)), 150, 0, 0, 0));
+        if (f.CustomError.Length > 0)
+            col.Children.Add(K.Margin(K.Row(6, K.Top(K.Icon("warning", 14, TK.Warning)), K.Grow(K.Text(L.T("backup.tools.customError", "e", f.CustomError), 12, TK.Warning, wrap: true))), 150, 0, 0, 0));
         col.Children.Add(K.Margin(K.Left(saving ? BackupUi.BusyButton(L.T("common.save")) : K.Primary(L.T("common.save"), () => Ui.Run(SaveCustom))), 150, 4, 0, 0));
-
-        // PostgreSQL 客户端、MongoDB Database Tools：服务端还没有管理接口，需要时按清单自动下载
-        if (HasMethod("postgres", "pg_dump"))
-        {
-            col.Children.Add(FamilyHead("postgres", L.T("win.backup.tools.family.postgres"), L.T("win.backup.tools.pgHelp")));
-            col.Children.Add(AutoFamily("pg_dump · pg_restore · psql", L.T("win.backup.tools.pgVersions"), "tools-postgres-*"));
-        }
-        if (HasMethod("mongodb", "mongodump"))
-        {
-            col.Children.Add(FamilyHead("mongodb", L.T("win.backup.tools.family.mongo"), L.T("win.backup.tools.mongoHelp")));
-            col.Children.Add(AutoFamily("mongodump · mongorestore", L.T("win.backup.tools.mongoVersions"), "tools-mongo-*"));
-        }
         return col;
     }
 
-    /// <summary>工具族的标题：图标、名称、说明气泡；不是第一个时上面加一条分隔线</summary>
-    private static FrameworkElement FamilyHead(string icon, string title, string info, bool first = false)
-    {
-        var row = K.Row(6, K.Icon(IconSet.Has(icon) ? icon : "download", 15, TK.Text2), K.Text(title, 13, TK.Text, FontWeights.SemiBold), K.Info(info));
-        if (first) return K.Margin(row, 0, 8, 0, 2);
-        return K.Col(14, K.Margin(K.HLine(), 0, 12, 0, 0), K.Margin(row, 0, 0, 0, 2));
-    }
-
-    /// <summary>服务端还不能管理的工具族：程序、版本规则、发布标签、按需自动下载</summary>
-    private static FrameworkElement AutoFamily(string programs, string versions, string tag) => K.Col(0,
-        K.FormRow(L.T("win.backup.tools.programs"), K.Text(programs, 12, TK.Text, mono: true), null, 150),
-        K.FormRow(L.T("backup.tools.version"), K.Text(versions, 12, TK.Text, wrap: true), null, 150),
-        K.FormRow(L.T("win.backup.tools.release"), K.Selectable(tag, 12, TK.Text2, mono: true, wrap: false), null, 150),
-        K.FormRow(L.T("backup.tools.state"), K.Row(4, K.Badge(L.T("win.backup.tools.auto"), TK.Text2, TK.Hover, 11), K.Info(L.T("win.backup.tools.autoHelp"))), null, 150));
-
-    private void AddVersion(BackupTable table, JObj v)
+    private void AddVersion(BackupTable table, Family f, JObj v)
     {
         var ver = v.Str("version");
         var installed = v.Bool("installed");
         var pre = v.Str("source") == "preinstalled";
-        UIElement state = installed ? K.Badge(pre ? L.T("backup.tools.preinstalled") : L.T("backup.tools.installed"), TK.Success, TK.Hover, 11)
+        var key = f.Id + "/" + ver;
+        UIElement state = installed ? K.Badge(pre ? L.T("backup.tools.preinstalled") : L.T("backup.tools.installed"), TK.Success, TK.SuccessSoft, 11)
             : v.Bool("available") ? K.Badge(L.T("backup.tools.available"), TK.Text2, TK.Hover, 11)
             : K.Faint(L.T("backup.tools.unavailable"), 12);
         var acts = K.Row(4);
         if (v.Bool("available") && !installed)
-            acts.Children.Add(installing == ver ? BackupUi.BusyButton(L.T("backup.tools.installing"), 24) : BackupUi.Small(L.T("backup.tools.install"), () => Ui.Run(() => Install(ver)), "download"));
-        if (installed && !pre) acts.Children.Add(BackupUi.Small(L.T("backup.tools.remove"), () => Ui.Run(() => Remove(ver)), null, BtnKind.DangerGhost));
+            acts.Children.Add(installing == key ? BackupUi.BusyButton(L.T("backup.tools.installing"), 24)
+                : BackupUi.Small(L.T("backup.tools.install"), () => Ui.Run(() => Install(f, ver)), "download", enabled: installing.Length == 0));
+        if (installed && !pre) acts.Children.Add(BackupUi.Small(L.T("backup.tools.remove"), () => Ui.Run(() => Remove(f, ver)), null, BtnKind.DangerGhost));
         acts.HorizontalAlignment = HorizontalAlignment.Right;
         table.Add(new UIElement?[]
         {
@@ -289,31 +311,29 @@ internal sealed class BackupToolsPage : Border
         }, tip: v.Str("file").Length > 0 ? v.Str("file") : null);
     }
 
-    private async Task Install(string ver)
+    /// <summary>某个版本的接口路径（旧版服务器没有族这一级，等同 mysql 族）</summary>
+    private string VersionPath(Family f, string ver) =>
+        legacy ? $"/admin/dumptools/{Uri.EscapeDataString(ver)}" : $"/admin/dumptools/{Uri.EscapeDataString(f.Id)}/{Uri.EscapeDataString(ver)}";
+
+    private async Task Install(Family f, string ver)
     {
         if (server == null) return;
-        installing = ver;
+        installing = f.Id + "/" + ver;
         view.Refresh();
-        try
-        {
-            await Core.Api(server.Id, "POST", $"/admin/dumptools/{Uri.EscapeDataString(ver)}/install", new JObj(), timeoutMs: 600000);
-        }
+        try { await Core.Api(server.Id, "POST", VersionPath(f, ver) + "/install", new JObj(), timeoutMs: 600000); }
         catch (Exception e) { Toast.Error(e); }
-        finally
-        {
-            installing = "";
-        }
-        await Load();
+        finally { installing = ""; }
+        await Load(false);
     }
 
-    private async Task Remove(string ver)
+    private async Task Remove(Family f, string ver)
     {
         if (server == null) return;
-        if (!Dialogs.Confirm(L.T("backup.tools.remove"), L.T("backup.tools.removeConfirm", "v", ver), L.T("common.delete"), true)) return;
+        if (!Dialogs.Confirm(L.T("backup.tools.remove"), L.T("backup.tools.removeConfirmFamily", "name", Label(f), "v", ver), L.T("common.delete"), true)) return;
         try
         {
-            await Core.Delete(server.Id, $"/admin/dumptools/{Uri.EscapeDataString(ver)}");
-            await Load();
+            await Core.Delete(server.Id, VersionPath(f, ver));
+            await Load(false);
         }
         catch (Exception e) { Toast.Error(e); }
     }
@@ -321,21 +341,26 @@ internal sealed class BackupToolsPage : Border
     /// <summary>指定的程序会在服务器上执行，接口要求近期验证过身份：遇到 reauth_required 时先验证再重试</summary>
     private async Task SaveCustom()
     {
-        if (server == null) return;
+        if (server == null || Current is not { } f) return;
         saving = true;
         view.Refresh();
         try
         {
             var id = server.Id;
-            var body = Json.O("mysqldump_path", dump.Text.Trim(), "mysql_path", mysql.Text.Trim());
-            await Dialogs.WithReauth(id, () => Core.Put(id, "/admin/dumptools/custom", body));
+            var body = new JObj();
+            foreach (var p in f.Programs) body[p] = paths.TryGetValue(p, out var field) ? field.Text.Trim() : "";
+            // 旧版服务器：PUT /admin/dumptools/custom {mysqldump_path, mysql_path}
+            var path = legacy ? "/admin/dumptools/custom" : $"/admin/dumptools/{Uri.EscapeDataString(f.Id)}/custom";
+            if (legacy) body = Json.O("mysqldump_path", body.Str("mysqldump"), "mysql_path", body.Str("mysql"));
+            await Dialogs.WithReauth(id, () => Core.Put(id, path, body));
             Toast.Success(L.T("common.saved"));
+            await Load(true);
         }
         catch (Exception e) { Toast.Error(e); }
         finally
         {
             saving = false;
+            view.Refresh();
         }
-        await Load();
     }
 }

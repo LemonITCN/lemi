@@ -2,7 +2,7 @@ namespace Lemi;
 
 /// <summary>
 /// 备份（网页版 modules/backup）：活动栏「备份」（order 40）、对象树「备份计划 / 立即备份」、空间设置「存储目标」与「还原校验」（各驱动的校验连接）、
-/// 实例设置「备份客户端工具」（mysqldump 等工具族）。
+/// 实例设置「数据库工具」（mysql、postgres、mongo 三个工具族）。
 /// 接入：Register 里登记活动栏（Modules.AddRail）、标签类型（Workbench.Factories）、设置页（SettingsWindow.AddPage）、
 /// 对象树连接右键菜单（Modules.ConnectionMenus）。
 /// </summary>
@@ -18,7 +18,7 @@ internal static class BackupModule
             w => new BackupTargetsSettingsPage(w.CurrentServer, w.CurrentWs), Order: 50, MinRole: "viewer"));
         SettingsWindow.AddPage(new SettingsWindow.Page("backup-verify", "backup.form.verify", "check", "workspace", true,
             w => new BackupVerifySettingsPage(w.CurrentServer, w.CurrentWs), Order: 51, MinRole: "viewer"));
-        SettingsWindow.AddPage(new SettingsWindow.Page("dumptools", "win.backup.tools.title", "download", "admin", true,
+        SettingsWindow.AddPage(new SettingsWindow.Page("dumptools", "backup.tools.title", "download", "admin", true,
             w => new BackupToolsPage(w.CurrentServer), Order: 40));
     }
 

@@ -70,7 +70,10 @@ internal static class BackupDrivers
         _ => L.T("win.backup.verifyConnHelpGeneric"),
     };
 
-    /// <summary>某种备份可选的还原方式（同网页版 RestoreWizard 的 methodOptions，第一项为默认）</summary>
+    /// <summary>
+    /// 某种备份可选的还原方式（同网页版 RestoreWizard 的 methodOptions，第一项为默认）。服务端 /methods 带了 restore_methods 时以它为准，
+    /// 这里只给旧版服务器用
+    /// </summary>
     public static string[] RestoreOptions(string backupMethod) => backupMethod switch
     {
         "mysqldump" => new[] { "mysql", "lemi" },
@@ -132,8 +135,7 @@ internal static class BackupDrivers
 /// <summary>
 /// 空间备份设置里的校验连接（GET / PUT /workspaces/{ws}/backups/settings，docs/drivers.md §8、spec §23.1）：MySQL 用 verify_connection_id，
 /// 其他驱动在 verify_connections（驱动 ID → 连接 ID）。都必须是本空间同类型、非只读的连接，只有空间管理员能改。
-/// 服务端每次 PUT 都会改写 MySQL 那一项（只发 verify_connections 会把它清空），而只发 verify_connection_id 时不动其他驱动；
-/// 所以改 MySQL 只发 verify_connection_id，改其他驱动时先取最新设置、合并后两项一起发。
+/// PUT 是部分更新：只发改动的那一项（MySQL 发 verify_connection_id，其他驱动发 verify_connections 里的这一个驱动），空串表示清除。
 /// </summary>
 internal sealed class BackupVerifyConns
 {
@@ -158,13 +160,8 @@ internal sealed class BackupVerifyConns
     /// <summary>设置一个驱动的校验连接（空串 = 不设），返回保存后的设置</summary>
     public static async Task<BackupVerifyConns> Save(string server, string ws, string driver, string connId)
     {
-        if (driver == "mysql") return From(await Core.Put(server, Path(ws), Json.O("verify_connection_id", connId)));
-        var cur = await Load(server, ws);
-        if (connId.Length > 0) cur.Others[driver] = connId;
-        else cur.Others.Remove(driver);
-        var map = new JObj();
-        foreach (var kv in cur.Others) map[kv.Key] = kv.Value;
-        return From(await Core.Put(server, Path(ws), Json.O("verify_connection_id", cur.MySql, "verify_connections", map)));
+        var body = driver == "mysql" ? Json.O("verify_connection_id", connId) : Json.O("verify_connections", Json.O(driver, connId));
+        return From(await Core.Put(server, Path(ws), body));
     }
 
     /// <summary>

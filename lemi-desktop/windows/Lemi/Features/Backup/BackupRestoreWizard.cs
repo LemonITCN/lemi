@@ -44,6 +44,7 @@ internal sealed class BackupRestoreWizard : Dialog
         connId = choices.Any(c => c.Id == def) ? def : choices.FirstOrDefault()?.Id ?? "";
         method = MethodOptions()[0];
         foreach (var d in run.Strs("databases")) mapping[d] = d;
+        Ui.Run(LoadRestoreMethods);
         view = new Region(BuildView);
         SetBody(view);
         // 还原结束：取最终记录（结果、保留的原文件名）
@@ -75,7 +76,44 @@ internal sealed class BackupRestoreWizard : Dialog
 
     private List<JObj> OkFiles() => run.ArrOrEmpty("files").Objs().Where(f => f.Str("status") == "ok").ToList();
 
-    private string[] MethodOptions() => BackupDrivers.RestoreOptions(run.Str("method"));
+    /// <summary>
+    /// 这种备份能用的还原方式（GET /methods 里这个备份方式的 restore_methods，按优先顺序，带本平台能否用与原因）；
+    /// 旧版服务器没有这一项时为 null，按 BackupDrivers.RestoreOptions 的对照表
+    /// </summary>
+    private List<JObj>? restoreMethods;
+
+    private async Task LoadRestoreMethods()
+    {
+        var conn = connId.Length > 0 ? connId : run.Str("connection_id");
+        if (conn.Length == 0) return;
+        try
+        {
+            var r = await Core.Get(data.Server, data.P("/methods"), Json.O("connection", conn));
+            var m = r.ArrOrEmpty("methods").Objs().FirstOrDefault(x => x.Str("id") == run.Str("method"));
+            if (m?.Arr("restore_methods") is not { Count: > 0 } list) return;
+            restoreMethods = list.Objs().ToList();
+            var opts = MethodOptions();
+            if (!opts.Contains(method)) method = opts[0];
+            if (step == 1) view.Refresh();
+        }
+        catch (Exception e) { Log.Error("取还原方式失败：" + e.Message); }
+    }
+
+    /// <summary>可选的还原方式（第一项为默认）：服务端给了就只列本平台能用的，都不能用时列第一个（预检会说明原因）</summary>
+    private string[] MethodOptions()
+    {
+        if (restoreMethods is not { Count: > 0 } list) return BackupDrivers.RestoreOptions(run.Str("method"));
+        var ok = list.Where(x => x.Bool("available")).Select(x => x.Str("id")).ToArray();
+        return ok.Length > 0 ? ok : new[] { list[0].Str("id") };
+    }
+
+    /// <summary>还原方式的名称：已知的用网页版文案，服务端新加的用它给的名称</summary>
+    private string MethodLabel(string id)
+    {
+        var label = BackupUi.RestoreMethod(id);
+        if (label != id || restoreMethods?.FirstOrDefault(x => x.Str("id") == id) is not { } m) return label;
+        return L.IsZh ? m.Str("name", id) : m.Str("name_en", m.Str("name", id));
+    }
 
     private bool Finished => rec != null && rec.Str("status") != "running";
 
@@ -161,14 +199,17 @@ internal sealed class BackupRestoreWizard : Dialog
         }
         var opts = MethodOptions();
         // 换还原方式可能改变能不能改名（PostgreSQL：psql 不能、自研导入器能），重画这一步
-        var m = K.Combo(opts.Select(x => (x, BackupUi.RestoreMethod(x))), method, v =>
+        var m = K.Combo(opts.Select(x => (x, MethodLabel(x))), method, v =>
         {
             if (v == method) return;
             method = v;
             Ui.Post(Render);
         }, 220);
         m.IsEnabled = opts.Length > 1;
-        col.Children.Add(K.FormRow(L.T("backup.restore.method"), K.Left(m), null, 150));
+        // 本平台用不了的还原方式（例如没有 psql 客户端）：原因放在说明气泡里
+        var unavailable = (restoreMethods ?? new List<JObj>()).Where(x => !x.Bool("available"))
+            .Select(x => MethodLabel(x.Str("id")) + (x.Str("reason").Length > 0 ? (L.IsZh ? "：" : ": ") + x.Str("reason") : "")).ToList();
+        col.Children.Add(K.FormRow(L.T("backup.restore.method"), K.Left(K.Row(6, m, unavailable.Count > 0 ? K.Info(string.Join("\n\n", unavailable)) : null)), null, 150));
         if (CanMap)
         {
             // 库名映射：左边是备份里的库（显示名按驱动，例如 Redis 的 db0），右边是还原到的库、模式或逻辑库号

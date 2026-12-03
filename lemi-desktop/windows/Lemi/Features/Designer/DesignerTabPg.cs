@@ -44,7 +44,6 @@ internal sealed partial class DesignerTab
     /// <summary>索引方法（提交大写，同 IndexInfo.type；显示小写，同 USING 的写法）</summary>
     private static readonly string[] PgMethods = { "BTREE", "HASH", "GIN", "GIST", "SPGIST", "BRIN" };
     private static readonly Regex PgTextType = new(@"^\s*(national\s+)?(var)?char\b|^\s*(tiny|medium|long)?text\b|^\s*(enum|set)\s*\(|^\s*character(\s+varying)?\b|^\s*(bpchar|citext|name)\b", RegexOptions.IgnoreCase);
-    private static readonly Regex NotValidSuffix = new(@"\bNOT\s+VALID\s*$", RegexOptions.IgnoreCase);
     private static readonly Regex NextvalSeq = new(@"nextval\(\s*'((?:[^']|'')+)'", RegexOptions.IgnoreCase);
     private static readonly Regex PlainIdent = new("^[a-z_][a-z0-9_$]*$");
     private static readonly Regex ConcurrentStmt = new(@"^\s*(CREATE\s+(UNIQUE\s+)?INDEX|DROP\s+INDEX)\s+CONCURRENTLY\b", RegexOptions.IgnoreCase);
@@ -105,9 +104,9 @@ internal sealed partial class DesignerTab
     private void PgTableDesign(JObj design)
     {
         design["tablespace"] = optTablespace.Trim();
-        // 读回来的约束原文自带 NOT VALID（pg_get_constraintdef）：这时不再让服务端另加，否则改过的约束会写出两个 NOT VALID
+        // 同网页版：原文（pg_get_constraintdef，可能自带 NOT VALID）与 not_valid 标记原样提交，服务端取两者的并集、只写一次
         design["checks"] = new JArr(checks.Where(k => !k.Inherited).Select(k => (object?)Json.O("name", k.Name.Trim(), "expr", k.Expr.Trim(),
-            "not_valid", k.NotValid && !NotValidSuffix.IsMatch(k.Expr))));
+            "not_valid", k.NotValid)));
     }
 
     private static IEnumerable<(string, string)> PgValidateIndex(IdxDraft ix, string label, HashSet<string> colNames)

@@ -312,7 +312,10 @@ internal sealed class BackupPlanEditor : Dialog
             var avail = m.Bool("available");
             var on = method == id;
             var help = BackupDrivers.MethodHelp(id, Driver);
+            // 产出文件的扩展名（不含压缩与加密后缀）
+            var ext = m.Str("ext");
             var head = K.Row(6, K.Text(BackupUi.Method(id), 12.5, TK.Text, FontWeights.SemiBold),
+                ext.Length > 0 ? K.Badge(ext, TK.Text3, TK.Hover, 10.5) : null,
                 !avail ? K.Badge(L.T("backup.unavailable")) : help != null ? K.Info(help) : null);
             var col = K.Col(4, head);
             if (!avail && m.Str("reason").Length > 0) col.Children.Add(K.Text(m.Str("reason"), 12, TK.Text3, wrap: true));
