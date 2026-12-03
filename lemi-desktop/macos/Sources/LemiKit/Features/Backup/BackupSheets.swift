@@ -97,7 +97,7 @@ final class CheckList: NSStackView {
             b.state = selected.contains(it.id) ? .on : .off
             views.append(it.detail.isEmpty ? b : hstack([b, NSTextField.label(it.detail, font: Theme.smallFont, color: .tertiaryLabelColor)], spacing: 6))
         }
-        if columns <= 1 || views.count <= columns {
+        if columns <= 1 {
             views.forEach(addArrangedSubview)
         } else {
             var rows: [[NSView]] = []

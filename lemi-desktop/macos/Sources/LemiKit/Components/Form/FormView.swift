@@ -69,7 +69,7 @@ public final class FormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
             }
             let right: NSView = tail.isEmpty ? ctl : hstack([ctl] + tail, spacing: 4)
             let row = grid.addRow(with: [label, right])
-            if f.type == "textarea" { row.yPlacement = .top }
+            if ["textarea", "list", "privileges"].contains(f.type) { row.yPlacement = .top }
             rows[f.key] = row
         }
         if grid.numberOfColumns > 0 {

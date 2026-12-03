@@ -60,6 +60,7 @@
   "mac.menu.undo": "Undo",
   "mac.menu.useSelection": "Use Selection for Find",
   "mac.menu.zoom": "Zoom",
+  "mac.monitor.value": "Value",
   "mac.prefs.clientSession": "Lemi client · {name}",
   "mac.prefs.closeDefault": "Default (ask while the service is on)",
   "mac.prefs.device": "Device",

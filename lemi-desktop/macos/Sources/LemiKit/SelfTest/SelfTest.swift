@@ -195,6 +195,38 @@ enum SelfTest {
 
         await backupPages(content, server: local.id, ws: ws, conn: c)
 
+        // 监控：SQLite 的文件状态与表大小（旧接口换成通用分区渲染）
+        let mt = Monitor.open(local.id, ws, c)
+        _ = mt.controller?.view
+        await settle(1500)
+        _ = snapshot(content, "12-monitor")
+        (mt.controller as? MonitorTab)?.show(section: "tables")
+        await settle(1200)
+        _ = snapshot(content, "12b-monitor-sizes")
+
+        // 定时任务：建一个按计划的任务（不运行），看列表与设置
+        let choices = (try? await API.get(local.id, "/me/mcp/choices", ["workspace": JSON(ws).str]))?["connections"].arrayValue ?? []
+        var levels = JSONObject()
+        levels[choices.first?["id"].str ?? c.id] = "read"
+        _ = try? await API.post(local.id, "/workspaces/\(ws)/agent-tasks", [
+            "name": "每日销售日报", "prompt": "统计昨天各状态的订单数与金额，和上周同一天比较，画一张柱状图，写成报告。",
+            "schedule": Schedule.clean(Schedule.defaultSpec(time: "08:30")), "model": "", "effort": "", "connections": .object(levels),
+            "channels": [], "notify_on": "always", "enabled": true])
+        let tt = AgentTasks.open(local.id, ws)
+        _ = tt.controller?.view
+        await settle(1500)
+        _ = snapshot(content, "14-tasks")
+        (tt.controller as? TasksTab)?.show(view: "settings")
+        await settle(1200)
+        _ = snapshot(content, "14b-tasks-settings")
+
+        // 账号与权限：MySQL 授权表单（示例库是 SQLite，没有账号能力，只画对话框，不预览不执行）
+        let my = Conn(["id": "selftest-mysql", "name": "MySQL", "driver": "mysql", "access": "manage"])
+        if let grant = DbUsers.mysqlInfo()["ops"].arrayValue.first(where: { $0["id"].str == "grant" }) {
+            await sheetSnapshot(AccountOpSheet(server: local.id, conn: my, op: grant, keyParams: ["user": "report", "host": "%"], legacy: true, canExec: true) { _ in },
+                                size: NSSize(width: 600, height: 560), name: "13-dbusers-grant", wait: 400)
+        }
+
         // 深色模式：先切外观再让运行循环转几圈（控件在外观变化后的下一轮才重画），再取图
         content.appearance = NSAppearance(named: .darkAqua)
         await settle(600)

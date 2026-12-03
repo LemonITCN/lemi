@@ -60,6 +60,7 @@
   "mac.menu.undo": "撤销",
   "mac.menu.useSelection": "使用所选内容查找",
   "mac.menu.zoom": "缩放",
+  "mac.monitor.value": "值",
   "mac.prefs.clientSession": "Lemi 客户端 · {name}",
   "mac.prefs.closeDefault": "默认（开着对外服务时询问）",
   "mac.prefs.device": "设备",

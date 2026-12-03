@@ -372,5 +372,8 @@ extension TabRegistry {
         Reports.register()
         Health.register()
         Backup.register()
+        Monitor.register()
+        DbUsers.register()
+        AgentTasks.register()
     }
 }
