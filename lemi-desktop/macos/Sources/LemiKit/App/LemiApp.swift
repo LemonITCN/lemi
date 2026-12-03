@@ -375,5 +375,9 @@ extension TabRegistry {
         Monitor.register()
         DbUsers.register()
         AgentTasks.register()
+        // 活动栏最右边的「设置」：打开偏好设置（同菜单 ⌘,）
+        ActivityRegistry.register(ActivityItem(id: "settings", icon: "settings", label: "common.settings", order: 1000, open: {
+            PreferencesWindowController.show(page: "general", server: Store.shared.context?.server ?? "local")
+        }))
     }
 }
