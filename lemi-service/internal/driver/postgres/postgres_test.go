@@ -708,6 +708,204 @@ func TestAlterSQL(t *testing.T) {
 	})
 }
 
+// 检查约束：原文已带 NOT VALID 时只写一次、只差校验时生成 VALIDATE CONSTRAINT；
+// 唯一索引与主键配 B-tree 以外的方法：生成预览时就拒绝，说明原因。
+func TestAlterSQLConstraintRules(t *testing.T) {
+	forEach(t, func(t *testing.T, srv pgServer) {
+		ctx := context.Background()
+		db := srv.tempDB(t)
+		c := srv.open(t, db)
+		s := session(t, c, driver.SessionOptions{})
+		var verStr string
+		if err := srv.admin(t, db).QueryRow(ctx, "SHOW server_version_num").Scan(&verStr); err != nil {
+			t.Fatal(err)
+		}
+		ver, _ := strconv.Atoi(verStr)
+		run := func(stmts []string) {
+			t.Helper()
+			for _, q := range stmts {
+				mustExec(t, s, q)
+			}
+		}
+		load := func() *driver.TableInfo {
+			t.Helper()
+			ti, err := c.Table(ctx, "public", "t")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return ti
+		}
+		// 设计器提交的目标：列与已有索引原样，检查约束与追加的索引由各步给出
+		design := func(old *driver.TableInfo, checks []driver.CheckInfo, extra ...driver.IndexInfo) *driver.TableDesign {
+			d := &driver.TableDesign{Name: old.Name, Checks: checks, Indexes: append(append([]driver.IndexInfo{}, old.Indexes...), extra...)}
+			for _, col := range old.Columns {
+				d.Columns = append(d.Columns, driver.ColumnDesign{OrigName: col.Name, Name: col.Name, Type: col.Type, Nullable: col.Nullable,
+					Default: col.Default, DefaultIsExpr: col.DefaultIsExpr, PrimaryKey: col.PrimaryKey})
+			}
+			return d
+		}
+		check := func(ti *driver.TableInfo, name string) driver.CheckInfo {
+			t.Helper()
+			for _, ck := range ti.Checks {
+				if ck.Name == name {
+					return ck
+				}
+			}
+			t.Fatalf("没有检查约束 %s：%+v", name, ti.Checks)
+			return driver.CheckInfo{}
+		}
+		mustExec(t, s, `CREATE TABLE t (id int PRIMARY KEY, qty int, tag text)`)
+		mustExec(t, s, `INSERT INTO t VALUES (1, -1, 'a'), (2, 3, 'b')`)
+		mustExec(t, s, `ALTER TABLE t ADD CONSTRAINT qty_pos CHECK (qty > 0) NOT VALID`)
+		cur := load()
+		if ck := check(cur, "qty_pos"); !ck.NotValid || !strings.Contains(ck.Expr, "NOT VALID") {
+			t.Fatalf("读回的 NOT VALID 约束：%+v", ck)
+		}
+
+		// 原样提交（原文带 NOT VALID、标记 true）与只用标记：都没有改动
+		for _, ck := range []driver.CheckInfo{check(cur, "qty_pos"), {Name: "qty_pos", Expr: "qty > 0", NotValid: true}} {
+			if st, err := c.AlterSQL(ctx, "public", cur, design(cur, []driver.CheckInfo{ck})); err != nil || len(st) != 0 {
+				t.Fatalf("%+v 应没有改动：%v %v", ck, st, err)
+			}
+		}
+
+		// 改名：先删后加，NOT VALID 只写一次；表里有违反约束的行，只有 NOT VALID 才能执行成功
+		ren := check(cur, "qty_pos")
+		ren.Name = "qty_positive"
+		st, err := c.AlterSQL(ctx, "public", cur, design(cur, []driver.CheckInfo{ren}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		all := strings.Join(st, ";\n")
+		if strings.Count(all, "NOT VALID") != 1 || !strings.Contains(all, `ADD CONSTRAINT "qty_positive" CHECK (qty > 0) NOT VALID`) {
+			t.Fatalf("改名：\n%s", all)
+		}
+		run(st)
+		cur = load()
+		if len(cur.Checks) != 1 || !check(cur, "qty_positive").NotValid {
+			t.Fatalf("改名后：%+v", cur.Checks)
+		}
+
+		// 改表达式（原文仍带 NOT VALID、标记 true）：同样只写一次
+		chg := check(cur, "qty_positive")
+		chg.Expr = strings.Replace(chg.Expr, "> 0", ">= 0", 1)
+		st, err = c.AlterSQL(ctx, "public", cur, design(cur, []driver.CheckInfo{chg}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		all = strings.Join(st, ";\n")
+		if strings.Count(all, "NOT VALID") != 1 || !strings.Contains(all, `DROP CONSTRAINT "qty_positive"`) {
+			t.Fatalf("改表达式：\n%s", all)
+		}
+		run(st)
+		cur = load()
+		if ck := check(cur, "qty_positive"); !ck.NotValid || !strings.Contains(ck.Expr, ">= 0") {
+			t.Fatalf("改表达式后：%+v", ck)
+		}
+
+		// 删掉违反的行，原文与标记都去掉 NOT VALID：只生成 VALIDATE CONSTRAINT，不删不加
+		mustExec(t, s, `DELETE FROM t WHERE qty < 0`)
+		st, err = c.AlterSQL(ctx, "public", cur, design(cur, []driver.CheckInfo{{Name: "qty_positive", Expr: "CHECK (qty >= 0)"}}))
+		want := []string{"BEGIN", `ALTER TABLE "public"."t" VALIDATE CONSTRAINT "qty_positive"`, "COMMIT"}
+		if err != nil || strings.Join(st, "\n") != strings.Join(want, "\n") {
+			t.Fatalf("校验：%q %v", st, err)
+		}
+		run(st)
+		cur = load()
+		if check(cur, "qty_positive").NotValid {
+			t.Fatalf("校验后不应再是 NOT VALID：%+v", cur.Checks)
+		}
+		// 已校验的约束标成 NOT VALID：没有意义，不生成语句
+		nv := driver.CheckInfo{Name: "qty_positive", Expr: check(cur, "qty_positive").Expr + " NOT VALID", NotValid: true}
+		if st, err := c.AlterSQL(ctx, "public", cur, design(cur, []driver.CheckInfo{nv})); err != nil || len(st) != 0 {
+			t.Fatalf("已校验的约束标成 NOT VALID 应没有改动：%v %v", st, err)
+		}
+
+		// 唯一索引配非 btree 方法：生成预览就拒绝；数据库执行时确实不接受
+		for _, m := range []string{"HASH", "GIN", "GIST", "BRIN", "SPGIST"} {
+			_, err := c.AlterSQL(ctx, "public", cur, design(cur, cur.Checks, driver.IndexInfo{Name: "t_tag_u", Columns: []string{"tag"}, Unique: true, Type: m}))
+			if err == nil || !strings.Contains(err.Error(), "唯一索引 t_tag_u 不能用 "+m+" 方法") || !strings.Contains(err.Error(), "只有 B-tree 索引支持唯一") {
+				t.Fatalf("%s：%v", m, err)
+			}
+		}
+		if _, err := s.Exec(ctx, `CREATE UNIQUE INDEX t_tag_u ON t USING hash (tag)`, nil, 10); err == nil {
+			t.Fatal("数据库应不接受唯一的 hash 索引")
+		}
+		// 已有的普通 hash 索引改成唯一：同样拒绝
+		mustExec(t, s, `CREATE INDEX t_tag_h ON t USING hash (tag)`)
+		cur = load()
+		u := design(cur, cur.Checks)
+		found := false
+		for i := range u.Indexes {
+			if u.Indexes[i].Name == "t_tag_h" {
+				if u.Indexes[i].Type != "HASH" {
+					t.Fatalf("读回的 hash 索引：%+v", u.Indexes[i])
+				}
+				u.Indexes[i].Unique, found = true, true
+			}
+		}
+		if !found {
+			t.Fatalf("没有读到 t_tag_h：%+v", cur.Indexes)
+		}
+		if _, err := c.AlterSQL(ctx, "public", cur, u); err == nil || !strings.Contains(err.Error(), "唯一索引 t_tag_h") {
+			t.Fatalf("hash 索引改成唯一：%v", err)
+		}
+		// 主键配 hash：拒绝
+		pk := design(cur, cur.Checks)
+		for i := range pk.Indexes {
+			if pk.Indexes[i].Primary {
+				pk.Indexes[i].Type = "HASH"
+			}
+		}
+		if _, err := c.AlterSQL(ctx, "public", cur, pk); err == nil || !strings.Contains(err.Error(), "主键") {
+			t.Fatalf("主键配 hash：%v", err)
+		}
+		// 唯一的 btree 索引、非唯一的 hash 索引照常生成并能执行
+		st, err = c.AlterSQL(ctx, "public", cur, design(cur, cur.Checks,
+			driver.IndexInfo{Name: "t_tag_u", Columns: []string{"tag"}, Unique: true, Type: "BTREE"}, driver.IndexInfo{Name: "t_qty_h", Columns: []string{"qty"}, Type: "HASH"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		run(st)
+		cur = load()
+		got := map[string]string{}
+		for _, ix := range cur.Indexes {
+			got[ix.Name] = fmt.Sprintf("%s/%v", ix.Type, ix.Unique)
+		}
+		if got["t_tag_u"] != "BTREE/true" || got["t_qty_h"] != "HASH/false" {
+			t.Fatalf("新索引：%v\n%s", got, strings.Join(st, ";\n"))
+		}
+
+		// PostgreSQL 18：NOT ENFORCED 的检查约束原样提交没有改动，改名后只写 NOT ENFORCED（不另加 NOT VALID）
+		if ver >= 180000 {
+			mustExec(t, s, `ALTER TABLE t ADD CONSTRAINT tag_len CHECK (length(tag) > 5) NOT ENFORCED`)
+			cur = load()
+			if ck := check(cur, "tag_len"); !strings.Contains(ck.Expr, "NOT ENFORCED") {
+				t.Fatalf("读回的 NOT ENFORCED 约束：%+v", ck)
+			}
+			if st, err := c.AlterSQL(ctx, "public", cur, design(cur, cur.Checks)); err != nil || len(st) != 0 {
+				t.Fatalf("NOT ENFORCED 原样提交应没有改动：%v %v", st, err)
+			}
+			var checks []driver.CheckInfo
+			for _, ck := range cur.Checks {
+				if ck.Name == "tag_len" {
+					ck.Name = "tag_len2"
+				}
+				checks = append(checks, ck)
+			}
+			st, err := c.AlterSQL(ctx, "public", cur, design(cur, checks))
+			if err != nil {
+				t.Fatal(err)
+			}
+			all := strings.Join(st, ";\n")
+			if !strings.Contains(all, `ADD CONSTRAINT "tag_len2" CHECK (length(tag) > 5) NOT ENFORCED`) || strings.Contains(all, "NOT VALID") {
+				t.Fatalf("NOT ENFORCED 改名：\n%s", all)
+			}
+			run(st)
+		}
+	})
+}
+
 func TestMonitorAndUsers(t *testing.T) {
 	forEach(t, func(t *testing.T, srv pgServer) {
 		ctx := context.Background()
