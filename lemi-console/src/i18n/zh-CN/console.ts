@@ -8,4 +8,6 @@ export default {
   // 非 SQL 的查询语言（mongo、redis、es…）
   placeholderOther: '⌘/Ctrl + Enter 执行光标所在语句，例如：{example}', placeholderPlain: '⌘/Ctrl + Enter 执行光标所在语句',
   viewTable: '表格', viewTree: '树', viewDocument: '查看整篇文档', document: '整篇文档',
+  // 语言登记的需要确认的语句（任何环境）
+  dangerTitle: '执行需要确认的请求？', dangerHint: '在「{name}」上执行：{reasons}。',
 }

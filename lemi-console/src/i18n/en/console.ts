@@ -7,4 +7,5 @@ export default {
   runAnyway: 'Run anyway', formatFailed: 'Format failed: ', selectInConsole: 'Query in console',
   placeholderOther: '⌘/Ctrl + Enter runs the statement at the cursor, e.g. {example}', placeholderPlain: '⌘/Ctrl + Enter runs the statement at the cursor',
   viewTable: 'Table', viewTree: 'Tree', viewDocument: 'View whole document', document: 'Document',
+  dangerTitle: 'Run a request that needs confirmation?', dangerHint: 'On “{name}”: {reasons}.',
 }
