@@ -540,7 +540,7 @@ internal sealed class TableTab : TabPage
         if (result != null && !editable) items.Add(K.Tip(K.Badge(L.T("table.readOnly")), result.ObjOrEmpty("editable").Str("reason")));
         if (conn != null)
         {
-            items.Add(K.IconButton("download", L.T("table.export"), () => ExportDialog.Open(conn, Db, Table, Catalog, Where, EffectiveOrder())));
+            items.Add(K.IconButton("download", L.T("table.export"), () => ExportDialog.Open(conn, Db, Table, Catalog, Where, EffectiveOrder(), Model == "document" ? Projection : "")));
             var canImport = conn.CanWrite && (relational ? info?.Str("kind") != "view" : model != "keyvalue");
             if (canImport) items.Add(K.IconButton("upload", L.T("table.import"), () => { if (ImportDialog.Open(conn, Db, Table, Catalog)) Ui.Run(() => Load(true)); }));
             if (relational)

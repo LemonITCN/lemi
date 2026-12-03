@@ -75,6 +75,9 @@ internal sealed class RedisKeyView : Border
         };
         groupsPanel.CreateRequested += CreateGroup;
         groupsPanel.DestroyRequested += name => Ui.Run(() => DestroyGroup(name));
+        // 智能体读写这个视图（网页版 registerTabState）
+        ctx.ReadState = AgentState;
+        ctx.UpdateView = UpdateForAgent;
 
         // 集合类型的布局：工具栏 / 表格（+ 消费组侧栏）/ 状态栏
         var middle = new Grid();
@@ -272,6 +275,43 @@ internal sealed class RedisKeyView : Border
             key[k] = i < 0 ? null : r < m.OrigCount ? m.Original(r, i) : m.Value(r, i);
         }
         return LoadCell(m.Columns[c].EditName, key);
+    }
+
+    // ================= 智能体读写视图（网页版 KeyView 的 registerTabState） =================
+
+    /// <summary>
+    /// workspace_read_view：键、类型、TTL、过滤与排序、分页、未提交的修改、列与可见行样例；集合类型带表格里选中的字段 / 成员 / 元素
+    /// （行号为显示的序号，含翻页偏移）
+    /// </summary>
+    private JObj AgentState(int maxRows)
+    {
+        var cols = result?.ArrOrEmpty("columns").Objs().Select(c => (object?)c.Str("name")).ToList() ?? new List<object?>();
+        var rows = result?.ArrOrEmpty("rows") ?? new JArr();
+        var sample = rows.Take(maxRows).Select(x => (object?)new JArr(((x as JArr) ?? new JArr()).Select(v => (object?)GridModel.Plain(v, "NULL", 500))));
+        var st = Json.O("connection_id", Conn.Id, "db", Db, "table", Key, "where", appliedWhere, "order_by", OrderBy(), "offset", RowOffset,
+            "total_loaded", rows.Count, "has_more", result?.Bool("has_more") ?? false, "pending_changes", changes, "columns", new JArr(cols),
+            "visible_rows_sample", Json.O("columns", new JArr(cols), "rows", new JArr(sample)), "model", "keyvalue",
+            "key_type", info?.Str("type"), "ttl", info?["ttl"]);
+        if (result != null && IsCollection) st["selection"] = grid.SelectionJson(maxRows);
+        if (error.Length > 0) st["error"] = error;
+        else if (gone) st["error"] = L.T("redis.key.gone");
+        return st;
+    }
+
+    private bool IsCollection => Kind is "hash" or "list" or "set" or "zset" or "stream";
+
+    /// <summary>
+    /// workspace_update_view：where 为字段 / 成员模式（hash、set、zset），order_by 带 desc 时倒序（zset 按分数、stream 按 ID），
+    /// goto_row / scroll_to_row 为显示的行号；有没提交的修改时不改
+    /// </summary>
+    private async Task UpdateForAgent(JObj p)
+    {
+        if (changes > 0 || editorDirty) throw new InvalidOperationException(L.T("table.pendingBlocked", "n", Math.Max(1, changes)));
+        if (p.Has("where")) filter.Text = p.Str("where");
+        if (p.Has("order_by")) sortDir = p.Str("order_by").IndexOf("desc", StringComparison.OrdinalIgnoreCase) >= 0 ? "desc" : "asc";
+        await Load(force: true);
+        int? row = p.Has("goto_row") ? p.Int("goto_row") : p.Has("scroll_to_row") ? p.Int("scroll_to_row") : null;
+        if (row != null && IsCollection) grid.ScrollToRow(Math.Max(0, row.Value - 1 - RowOffset));
     }
 
     // ================= 显示 =================

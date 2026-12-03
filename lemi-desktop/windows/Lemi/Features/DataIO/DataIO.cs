@@ -45,21 +45,25 @@ internal static class FileOps
     }
 }
 
-/// <summary>导出表数据或查询结果（CSV / TSV / Excel / JSON / SQL INSERT / Markdown）：服务端流式生成一次性下载链接，核心下载到本机文件</summary>
+/// <summary>
+/// 导出表数据或查询结果（CSV / TSV / Excel / JSON / SQL INSERT / Markdown）：服务端流式生成一次性下载链接，核心下载到本机文件。
+/// 表格页带着当前的条件、排序与投影（文档库只取哪些字段，同网页版 ExportDialog 的 projection）；「按当前条件」时一起提交
+/// </summary>
 internal sealed class ExportDialog : Dialog
 {
     private static readonly string[] Formats = { "csv", "tsv", "xlsx", "json", "sql", "markdown" };
 
-    public static void Open(ConnInfo c, string db, string table, string catalog, string where = "", string orderBy = "") => new ExportDialog(c, db, table, catalog, where, orderBy, null).ShowModal();
-    public static void OpenQuery(ConnInfo c, string db, string sql, string catalog) => new ExportDialog(c, db, "", catalog, "", "", sql).ShowModal();
+    public static void Open(ConnInfo c, string db, string table, string catalog, string where = "", string orderBy = "", string projection = "") =>
+        new ExportDialog(c, db, table, catalog, where, orderBy, projection, null).ShowModal();
+    public static void OpenQuery(ConnInfo c, string db, string sql, string catalog) => new ExportDialog(c, db, "", catalog, "", "", "", sql).ShowModal();
 
-    private ExportDialog(ConnInfo c, string db, string table, string catalog, string where, string orderBy, string? sql)
+    private ExportDialog(ConnInfo c, string db, string table, string catalog, string where, string orderBy, string projection, string? sql)
         : base(table.Length > 0 && sql == null ? L.T("dataio.exportTitle", "name", table) : L.T("dataio.exportResultTitle"), 520)
     {
         var remembered = UiState.Section("export").Str("format", "csv");
         var format = Formats.Contains(remembered) ? remembered : "csv";
         var fmt = new Segmented(Formats.Select(f => (f, L.T("dataio.formats." + f))), format);
-        var hasFilter = sql == null && table.Length > 0 && (where.Trim().Length > 0 || orderBy.Trim().Length > 0);
+        var hasFilter = sql == null && table.Length > 0 && (where.Trim().Length > 0 || orderBy.Trim().Length > 0 || projection.Trim().Length > 0);
         var scope = new Segmented(new[] { ("filtered", L.T("dataio.scopeFiltered")), ("all", L.T("dataio.scopeAll")) }, "filtered");
         var header = K.Check(L.T("dataio.header"), true);
         var nullText = new Field("", L.T("dataio.nullTextPh"));
@@ -92,7 +96,12 @@ internal sealed class ExportDialog : Dialog
             {
                 var body = Json.O("db", db, "format", fmt.Value, "header", header.IsChecked == true, "null_text", nullText.Text);
                 if (catalog.Length > 0) body["catalog"] = catalog;
-                if (sql != null) body["sql"] = sql;
+                // 查询文本：text 是现在的字段，sql 是旧字段（旧版服务器只认它；两个都给时服务端用 text）
+                if (sql != null)
+                {
+                    body["text"] = sql;
+                    body["sql"] = sql;
+                }
                 else
                 {
                     body["table"] = table;
@@ -100,6 +109,7 @@ internal sealed class ExportDialog : Dialog
                     {
                         body["where"] = where;
                         body["order_by"] = orderBy;
+                        if (projection.Trim().Length > 0) body["projection"] = projection;
                     }
                 }
                 if (fmt.Value == "sql") body["sql_table"] = sqlTable.Text.Trim().Length > 0 ? sqlTable.Text.Trim() : table.Length > 0 ? table : "result";

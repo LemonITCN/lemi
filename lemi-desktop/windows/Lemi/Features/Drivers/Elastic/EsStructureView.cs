@@ -249,10 +249,13 @@ internal sealed class EsStructureView : Grid
         UpdateDirty();
     }
 
-    /// <summary>改了别名等之后刷新对象树里这个连接</summary>
+    /// <summary>ES 的四个分组文件夹（/nav 的 path 为 ["_", 分组]）</summary>
+    private static readonly string[] TreeGroups = { "indexes", "aliases", "datastreams", "templates" };
+
+    /// <summary>改了别名等之后刷新对象树里这个连接已经加载的 ES 分组（索引、别名、数据流、模板；同网页版 refreshTree）</summary>
     private void RefreshTree()
     {
-        if (!offline) MainWindow.Instance?.Explorer.ReloadConnection(conn.Server.Id, conn.Id);
+        if (!offline) MainWindow.Instance?.Explorer.ReloadNavLevels(conn.Server.Id, conn.Id, TreeGroups.Select(g => (IReadOnlyList<string>)new[] { "_", g }));
     }
 
     private JObj? Plan(string label, JObj spec)

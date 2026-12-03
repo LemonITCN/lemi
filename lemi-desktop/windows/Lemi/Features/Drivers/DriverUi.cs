@@ -138,6 +138,13 @@ internal sealed class DataViewContext
     public string Db { get; set; } = "";
     public string Table { get; set; } = "";
     public TabPage Tab { get; set; } = null!;
+    /// <summary>
+    /// 智能体读视图状态（workspace_read_view，网页版 registerTabState 的取值函数）：驱动视图登记，参数为样例最多几行；
+    /// 返回的字段并进标签的状态（tab_id、title 等由宿主给）
+    /// </summary>
+    public Func<int, JObj>? ReadState { get; set; }
+    /// <summary>智能体改视图（workspace_update_view，网页版 registerTabState 的 update）：工具参数原样给（where、order_by、scroll_to_row 等）</summary>
+    public Func<JObj, Task>? UpdateView { get; set; }
 }
 
 /// <summary>监控面板的上下文（通用监控页里换成驱动面板的分区）</summary>

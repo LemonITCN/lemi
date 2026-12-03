@@ -83,8 +83,11 @@ internal abstract class TabPage
     /// <summary>标签页自己的快捷键（Ctrl+S 提交等）</summary>
     public virtual void OnKey(KeyEventArgs e) { }
 
+    /// <summary>智能体看到的标签类型（读视图状态与上下文里的 kind）；数据视图标签在网页版里就是表格标签，报 table</summary>
+    public virtual string AgentKind => Kind;
+
     /// <summary>workspace_read_view 读到的状态（spec §16.5.1）</summary>
-    public virtual JObj ReadState(int maxRows) => Json.O("tab_id", Id, "kind", Kind, "title", Title, "connection_id", ConnectionId.Length > 0 ? ConnectionId : null,
+    public virtual JObj ReadState(int maxRows) => Json.O("tab_id", Id, "kind", AgentKind, "title", Title, "connection_id", ConnectionId.Length > 0 ? ConnectionId : null,
         "db", Db.Length > 0 ? Db : null, "table", null, "where", null, "order_by", null, "sql", null,
         "selection", Json.O("rows", new JArr(), "columns", new JArr(), "cells", new JArr()), "visible_rows_sample", Json.O("columns", new JArr(), "rows", new JArr()), "total_loaded", 0);
 
@@ -92,7 +95,7 @@ internal abstract class TabPage
     public virtual string ObjectName => "";
 
     /// <summary>智能体的上下文（打开的标签）</summary>
-    public JObj ContextJson() => Json.O("id", Id, "kind", Kind, "connection_id", ConnectionId, "db", Db, "table", ObjectName, "title", Title);
+    public JObj ContextJson() => Json.O("id", Id, "kind", AgentKind, "connection_id", ConnectionId, "db", Db, "table", ObjectName, "title", Title);
 }
 
 /// <summary>标签清单：打开（同 key 只开一个）、关闭、排序、激活、按服务器与空间保存与恢复</summary>

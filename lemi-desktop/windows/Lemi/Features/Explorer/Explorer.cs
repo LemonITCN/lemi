@@ -48,7 +48,8 @@ internal sealed class TreeNode
 /// 左侧对象树（docs/desktop.md §9.2、docs/drivers.md §3）：服务器 → 工作空间 → 连接（按文件夹分组）→ /nav 懒加载的库、模式、表……
 /// 搜索过滤、右键菜单按 actions 词表、双击执行默认动作、拖动连接改文件夹与拖动服务器排序、对象拖进编辑器插入名称、健康状态点。
 /// 名称过滤：关系库在本地过滤；非关系库的非根层把过滤条件（防抖 300 毫秒）传给 /nav（Redis 为键模式），换了条件时已展开的层按新条件重新取。
-/// 服务端已经带来下一层（children）的节点不再为这一层发请求；「加载更多」把下一页并进这一层（同键的文件夹合并对象数）。
+/// 服务端已经带来下一层（children）的节点不再为这一层发请求，这样的分组文件夹默认展开（用户收起过的记住不再展开，同网页版）；
+/// 「加载更多」把下一页并进这一层（同键的文件夹合并对象数）。
 /// </summary>
 internal sealed class Explorer : Border
 {
@@ -58,6 +59,8 @@ internal sealed class Explorer : Border
     private readonly List<TreeNode> roots = new();
     private readonly Field search = new("", "");
     private readonly HashSet<string> expanded;
+    /// <summary>默认展开（带着下一层的分组文件夹）但用户收起过的节点</summary>
+    private readonly HashSet<string> collapsed;
     /// <summary>传给服务端的名称过滤（防抖后的过滤框内容，只用于非关系库的非根层）</summary>
     private string navFilter = "";
     private System.Windows.Threading.DispatcherTimer? filterTimer;
@@ -69,6 +72,7 @@ internal sealed class Explorer : Border
         this.main = main;
         SetResourceReference(BackgroundProperty, TK.Chrome);
         expanded = new HashSet<string>(UiState.Section("tree").Strs("expanded"));
+        collapsed = new HashSet<string>(UiState.Section("tree").Strs("collapsed"));
         search.Placeholder = L.T("explorer.filter");
         search.Changed += _ =>
         {
@@ -162,8 +166,16 @@ internal sealed class Explorer : Border
     {
         if (!n.Expandable) return;
         n.Expanded = expand;
-        if (expand) expanded.Add(n.Key);
-        else expanded.Remove(n.Key);
+        if (expand)
+        {
+            expanded.Add(n.Key);
+            collapsed.Remove(n.Key);
+        }
+        else
+        {
+            expanded.Remove(n.Key);
+            if (DefaultExpanded(n)) collapsed.Add(n.Key);
+        }
         SaveExpanded();
         if (expand && n.Children == null) await LoadChildren(n);
         Refresh();
@@ -204,8 +216,15 @@ internal sealed class Explorer : Border
     private void SaveExpanded()
     {
         UiState.Section("tree")["expanded"] = Json.A(expanded.Take(500));
+        UiState.Section("tree")["collapsed"] = Json.A(collapsed.Take(500));
         UiState.Changed();
     }
+
+    /// <summary>默认展开的节点：服务端带来了下一层（children）的分组文件夹（同网页版 lib/nav.ts 的 defaultExpanded）</summary>
+    private static bool DefaultExpanded(TreeNode n) => n.Type == "nav" && n.NavKind == "folder" && n.Nav?.Arr("children") != null;
+
+    /// <summary>该展开的节点：展开过的，或默认展开而没被收起的</summary>
+    private bool WantExpanded(TreeNode n) => expanded.Contains(n.Key) || DefaultExpanded(n) && !collapsed.Contains(n.Key);
 
     private async Task LoadChildren(TreeNode n)
     {
@@ -279,11 +298,14 @@ internal sealed class Explorer : Border
         }
     }
 
-    /// <summary>记住的展开状态：下一层里展开过的节点接着展开；服务端已经带来下一层（children）的直接往下走，不再发请求</summary>
+    /// <summary>
+    /// 记住的展开状态：下一层里展开过的节点接着展开，带着下一层的分组文件夹默认展开（用户收起过的除外）；
+    /// 服务端已经带来下一层（children）的直接往下走，不再发请求
+    /// </summary>
     private async Task RestoreExpanded(TreeNode n)
     {
         if (n.Children == null) return;
-        foreach (var c in n.Children.Where(c => c.Expandable && expanded.Contains(c.Key) && c.Type is "conn" or "nav" or "folder").ToList())
+        foreach (var c in n.Children.Where(c => c.Expandable && WantExpanded(c) && c.Type is "conn" or "nav" or "folder").ToList())
         {
             c.Expanded = true;
             if (c.Children == null)
@@ -531,13 +553,16 @@ internal sealed class Explorer : Border
     private void CollapseAll()
     {
         expanded.Clear();
-        SaveExpanded();
+        collapsed.Clear();
         void Walk(TreeNode n)
         {
             n.Expanded = false;
+            // 默认展开的分组文件夹也算收起过：下次加载时不再自动展开
+            if (DefaultExpanded(n)) collapsed.Add(n.Key);
             if (n.Children != null) foreach (var c in n.Children) Walk(c);
         }
         foreach (var r in roots) Walk(r);
+        SaveExpanded();
         Refresh();
     }
 
@@ -556,6 +581,21 @@ internal sealed class Explorer : Border
         foreach (var n in AllNodes().Where(n => n.Conn?.Id == connId && n.Server?.Id == server && (n.Type == "conn" && db == null || n.Type == "nav" && db != null && n.NavKind is "database" && n.RefDb == db)).ToList())
             if (n.Expanded) ReloadNode(n);
             else n.Children = null;
+    }
+
+    /// <summary>
+    /// 刷新连接下指定的几层（同网页版 conns.refreshNav）：paths 是每一层的父节点在 /nav 里的 path。只刷已经加载过的层：
+    /// 展开着的立即重新取（沿用这一层的过滤条件），收起的清掉、下次展开再取
+    /// </summary>
+    public void ReloadNavLevels(string server, string connId, IEnumerable<IReadOnlyList<string>> paths)
+    {
+        var keys = new HashSet<string>(paths.Select(p => string.Join("\u0001", p)), StringComparer.Ordinal);
+        foreach (var n in AllNodes().Where(n => n.Type == "nav" && n.Children != null && n.Conn?.Id == connId && n.Server?.Id == server).ToList())
+        {
+            if (!keys.Contains(string.Join("\u0001", n.Nav?.Strs("path") ?? new List<string>()))) continue;
+            if (n.Expanded) ReloadNode(n);
+            else n.Children = null;
+        }
     }
 
     private IEnumerable<TreeNode> AllNodes()

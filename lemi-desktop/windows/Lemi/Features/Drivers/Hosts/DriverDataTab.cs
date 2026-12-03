@@ -12,11 +12,15 @@ namespace Lemi;
 internal sealed class DriverDataTab : TabPage
 {
     public override string Kind => "dataview";
+    public override string AgentKind => "table";
     public override string Icon => NavRules.ModelOf(Conn) == "keyvalue" ? "key" : "table";
     public string Table = "";
     private readonly Border host = new();
     private TableTab? fallback;
     private DataViewContext? ctx;
+    /// <summary>视图建好了（驱动视图、通用表格页或出错页）：智能体改视图前等它</summary>
+    private readonly TaskCompletionSource<bool> ready = new();
+    public Task Ready => ready.Task;
 
     /// <summary>视图里当前的对象名：驱动视图改名后（例如 Redis 键改名）写回 ctx.Table，保存和读状态都以它为准</summary>
     private string Current => ctx?.Table is { Length: > 0 } t ? t : Table;
@@ -38,6 +42,7 @@ internal sealed class DriverDataTab : TabPage
         if (conn == null)
         {
             host.Child = K.Margin(K.Error(L.T("ddl.connMissing")), 16);
+            ready.TrySetResult(true);
             return;
         }
         await AppState.Drivers(ServerId);
@@ -48,6 +53,7 @@ internal sealed class DriverDataTab : TabPage
             {
                 ctx = new DataViewContext { Conn = conn, Catalog = Catalog, Db = Db, Table = Table, Tab = this };
                 host.Child = view(ctx);
+                ready.TrySetResult(true);
                 return;
             }
             catch (Exception e)
@@ -65,6 +71,15 @@ internal sealed class DriverDataTab : TabPage
         t.Changed.Watch(this, () => Dirty = t.Dirty);
         fallback = t;
         host.Child = t.View;
+        ready.TrySetResult(true);
+    }
+
+    /// <summary>智能体改视图（workspace_update_view）：驱动视图登记了 UpdateView 时交给它，返回改完的状态；没登记时为 null</summary>
+    public async Task<JObj?> UpdateForAgent(JObj args)
+    {
+        if (ctx?.UpdateView is not { } update) return null;
+        await update(args);
+        return ReadState(20);
     }
 
     public override JObj Persist()
@@ -88,8 +103,17 @@ internal sealed class DriverDataTab : TabPage
     public override JObj ReadState(int maxRows)
     {
         var st = fallback?.ReadState(maxRows) ?? base.ReadState(maxRows);
+        // 驱动视图登记的状态（例如 Redis 键视图的键、类型、过滤、选中的字段 / 成员）并进来
+        if (fallback == null && ctx?.ReadState is { } read)
+        {
+            try
+            {
+                foreach (var kv in read(maxRows)) st[kv.Key] = kv.Value;
+            }
+            catch (Exception e) { st["error"] = e.Message; }
+        }
         st["tab_id"] = Id;
-        st["kind"] = Kind;
+        st["kind"] = AgentKind;
         st["table"] = Current;
         return st;
     }
