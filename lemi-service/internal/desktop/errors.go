@@ -24,6 +24,11 @@ const (
 	CodeTimeout            = "timeout"             // 超过 timeout_ms
 	CodeNotImplemented     = "not_implemented"     // 方法存在但这个构建里没有实现（例如渲染引擎没接上）
 	CodeInternal           = "internal"            // 核心内部错误
+
+	// 客户端在线升级（§11.4）
+	CodeUpdateFailed       = "update_failed"        // 查询或下载失败（网络、GitHub 限流等，message 是原因）
+	CodeUpdateUnavailable  = "update_unavailable"   // 没有可装的新版本：已是最新、不接受降级、没有本平台的包、这种安装方式不能在线升级
+	CodeUpdateBadSignature = "update_bad_signature" // 发布签名无效、清单里没有这个包、SHA-256 不一致（文件已删除）
 )
 
 // Error 是 RPC 错误：{"code","message","status","extra"}。

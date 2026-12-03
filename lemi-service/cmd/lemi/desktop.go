@@ -14,6 +14,7 @@ import (
 
 func init() {
 	commands["desktop"] = command{Usage: "desktop --rpc stdio [--data 目录] [--lang zh-CN|en]   原生客户端的公共核心（由界面拉起，经标准输入输出通信，见 docs/desktop.md）", Run: runDesktop}
+	commands["desktop-update"] = command{Usage: "desktop-update …                        客户端在线升级的替换程序（只由客户端的 update.apply 启动，见 docs/desktop.md §11.4）", Run: desktop.RunUpdateHelper}
 }
 
 func runDesktop(args []string) error {
