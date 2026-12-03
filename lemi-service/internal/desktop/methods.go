@@ -80,6 +80,8 @@ func (c *Core) registerMethods() {
 		"update.check":    c.mUpdateCheck,
 		"update.download": c.mUpdateDownload,
 		"update.apply":    c.mUpdateApply,
+
+		"qr.encode": mQREncode,
 	}
 	for name, h := range builtin {
 		if _, dup := c.opts.Methods[name]; dup {
@@ -91,7 +93,7 @@ func (c *Core) registerMethods() {
 }
 
 // core.hello {ui, ui_version, os_version, lang, theme, metrics, install_kind?} → {version, protocol, data_dir, servers, settings,
-// strings_hash, lang, ui, min_server_version, install_kind, updated?, update_error?}
+// strings_hash, lang, ui, min_server_version, install_kind, timezone, timezone_guessed, updated?, update_error?}
 // 等本机内核启动完成才返回；内核启动失败时回 core_not_ready（message 是原因，界面可以调 core.logs 看详情）。
 func (c *Core) mHello(ctx context.Context, p json.RawMessage) (any, error) {
 	var in struct {
@@ -138,9 +140,10 @@ func (c *Core) mHello(ctx context.Context, p json.RawMessage) (any, error) {
 		return nil, err
 	}
 	c.log.Info("界面已连接", "ui", in.UI, "ui_version", in.UIVersion, "lang", lang, "install_kind", in.InstallKind)
+	tz, guessed := localTimezone()
 	out := map[string]any{"version": version.Version, "protocol": Protocol, "data_dir": c.dataDir, "servers": c.serverList(ctx),
 		"settings": c.client.settings(), "strings_hash": ss.Hash, "lang": lang, "ui": in.UI, "min_server_version": MinServerVersion,
-		"install_kind": in.InstallKind}
+		"install_kind": in.InstallKind, "timezone": tz, "timezone_guessed": guessed}
 	c.updater.helloFields(out)
 	return out, nil
 }

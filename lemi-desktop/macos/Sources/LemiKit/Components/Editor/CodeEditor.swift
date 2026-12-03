@@ -28,6 +28,7 @@ public final class CodeEditor: NSView, NSTextViewDelegate {
     private let highlightDebounce = Debouncer(ms: 30)
     private var bracketRanges: [NSRange] = []
     lazy var completion = CompletionController(editor: self)
+    lazy var signature = SignatureHint(editor: self)
     private let showLineNumbers: Bool
 
     public init(lineNumbers: Bool = true, editable: Bool = true) {
@@ -233,6 +234,7 @@ public final class CodeEditor: NSView, NSTextViewDelegate {
     public func textViewDidChangeSelection(_ notification: Notification) {
         highlightBracket()
         textView.needsDisplay = true
+        signature.caretMoved()
         onSelectionChange?()
     }
 
@@ -270,6 +272,7 @@ public final class CodeEditor: NSView, NSTextViewDelegate {
         let text = string
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         guard let r = try? await Core.shared.call("lang.statement_at", ["language": JSON(language), "text": JSON(text), "pos": JSON(cursor)]),
+              r["found"].bool != false,
               let s = r["start"].int, let e = r["end"].int, e > s, e <= (text as NSString).length else { return nil }
         return NSRange(location: s, length: e - s)
     }
@@ -279,7 +282,9 @@ public final class CodeEditor: NSView, NSTextViewDelegate {
         let sel = textView.selectedRange()
         let range = sel.length > 0 ? sel : NSRange(location: 0, length: storage.length)
         let src = (string as NSString).substring(with: range)
-        let r = try await Core.shared.call("lang.format", ["language": JSON(language), "text": JSON(src)])
+        // 缩进按编辑器设置（核心接受 1~8），关键字大写（同网页版）
+        let indent = min(8, max(1, ClientSettings.shared.tabSize))
+        let r = try await Core.shared.call("lang.format", ["language": JSON(language), "text": JSON(src), "keyword_case": "upper", "indent": JSON(indent)])
         if let out = r["text"].string, out != src { replace(range, with: out, select: sel.length > 0) }
     }
 
@@ -396,6 +401,8 @@ public final class CodeTextView: NSTextView {
         } else if ed.completion.isVisible {
             ed.completion.hide()
         }
+        // 参数提示：「(」「,」时显示，「)」后刷新（离开参数列表即收起）
+        if s == "(" || s == "," { ed.signature.trigger() } else if s == ")" { ed.signature.caretMoved() }
     }
 
     public override func insertNewline(_ sender: Any?) {
@@ -417,6 +424,7 @@ public final class CodeTextView: NSTextView {
 
     public override func cancelOperation(_ sender: Any?) {
         if let c = editor?.completion, c.isVisible { c.hide(); return }
+        if let sg = editor?.signature, sg.isVisible { sg.hide(); return }
         editor?.completion.trigger(explicit: true)
     }
 
@@ -427,6 +435,7 @@ public final class CodeTextView: NSTextView {
 
     public override func resignFirstResponder() -> Bool {
         editor?.completion.hide()
+        editor?.signature.hide()
         needsDisplay = true
         return super.resignFirstResponder()
     }

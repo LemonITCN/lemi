@@ -88,6 +88,9 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem?.refresh()
         openDocuments(pendingFiles)
         pendingFiles = []
+        // 在线升级：上次更新的结果，以及启动后的自动检查（设置开着才查）
+        Updater.shared.helloNotice(in: w.window)
+        Updater.shared.autoCheck()
     }
 
     /// 核心握手后加载公共资源与数据（核心重启后也走这里）。
@@ -202,18 +205,45 @@ public final class AppDelegate: NSObject, NSApplicationDelegate {
         if !sqlite.isEmpty { Task { for f in sqlite { await LocalSQLite.open(f, window: m.window) } } }
     }
 
+    /// 退出前要提醒的事：未提交的表格改动、未提交事务、正在运行的任务与智能体。
+    private func pendingWork() -> [String] {
+        var pending: [String] = []
+        let tabs = TabManager.shared.tabs.compactMap { $0.controller }
+        let edits = tabs.filter { ($0 is TableTab || $0 is DesignerTab) && $0.tab.dirty }.count + tabs.compactMap { $0 as? ConsoleTab }.filter { $0.grid.changeCount > 0 }.count
+        let tx = tabs.compactMap { $0 as? ConsoleTab }.filter { $0.inTx }.count
+        let running = Activity.shared.items.count + AgentHub.shared.runningCount
+        if edits > 0 { pending.append(tr("client.quit.pending_edits", n: edits)) }
+        if tx > 0 { pending.append(tr("client.quit.open_tx", n: tx)) }
+        if running > 0 { pending.append(tr("client.quit.running_tasks", n: running)) }
+        return pending
+    }
+
+    /// 在线升级「安装并重启」前的确认：说明会退出并安装，有没提交的改动等一并列出（之后收到 quit 不再确认）。
+    func confirmQuitForUpdate(in window: NSWindow?) async -> Bool {
+        let pending = pendingWork()
+        let msg = ([tr("client.update.quit_notice")] + pending).joined(separator: "\n")
+        return await Dialogs.confirm(tr("client.update.install_restart"), message: msg, ok: tr("client.update.install_restart"), danger: !pending.isEmpty,
+                                     in: window ?? (main?.window?.isVisible == true ? main?.window : nil))
+    }
+
+    /// update.apply 回 quit：替换程序已由核心启动，立即退出（核心随之正常关闭）。
+    func quitForUpdate() async {
+        terminating = true
+        await Core.shared.shutdown()
+        NSApp.terminate(nil)
+    }
+
+    /// 菜单「检查更新…」：打开偏好设置的「关于」并联网检查。
+    @objc func checkForUpdates(_ sender: Any?) {
+        PreferencesWindowController.show(page: "about", server: Store.shared.context?.server ?? "local")
+        Task { await Updater.shared.check(refresh: true) }
+    }
+
     /// 退出：有未提交的表格改动、未提交事务、正在运行的智能体时先列出并确认；然后通知核心正常关闭。
     public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if selftestDir != nil || terminating { return .terminateNow }
         Task {
-            var pending: [String] = []
-            let tabs = TabManager.shared.tabs.compactMap { $0.controller }
-            let edits = tabs.filter { ($0 is TableTab || $0 is DesignerTab) && $0.tab.dirty }.count + tabs.compactMap { $0 as? ConsoleTab }.filter { $0.grid.changeCount > 0 }.count
-            let tx = tabs.compactMap { $0 as? ConsoleTab }.filter { $0.inTx }.count
-            let running = Activity.shared.items.count + AgentHub.shared.runningCount
-            if edits > 0 { pending.append(tr("client.quit.pending_edits", n: edits)) }
-            if tx > 0 { pending.append(tr("client.quit.open_tx", n: tx)) }
-            if running > 0 { pending.append(tr("client.quit.running_tasks", n: running)) }
+            let pending = pendingWork()
             var ok = true
             if !pending.isEmpty {
                 ok = await Dialogs.confirm(tr("client.quit.confirm_title"), message: pending.joined(separator: "\n"), ok: tr("client.quit.quit"), danger: true, in: main?.window?.isVisible == true ? main?.window : nil)
@@ -338,5 +368,16 @@ extension TabRegistry {
         register("designer", icon: "columns") { DesignerTab(tab: $0) }
         register("ddl", icon: "code") { DDLTab(tab: $0) }
         register("erd", icon: "erd") { ERDTab(tab: $0) }
+        // 第二轮模块：各自登记标签类型与活动栏
+        Reports.register()
+        Health.register()
+        Backup.register()
+        Monitor.register()
+        DbUsers.register()
+        AgentTasks.register()
+        // 活动栏最右边的「设置」：打开偏好设置（同菜单 ⌘,）
+        ActivityRegistry.register(ActivityItem(id: "settings", icon: "settings", label: "common.settings", order: 1000, open: {
+            PreferencesWindowController.show(page: "general", server: Store.shared.context?.server ?? "local")
+        }))
     }
 }

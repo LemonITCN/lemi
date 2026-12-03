@@ -4,7 +4,7 @@ import AppKit
 /// 依次打开各主要页面，离屏渲染成 PNG（窗口绝不上屏：激活策略 .prohibited、窗口不 orderFront，
 /// 用 bitmapImageRepForCachingDisplay 取图），输出 report.json（每页是否成功、报错）。
 enum SelfTest {
-    struct Page { var name: String; var file: String; var ok: Bool; var error: String; var ms: Int }
+    struct Page { var name: String; var file: String; var ok: Bool; var error: String; var ms: Int; var title = "" }
     nonisolated(unsafe) static var pages: [Page] = []
     static var out = URL(fileURLWithPath: ".")
 
@@ -33,29 +33,29 @@ enum SelfTest {
 
     // MARK: 取图
 
-    static func snapshot(_ view: NSView, _ name: String, dark: Bool = false) -> Bool {
+    static func snapshot(_ view: NSView, _ name: String, dark: Bool = false, title: String = "") -> Bool {
         let t0 = Date()
         view.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         view.layoutSubtreeIfNeeded()
         view.displayIfNeeded()
         guard view.bounds.width > 0, view.bounds.height > 0, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
-            record(name, ok: false, error: "empty view", t0: t0)
+            record(name, ok: false, error: "empty view", t0: t0, title: title)
             return false
         }
         view.cacheDisplay(in: view.bounds, to: rep)
-        guard let png = rep.representation(using: .png, properties: [:]) else { record(name, ok: false, error: "png", t0: t0); return false }
+        guard let png = rep.representation(using: .png, properties: [:]) else { record(name, ok: false, error: "png", t0: t0, title: title); return false }
         do {
             try png.write(to: out.appendingPathComponent(name + ".png"))
-            record(name, ok: true, error: "", t0: t0)
+            record(name, ok: true, error: "", t0: t0, title: title)
             return true
         } catch {
-            record(name, ok: false, error: error.localizedDescription, t0: t0)
+            record(name, ok: false, error: error.localizedDescription, t0: t0, title: title)
             return false
         }
     }
 
-    static func record(_ name: String, ok: Bool, error: String, t0: Date = Date()) {
-        pages.append(Page(name: name, file: ok ? name + ".png" : "", ok: ok, error: error, ms: Int(Date().timeIntervalSince(t0) * 1000)))
+    static func record(_ name: String, ok: Bool, error: String, t0: Date = Date(), title: String = "") {
+        pages.append(Page(name: name, file: ok ? name + ".png" : "", ok: ok, error: error, ms: Int(Date().timeIntervalSince(t0) * 1000), title: title))
     }
 
     /// 等条件成立（最多 timeout 秒），期间让主线程处理事件与异步任务。
@@ -114,6 +114,14 @@ enum SelfTest {
         await settle()
         _ = snapshot(content, "02-console")
 
+        // 执行计划（explain.parse 统一成树）：示例库里带连接、条件与排序的查询
+        if let cs = console {
+            cs.editor.string = "SELECT o.id, c.name, o.total FROM orders o JOIN customers c ON c.id = o.customer_id\nWHERE o.total > 100 ORDER BY o.ordered_at DESC;"
+            cs.explainQuery(nil)
+            await settle(1500)
+            _ = snapshot(content, "02b-explain")
+        }
+
         // 表格带改动
         if !table.isEmpty {
             let tt = Open.table(local.id, ws, c, db: db, table: table)
@@ -164,13 +172,135 @@ enum SelfTest {
         await settle(2500)
         _ = snapshot(content, "07-agent")
 
+        // 报告：阅读视图（引用块用保存时的快照），侧栏切到报告列表
+        if let rid = seed["report_id"].string, !rid.isEmpty {
+            let rt = Reports.open(local.id, ws, id: rid, title: "")
+            _ = rt.controller?.view
+            if let item = ActivityRegistry.items.first(where: { $0.id == "reports" }) { w.sidebarHost.select(item) }
+            await settle(3000)
+            _ = snapshot(content, "09-report")
+            if let item = ActivityRegistry.items.first(where: { $0.id == "explorer" }) { w.sidebarHost.select(item) }
+        } else {
+            record("09-report", ok: false, error: "selftest.seed 没有返回 report_id")
+        }
+
+        // 健康检查：先手动检查一次，再打开这个连接的详情，侧栏切到健康列表
+        _ = try? await API.post(local.id, "/workspaces/\(ws)/health/\(c.id)/check")
+        let ht = Health.open(local.id, ws, connId: c.id, name: c.name)
+        _ = ht.controller?.view
+        if let item = ActivityRegistry.items.first(where: { $0.id == "health" }) { w.sidebarHost.select(item) }
+        await settle(2500)
+        _ = snapshot(content, "10-health")
+        if let item = ActivityRegistry.items.first(where: { $0.id == "explorer" }) { w.sidebarHost.select(item) }
+
+        await backupPages(content, server: local.id, ws: ws, conn: c)
+
+        // 监控：SQLite 的文件状态与表大小（旧接口换成通用分区渲染）
+        let mt = Monitor.open(local.id, ws, c)
+        _ = mt.controller?.view
+        await settle(1500)
+        _ = snapshot(content, "12-monitor")
+        (mt.controller as? MonitorTab)?.show(section: "tables")
+        await settle(1200)
+        _ = snapshot(content, "12b-monitor-sizes")
+
+        // 定时任务：建一个按计划的任务（不运行），看列表与设置
+        let choices = (try? await API.get(local.id, "/me/mcp/choices", ["workspace": JSON(ws).str]))?["connections"].arrayValue ?? []
+        var levels = JSONObject()
+        levels[choices.first?["id"].str ?? c.id] = "read"
+        _ = try? await API.post(local.id, "/workspaces/\(ws)/agent-tasks", [
+            "name": "每日销售日报", "prompt": "统计昨天各状态的订单数与金额，和上周同一天比较，画一张柱状图，写成报告。",
+            "schedule": Schedule.clean(Schedule.defaultSpec(time: "08:30")), "model": "", "effort": "", "connections": .object(levels),
+            "channels": [], "notify_on": "always", "enabled": true])
+        let tt = AgentTasks.open(local.id, ws)
+        _ = tt.controller?.view
+        await settle(1500)
+        _ = snapshot(content, "14-tasks")
+        (tt.controller as? TasksTab)?.show(view: "settings")
+        await settle(1200)
+        _ = snapshot(content, "14b-tasks-settings")
+
+        // 账号与权限：MySQL 授权表单（示例库是 SQLite，没有账号能力，只画对话框，不预览不执行）
+        let my = Conn(["id": "selftest-mysql", "name": "MySQL", "driver": "mysql", "access": "manage"])
+        if let grant = DbUsers.mysqlInfo()["ops"].arrayValue.first(where: { $0["id"].str == "grant" }) {
+            await sheetSnapshot(AccountOpSheet(server: local.id, conn: my, op: grant, keyParams: ["user": "report", "host": "%"], legacy: true, canExec: true) { _ in },
+                                size: NSSize(width: 600, height: 560), name: "13-dbusers-grant", wait: 400)
+        }
+
         // 深色模式：先切外观再让运行循环转几圈（控件在外观变化后的下一轮才重画），再取图
         content.appearance = NSAppearance(named: .darkAqua)
         await settle(600)
         _ = snapshot(content, "08-dark", dark: true)
-        await renderCharts()
-        await renderMermaid()
+        await renderSamples()
         await renderPreferences()
+    }
+
+    /// 备份：本机目录存储目标（默认目录在临时数据目录里）+ 这个连接的计划，跑一次等完成（含备份后校验），
+    /// 再看运行记录、计划、存储目标三个分区，以及运行详情、计划编辑、还原向导、存储目标编辑四个对话框。
+    static func backupPages(_ content: NSView, server: String, ws: String, conn c: Conn) async {
+        let base = "/workspaces/\(ws)/backups"
+        var runID = ""
+        var targets: [JSON] = []
+        var plan: JSON = .null
+        do {
+            let tg = try await API.post(server, base + "/targets", ["name": "本机目录", "kind": "local", "config": [:]])
+            let m = try await API.get(server, base + "/methods", ["connection": c.id])
+            let ms = m["methods"].arrayValue
+            let method = (ms.first { $0["default"].boolValue && $0["available"].boolValue } ?? ms.first { $0["available"].boolValue })?["id"].str ?? ""
+            plan = try await API.post(server, base + "/plans", [
+                "connection_id": JSON(c.id), "name": "每日备份", "enabled": true, "method": JSON(method), "databases": [], "compression": "zstd",
+                "compression_level": 5, "encrypt": false, "targets": [tg["id"]], "schedule": Schedule.clean(Schedule.defaultSpec(time: "03:00")),
+                "retention": ["mode": "count", "count": 7], "verify": ["after_backup": true, "schedule": .null], "notify_success": [], "notify_failure": []])
+            let run = try await API.post(server, base + "/plans/\(plan["id"].str)/run")
+            runID = run["id"].str
+            // 等备份与备份后的校验都结束（最多 40 秒）
+            let end = Date().addingTimeInterval(40)
+            while Date() < end {
+                let r = try await API.get(server, base + "/runs/\(runID)")
+                if !["queued", "running"].contains(r["status"].str) && r["verify_status"].str != "running" { break }
+                await settle(300)
+            }
+            targets = try await API.get(server, base + "/targets")["targets"].arrayValue
+        } catch {
+            record("11-backup", ok: false, error: errorText(error))
+            return
+        }
+        for (sec, name) in [("runs", "11-backup-runs"), ("plans", "11b-backup-plans"), ("targets", "11c-backup-targets")] {
+            let t = Backup.open(server, ws, section: sec)
+            _ = t.controller?.view
+            await settle(1200)
+            _ = snapshot(content, name)
+        }
+        await sheetSnapshot(RunDetailSheet(server: server, workspace: ws, runID: runID, targets: targets) {}, size: NSSize(width: 780, height: 720), name: "11d-backup-run")
+        await sheetSnapshot(PlanEditorSheet(server: server, workspace: ws, plan: plan, connection: c.id, targets: targets) {}, size: NSSize(width: 760, height: 1000), name: "11e-backup-plan")
+        if let run = try? await API.get(server, base + "/runs/\(runID)") {
+            await sheetSnapshot(RestoreWizardSheet(server: server, workspace: ws, run: run, targets: targets) {}, size: NSSize(width: 640, height: 420), name: "11f-backup-restore")
+        }
+        // 编辑一个 SFTP 目标的样子（密码已设置：占位提示保持不变 + 清除）
+        let kinds = (try? await API.get(server, base + "/kinds"))?["kinds"].arrayValue ?? []
+        let sftp: JSON = ["id": "selftest", "kind": "sftp", "name": "NAS（SFTP）", "secrets_set": ["password"],
+                          "config": ["host": "nas.example.com", "port": 22, "username": "backup", "path": "/volume1/lemi"]]
+        await sheetSnapshot(TargetEditorSheet(server: server, workspace: ws, target: sftp, kinds: kinds) {}, size: NSSize(width: 640, height: 600), name: "11g-backup-target")
+        // 百度网盘授权二维码（白底、按格放大）
+        if let img = TargetEditorSheet.qrImage("https://openapi.baidu.com/device?code=selftest", size: 168) {
+            let iv = NSImageView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
+            iv.image = img
+            let box = ColorView(color: .windowBackgroundColor)
+            box.frame = iv.frame
+            box.addSubview(iv)
+            _ = snapshot(box, "11h-backup-qr")
+        }
+    }
+
+    /// 对话框离屏取图：放进一个从不上屏的窗口，等异步加载，再取内容视图
+    static func sheetSnapshot(_ vc: NSViewController, size: NSSize, name: String, wait ms: UInt64 = 1500) async {
+        let win = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: true)
+        win.isReleasedWhenClosed = false
+        win.contentViewController = vc
+        win.setContentSize(size)
+        await settle(ms)
+        if let v = win.contentView { _ = snapshot(v, name) }
+        win.contentViewController = nil
     }
 
     /// 智能体回放消息：用户问题、思考、工具调用（带结果表）、Markdown 回答（代码块、表格、mermaid）。
@@ -212,85 +342,119 @@ enum SelfTest {
         ]
     }
 
-    // MARK: 图表 19 种、Mermaid 7 种
-
-    static func chartOptions() -> [(String, JSON)] {
-        let days: JSON = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
-        let v1: JSON = [120, 200, 150, 80, 70, 110, 130], v2: JSON = [60, 90, 120, 100, 140, 160, 90]
-        func axis(_ type: String) -> JSON { ["xAxis": ["type": "category", "data": days], "yAxis": ["type": "value"], "tooltip": [:], "legend": [:]] }
-        var bar = axis("bar"); bar["series"] = [["type": "bar", "name": "A", "data": v1], ["type": "bar", "name": "B", "data": v2]]
-        var hbar: JSON = ["yAxis": ["type": "category", "data": days], "xAxis": ["type": "value"], "legend": [:]]
-        hbar["series"] = [["type": "bar", "stack": "s", "name": "A", "data": v1], ["type": "bar", "stack": "s", "name": "B", "data": v2]]
-        var line = axis("line"); line["series"] = [["type": "line", "name": "A", "data": v1], ["type": "line", "name": "B", "data": v2, "smooth": true]]
-        var area = axis("area"); area["series"] = [["type": "line", "name": "A", "areaStyle": [:], "stack": "t", "data": v1], ["type": "line", "name": "B", "areaStyle": [:], "stack": "t", "data": v2]]
-        let pieData: JSON = [["name": "华东", "value": 335], ["name": "华南", "value": 310], ["name": "华北", "value": 234], ["name": "西南", "value": 135]]
-        let pie: JSON = ["tooltip": [:], "legend": [:], "series": [["type": "pie", "radius": ["40%", "70%"], "data": pieData]]]
-        let scatter: JSON = ["xAxis": [:], "yAxis": [:], "series": [["type": "scatter", "data": [[10, 8.04], [8, 6.95], [13, 7.58], [9, 8.81], [11, 8.33], [14, 9.96], [6, 7.24]]]]]
-        let bubble: JSON = ["xAxis": [:], "yAxis": [:], "series": [["type": "scatter", "symbolSize": 20, "data": [[10, 8, 30], [8, 6, 12], [13, 7, 45], [9, 8, 22]]]]]
-        let heat: JSON = ["xAxis": ["type": "category", "data": ["0", "1", "2", "3"]], "yAxis": ["type": "category", "data": ["a", "b", "c"]],
-                          "visualMap": ["min": 0, "max": 10, "calculable": true], "series": [["type": "heatmap", "data": [[0, 0, 5], [1, 0, 1], [2, 1, 7], [3, 2, 3], [0, 2, 9], [1, 1, 4]]]]]
-        let funnel: JSON = ["series": [["type": "funnel", "data": [["name": "访问", "value": 100], ["name": "加购", "value": 60], ["name": "下单", "value": 30], ["name": "支付", "value": 20]]]]]
-        let radar: JSON = ["radar": ["indicator": [["name": "销售", "max": 100], ["name": "管理", "max": 100], ["name": "技术", "max": 100], ["name": "客服", "max": 100], ["name": "研发", "max": 100]]],
-                           "series": [["type": "radar", "data": [["value": [60, 73, 85, 40, 90], "name": "A"], ["value": [80, 50, 60, 70, 55], "name": "B"]]]]]
-        let sankey: JSON = ["series": [["type": "sankey", "data": [["name": "a"], ["name": "b"], ["name": "c"], ["name": "d"]], "links": [["source": "a", "target": "b", "value": 5], ["source": "a", "target": "c", "value": 3], ["source": "b", "target": "d", "value": 4]]]]]
-        let tree: JSON = ["series": [["type": "treemap", "data": [["name": "A", "value": 10, "children": [["name": "A1", "value": 6], ["name": "A2", "value": 4]]], ["name": "B", "value": 20]]]]]
-        let sun: JSON = ["series": [["type": "sunburst", "data": [["name": "A", "children": [["name": "A1", "value": 3], ["name": "A2", "value": 5]]], ["name": "B", "value": 6]]]]]
-        let box: JSON = ["xAxis": ["type": "category", "data": ["x", "y"]], "yAxis": [:], "series": [["type": "boxplot", "data": [[655, 850, 940, 980, 1175], [760, 800, 845, 885, 960]]]]]
-        let kline: JSON = ["xAxis": ["type": "category", "data": ["1", "2", "3", "4"]], "yAxis": [:], "series": [["type": "candlestick", "data": [[20, 34, 10, 38], [40, 35, 30, 50], [31, 38, 33, 44], [38, 15, 5, 42]]]]]
-        let gauge: JSON = ["series": [["type": "gauge", "data": [["value": 72, "name": "完成率"]]]]]
-        let bar3d: JSON = ["xAxis3D": ["type": "category", "data": ["a", "b", "c"]], "yAxis3D": ["type": "category", "data": ["x", "y"]], "zAxis3D": ["type": "value"],
-                           "grid3D": [:], "series": [["type": "bar3D", "data": [[0, 0, 5], [1, 0, 8], [2, 1, 3], [0, 1, 6]]]]]
-        let sc3d: JSON = ["xAxis3D": [:], "yAxis3D": [:], "zAxis3D": [:], "grid3D": [:], "series": [["type": "scatter3D", "data": [[1, 2, 3], [4, 5, 6], [2, 8, 1], [7, 3, 5]]]]]
-        var surf: [JSON] = []
-        for x in stride(from: -3.0, through: 3.0, by: 1.0) { for y in stride(from: -3.0, through: 3.0, by: 1.0) { surf.append([JSON(x), JSON(y), JSON(sin(x) * cos(y))]) } }
-        let surface: JSON = ["xAxis3D": [:], "yAxis3D": [:], "zAxis3D": [:], "grid3D": [:], "series": [["type": "surface", "data": .array(surf)]]]
-        return [("bar", bar), ("bar-horizontal-stack", hbar), ("line", line), ("area-stack", area), ("pie", pie), ("scatter", scatter), ("bubble", bubble),
-                ("heatmap", heat), ("funnel", funnel), ("radar", radar), ("sankey", sankey), ("treemap", tree), ("sunburst", sun), ("boxplot", box),
-                ("candlestick", kline), ("gauge", gauge), ("bar3d", bar3d), ("scatter3d", sc3d), ("surface", surface)]
+    /// 透明背景的绘制视图（图表、Mermaid）放到文字底色上再取图，同界面里的样子。
+    static func boxed(_ v: NSView) -> NSView {
+        let box = ColorView(color: .textBackgroundColor)
+        box.frame = v.frame
+        v.frame.origin = .zero
+        box.addSubview(v)
+        return box
     }
 
-    static func renderCharts() async {
-        for (name, option) in chartOptions() {
-            let t0 = Date()
-            do {
-                let r = try await Core.shared.call("render.chart", ["chart": ["kind": "echarts", "title": JSON(name), "option": option], "width": 640, "height": 360, "theme": "light"])
-                let v = SceneView(scene: Scene(r["scene"]), fit: .natural)
-                v.frame = NSRect(x: 0, y: 0, width: 640, height: 360)
-                _ = snapshot(v, "chart-" + name)
-            } catch { record("chart-" + name, ok: false, error: errorText(error), t0: t0) }
+    // MARK: 公共样例（selftest.samples，docs/desktop.md §8.12）：图表、Mermaid、Markdown、ER 图
+
+    /// 文件名用序号，标题写进 report.json 的页名（「chart-01 柱状图」）。
+    static func renderSamples() async {
+        let samples: JSON
+        do { samples = try await Core.shared.call("selftest.samples") } catch {
+            record("samples", ok: false, error: errorText(error))
+            return
         }
-    }
-
-    static func renderMermaid() async {
-        let samples: [(String, String)] = [
-            ("flowchart", "flowchart TD\n  A[开始] --> B{判断}\n  B -->|是| C[处理]\n  B -->|否| D((结束))\n  subgraph 子流程\n    C --> E[[记录]]\n  end"),
-            ("sequence", "sequenceDiagram\n  participant 用户\n  participant Lemi\n  用户->>Lemi: 查询\n  activate Lemi\n  Lemi-->>用户: 结果\n  deactivate Lemi\n  Note over 用户,Lemi: 只读会话"),
-            ("er", "erDiagram\n  CUSTOMER ||--o{ ORDER : places\n  ORDER ||--|{ ITEM : contains\n  CUSTOMER {\n    int id PK\n    string name\n  }"),
-            ("class", "classDiagram\n  class Animal {\n    +String name\n    +move()\n  }\n  Animal <|-- Dog"),
-            ("state", "stateDiagram-v2\n  [*] --> 草稿\n  草稿 --> 已提交\n  已提交 --> 已完成\n  已完成 --> [*]"),
-            ("pie", "pie title 来源\n  \"搜索\" : 42\n  \"直接\" : 30\n  \"推荐\" : 28"),
-            ("gantt", "gantt\n  dateFormat YYYY-MM-DD\n  section 第一轮\n  核心 :a1, 2026-12-01, 5d\n  界面 :after a1, 7d"),
-        ]
-        for (name, code) in samples {
+        // 图表：640×360，背景透明，画在窗口底色上；前两张另出深色
+        for (i, c) in samples["charts"].arrayValue.enumerated() {
+            let name = String(format: "chart-%02d", i + 1)
+            for dark in (i < 2 ? [false, true] : [false]) {
+                let t0 = Date()
+                let file = name + (dark ? "-dark" : "")
+                do {
+                    let r = try await Core.shared.call("render.chart", ["chart": c["chart"], "width": 640, "height": 360, "theme": JSON(dark ? "dark" : "light")])
+                    let v = SceneView(scene: Scene(r["scene"]), fit: .natural)
+                    v.frame = NSRect(x: 0, y: 0, width: 640, height: 360)
+                    _ = snapshot(boxed(v), file, dark: dark, title: c["title"].str)
+                } catch { record(file, ok: false, error: errorText(error), t0: t0, title: c["title"].str) }
+            }
+        }
+        // Mermaid：自然大小（超过 2400 宽时整体缩小；界面里放不下时同样整体缩放）
+        for (i, m) in samples["mermaid"].arrayValue.enumerated() {
+            let name = String(format: "mermaid-%02d", i + 1)
+            for dark in (i == 0 ? [false, true] : [false]) {
+                let t0 = Date()
+                let file = name + (dark ? "-dark" : "")
+                do {
+                    let r = try await Core.shared.call("render.mermaid", ["code": m["code"], "theme": JSON(dark ? "dark" : "light"), "max_width": 900])
+                    let sc = Scene(r["scene"])
+                    let w = CGFloat(r["w"].double ?? Double(sc.width)), h = CGFloat(r["h"].double ?? Double(sc.height))
+                    let k = min(1, 2400 / max(w, 1))
+                    let v = SceneView(scene: sc, fit: .fitWidth)
+                    v.frame = NSRect(x: 0, y: 0, width: max(10, w * k), height: max(10, h * k))
+                    _ = snapshot(boxed(v), file, dark: dark, title: m["title"].str + (r["error"].isNull ? "" : "（语法错误：\(r["error"]["message"].str)）"))
+                } catch { record(file, ok: false, error: errorText(error), t0: t0, title: m["title"].str) }
+            }
+        }
+        // Markdown：760 宽，全部块与行内元素（代码块着色、mermaid、lemi 引用块）
+        for dark in [false, true] {
+            let file = "markdown" + (dark ? "-dark" : "")
+            let md = MarkdownView(context: nil)
+            let box = ColorView(color: .textBackgroundColor)
+            box.frame = NSRect(x: 0, y: 0, width: 800, height: 400)
+            md.frame = NSRect(x: 20, y: 0, width: 760, height: 400)
+            box.addSubview(md)
+            box.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            md.setMarkdown(samples["markdown"].str)
+            await settle(1200)
+            // 引用块、图在量高之后才异步加载完，高度会变：反复量到稳定再取图
+            var h: CGFloat = 0
+            for _ in 0..<6 {
+                let nh = md.measure(width: 760)
+                md.frame = NSRect(x: 20, y: 20, width: 760, height: nh)
+                box.frame = NSRect(x: 0, y: 0, width: 800, height: nh + 40)
+                md.layoutSubtreeIfNeeded()
+                await settle(400)
+                if abs(nh - h) < 1 { break }
+                h = nh
+            }
+            _ = snapshot(box, file, dark: dark, title: "Markdown")
+        }
+        // ER 图：样例请求原样交给 render.erd
+        for (i, e) in samples["erd"].arrayValue.enumerated() {
+            let file = String(format: "erd-%02d", i + 1)
             let t0 = Date()
             do {
-                let r = try await Core.shared.call("render.mermaid", ["code": JSON(code), "theme": "light", "max_width": 900])
-                let s = Scene(r["scene"])
-                let v = SceneView(scene: s, fit: .natural)
-                v.frame = NSRect(x: 0, y: 0, width: max(10, s.width), height: max(10, s.height))
-                _ = snapshot(v, "mermaid-" + name)
-            } catch { record("mermaid-" + name, ok: false, error: errorText(error), t0: t0) }
+                var req = e["request"]
+                req["theme"] = "light"
+                let r = try await Core.shared.call("render.erd", req)
+                let sc = Scene(r["scene"])
+                let v = SceneView(scene: sc, fit: .natural)
+                v.frame = NSRect(x: 0, y: 0, width: max(10, sc.width), height: max(10, sc.height))
+                _ = snapshot(boxed(v), file, title: e["title"].str)
+            } catch { record(file, ok: false, error: errorText(error), t0: t0, title: e["title"].str) }
         }
     }
 
     static func renderPreferences() async {
+        // 自测不联网：关掉自动检查更新（关于页打开时不会去 GitHub 查）
+        ClientSettings.shared.update(["check_update": false])
         let p = PreferencesWindowController(offscreen: true)
         PreferencesWindowController.shared = p
+        if let c = Store.shared.context { p.server = c.server; p.ws = c.ws }
+        p.reload()
         for id in p.pageIDs() {
             p.select(id)
-            await settle(500)
+            await settle(900)
             if let v = p.window?.contentView { _ = snapshot(v, "prefs-" + id) }
         }
+        // 关于页「有新版本」的样子：套一份检查结果（发布说明经 md.parse 渲染）
+        p.select("about")
+        Updater.shared.preview([
+            "current": JSON(Core.shared.hello["version"].str), "latest": "0.2.0", "newer": true, "url": "https://github.com/LemonITCN/lemi/releases",
+            "published_at": JSON(Date().timeIntervalSince1970 * 1000 - 86_400_000), "can_install": true, "reason": "", "action": "restart",
+            "asset": ["name": "Lemi-0.2.0-macos-universal.dmg", "size": 48_000_000], "checked_at": JSON(Date().timeIntervalSince1970 * 1000 - 120_000),
+            "notes": "## 新功能\n\n- 备份：计划、运行记录、存储目标与还原向导\n- 健康检查的时间线与延迟曲线\n\n## 修复\n\n- 取消请求现在会真正停止核心里的操作",
+            "downloaded": "", "error": "",
+        ])
+        await settle(1200)
+        if let v = p.window?.contentView { _ = snapshot(v, "prefs-about-update") }
+        Updater.shared.preview(.null)
     }
 
     // MARK: 报告
@@ -300,7 +464,7 @@ enum SelfTest {
             "ok": JSON(fatal.isEmpty && pages.allSatisfy { $0.ok }),
             "ui_version": JSON(AppInfo.version),
             "core_version": Core.shared.hello["version"],
-            "pages": .array(pages.map { ["name": JSON($0.name), "file": JSON($0.file), "ok": JSON($0.ok), "error": JSON($0.error), "ms": JSON($0.ms)] }),
+            "pages": .array(pages.map { ["name": JSON($0.name), "title": JSON($0.title), "file": JSON($0.file), "ok": JSON($0.ok), "error": JSON($0.error), "ms": JSON($0.ms)] }),
             "missing_strings": JSON(L10n.missing.sorted()),
         ]
         if !fatal.isEmpty { r["error"] = JSON(fatal) }

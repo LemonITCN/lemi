@@ -40,8 +40,21 @@ public func errorText(_ e: Error) -> String {
 nonisolated final class PipeWriter: @unchecked Sendable {
     private let queue = DispatchQueue(label: "cn.lemonit.lemi.core.writer")
     private var handle: FileHandle?
+    private let lock = NSLock()
+    /// 取消请求的 id：核心只认正整数 id（0 会被当作非法请求忽略），取消可能发生在任意线程，
+    /// 所以单独从 2^40 起编号，与主线程分配的普通请求 id 不会撞上
+    private var cancelID: Int64 = 1 << 40
 
     func attach(_ h: FileHandle?) { queue.sync { self.handle = h } }
+
+    /// 取消一个进行中的请求：{"id": <新 id>, "m": "cancel", "p": {"target": <请求 id>}}
+    func sendCancel(target: Int) {
+        lock.lock()
+        cancelID += 1
+        let id = cancelID
+        lock.unlock()
+        send(Data("{\"id\":\(id),\"m\":\"cancel\",\"p\":{\"target\":\(target)}}\n".utf8))
+    }
 
     func send(_ data: Data) {
         queue.async {
@@ -172,14 +185,16 @@ public final class Core {
         if let d = dataDir { args += ["--data", d] }
         try launch(bin, args)
         do {
-            hello = try await call("core.hello", [
+            var p: JSON = [
                 "ui": "macos",
                 "ui_version": JSON(AppInfo.version),
                 "os_version": JSON(ProcessInfo.processInfo.operatingSystemVersionString),
                 "lang": JSON(lang),
                 "theme": JSON(Theme.isDark ? "dark" : "light"),
                 "metrics": Metrics.current(),
-            ])
+            ]
+            if let k = AppInfo.installKind { p["install_kind"] = JSON(k) }
+            hello = try await call("core.hello", p)
             self.dataDir = hello["data_dir"].string ?? dataDir
             setState(.ready)
         } catch {
@@ -289,11 +304,7 @@ public final class Core {
                 writer.send(data)
             }
         } onCancel: {
-            var cancel = ["id": JSON(0), "m": "cancel"] as JSON
-            cancel["p"] = ["target": JSON(id)]
-            var d = cancel.encodedData()
-            d.append(0x0A)
-            writer.send(d)
+            writer.sendCancel(target: id)
         }
     }
 
@@ -341,5 +352,12 @@ public enum AppInfo {
     }
     public static var build: String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "dev"
+    }
+    /// 在线升级的安装方式（docs/desktop.md §11.4）：从 Lemi.app 运行、用的是包里自带的核心时为 app_bundle；
+    /// 开发运行（swift run、.build 里的程序、LEMI_CORE 指定核心）不报，核心据此不提供在线安装。
+    public static var installKind: String? {
+        guard Bundle.main.bundleURL.pathExtension == "app", ProcessInfo.processInfo.environment["LEMI_CORE"] == nil,
+              Core.locateBinary() == Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/lemi-core").path else { return nil }
+        return "app_bundle"
     }
 }

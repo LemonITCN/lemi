@@ -125,7 +125,7 @@
 
 | 方法 | 参数 | 返回 |
 |---|---|---|
-| `core.hello` | `{ui: "macos"\|"windows"\|"linux", ui_version, os_version, lang, theme: "light"\|"dark", metrics, install_kind?}` | `{version, protocol: 1, data_dir, servers, settings, strings_hash, lang（生效的界面语言）, ui, min_server_version, install_kind, updated?, update_error?}`；等本机内核启动完才返回 |
+| `core.hello` | `{ui: "macos"\|"windows"\|"linux", ui_version, os_version, lang, theme: "light"\|"dark", metrics, install_kind?}` | `{version, protocol: 1, data_dir, servers, settings, strings_hash, lang（生效的界面语言）, ui, min_server_version, install_kind, timezone, timezone_guessed, updated?, update_error?}`；等本机内核启动完才返回 |
 | `core.strings` | `{lang}` | `{lang, strings: {键: 文本}, hash}`（§8.1；hash 与 hello 的 strings_hash 相同时可以用缓存） |
 | `core.icons` | `{}` | `{icons: {名: Icon}}`（§8.2） |
 | `core.palette` | `{theme}` | 颜色表（§8.3） |
@@ -133,9 +133,14 @@
 | `core.set_theme` | `{theme, metrics?}` | `{}`（系统切换深浅色、字体大小变了时调用；之后的绘制指令按新主题出） |
 | `core.shutdown` | `{}` | `{}`，随后核心退出 |
 | `core.logs` | `{tail?, follow?}` | `{lines: [{at, level: debug\|info\|warn\|error, text}], data_dir, at}`：最近 `tail` 行（默认 200，内存里保留 2000 行）；`follow: true` 之后每行日志发一个 `core.log` 事件（内容同 lines 的一项），`follow: false` 停止（「关于 → 诊断」打开与关闭时调用） |
+| `qr.encode` | `{text}` | `QR`（`{size, bits}`，格式同 `servers.totp_setup` 的 `qr`，见 §4.4）：把任意文本做成二维码（扫码授权等界面用，例如百度网盘）。`text` 为空或超过 2331 字节（纠错等级 M 的上限）回 `bad_request` |
 
 - 生效的界面语言：客户端设置的 `lang`（zh-CN / en）> hello 里的 `lang`（中文系统 zh-CN，其余 en）> 启动参数 `--lang` > zh-CN。`theme` 只认 `dark`，其他按 `light`。
 - `install_kind` 是界面知道的安装方式，在线升级据此选安装包与安装办法（§11.4）：`app_bundle`（macOS 的 Lemi.app）、`installer`（Windows 安装程序装的）、`portable`（Windows 免安装 zip）、`deb`、`rpm`、`tarball`（Linux 解压版）；开发运行时不传（不能在线升级）。其他值回 `bad_request`。
+- `timezone`：本机的 IANA 时区名（例如 `Asia/Shanghai`），三端把它当作定时备份、健康检查等时区设置的默认值；`timezone_guessed` 为 true 表示取不到、给的是 `"UTC"`。每次 hello 现取。
+  - macOS / Linux：`TZ` 环境变量（设了但为空即 UTC；POSIX 规则写法如 `CST-8` 不算）→ `/etc/localtime` 直接链接到的时区文件（取 `zoneinfo/` 之后的部分，去掉 `posix/`、`right/`）→ `/etc/timezone`（Debian 系）。只看 `/etc/localtime` 直接指向的名字：有的系统用链接表示「并到别处的时区」，追到底会报成别的城市。
+  - Windows：注册表 `HKLM\SYSTEM\CurrentControlSet\Control\TimeZoneInformation` 的 `TimeZoneKeyName`，按 CLDR windowsZones 的默认映射（territory 001）换成 IANA 名；映射表在核心里（`internal/desktop/tz_windows_zones.go`，由 CLDR 数据生成），CLDR 仍用旧写法的改成 IANA 现行的名字（`Asia/Calcutta` → `Asia/Kolkata`、`Europe/Kiev` → `Europe/Kyiv` 等七个），被并到别处的时区保持原名（`Atlantic/Reykjavik`）。
+  - UTC 的各种别名（`Etc/UTC` 等）一律给 `"UTC"`。核心内嵌了 IANA 时区库（`time/tzdata`），Windows 上本机内核同样认这些时区名。
 - `updated: {from, to, at}` / `update_error: {version, message, at}`：上次「安装并重启」的结果（替换程序写下，核心启动时读走，这次运行内每次 hello 都带）。界面据此提示「已更新到 x」或「上次更新没有完成：原因」，没有就不提示。
 - `core.hello` 可以重复调用（界面重新加载时），每次都会把 `theme`、`metrics` 交给渲染引擎。远程服务器的连接在本机内核启动后就开始，`server.state` 事件可能早于 hello 的响应到达，界面任何时候都要能处理事件。
 - `os_version` 只用于远程请求的 User-Agent（`Lemi-Desktop/<版本> (<os_version>)`，只保留可见 ASCII，最长 64 字符）。
@@ -353,11 +358,66 @@ Go 的参考客户端：`lemi-service/internal/desktop/rpctest`（发请求、�
 - 三端界面的全部文案（菜单、按钮、提示、错误）都来自核心，用 `core.strings` 下发。键名按模块分组，例如 `grid.commit`、`backup.plan.retention.gfs`。文件在 `lemi-service/internal/desktop/strings/`，按下面的顺序合并（后面的覆盖前面的）：
   - `web.<lang>.json`：网页版的全部词条（`lemi-console/src/i18n/<lang>/<模块>.ts` 的扁平键，例如 `common.ok`、`settings.roles.viewer`），由 `go run ./internal/desktop/strings/gen` 生成（在 lemi-service 目录运行，或 `go generate ./internal/desktop`），**不要手改**；改了网页版词条要重新生成，测试会检查生成结果是不是最新的。
   - `desktop.<lang>.json`：客户端通用文案（服务器管理 `server.*`、证书确认 `tls.*`、对外服务 `service.*`、关闭窗口 `settings.close.*`、菜单 `menu.*`、托盘、退出确认、本机 SQLite 文件（§5.3）等客户端界面 `client.*`、本机连接标记 `conn.local_only*`、核心与 §5.3 的错误码 `errors.<code>`），中英文的键必须一一对应，也不能与网页版词条重名（测试检查）。登录、两步验证、恢复码、改口令的文案直接用网页版的 `auth.*`。
-  - `<ui>.<lang>.json`（`macos` / `windows` / `linux`）：三端各自维护，存在才合并（按 hello 的 `ui`）。
+  - `<ui>.<lang>.json`（`macos` / `windows` / `linux`）：三端各自维护，存在才合并（按 hello 的 `ui`）。只放各平台独有的文字；三端都要用的放进 `desktop.<lang>.json` 的 `client.*`（控制台 `client.console.*`、表格 `client.table.*` 与列菜单 `client.grid.*`、值面板 `client.value.*`、执行计划 `client.explain.*`、服务器管理 `client.server.*`、对外服务状态 `client.service.*`、偏好设置 `client.prefs.*`、更新 `client.update.*` 等）。通用文案的英文按句首大写（Windows、Linux 的习惯）；macOS 菜单要每个词首字母大写时，在 `macos.en.json` 里用同名键覆盖即可（后合并的覆盖前面的）。
   - 英文缺的键退回中文（与网页版的 fallbackLocale 一致）。
 - 占位符 `{name}`，界面自己替换。复数不做特殊处理。
 - 新增文案只改这两个文件；三端不得写死中文或英文。语言跟随系统（中文系统用 zh-CN，其余 en），可在设置里改。
 - 与平台相关的说法（§9.5 关闭窗口、菜单名「偏好设置」/「设置」等）用后缀区分：`*.macos`、`*.windows`、`*.linux`，界面优先取带自己平台后缀的键。核心合并时已经把 hello 的 `ui` 对应的带后缀键写到不带后缀的键上（例如 Windows 上 `settings.close.tray_desc` 就是 `settings.close.tray_desc.windows` 的文字），界面直接取不带后缀的键即可；带后缀的原键也保留。这个替换在每种语言内部做，不会出现中英混用。
+
+### 8.1.1 平台文件里的通用文案迁移对照（2026-12-03）
+
+三端原先各自放在平台文件里的同义文案已统一到 `desktop.<lang>.json` 的 `client.*` 键，三端改用新键并删掉平台文件里的旧键：
+
+```
+client.console.not_utf8 ← mac.console.notUTF8
+client.console.pending_tx ← mac.console.pendingTx
+client.console.pending_tx_short ← win.quit.tx
+client.console.close_tx_title ← win.console.closeTxTitle
+client.console.close_tx_hint ← win.console.closeTxHint
+client.close.pending_title ← mac.close.pendingTitle
+client.explain.actual_rows ← mac.explain.actual_rows / win.explain.actual_rows
+client.explain.time_ms ← mac.explain.time_ms / win.explain.time_ms
+client.audit.export_csv ← mac.audit.exportCSV / win.admin.exportCsv
+client.monitor.value ← mac.monitor.value / win.monitor.value
+client.prefs.group_client ← mac.prefs.groupClient / win.settings.client
+client.prefs.local_owner ← mac.prefs.localOwner / linux.settings.localNoLogin
+client.admin.local_owner ← win.admin.localOwner
+client.admin.local_owner_help ← win.admin.localOwnerHelp
+client.core.not_found ← mac.core.notFound / linux.core.not_found（核心起不来时从界面自带的 desktop.<lang>.json 读）
+client.core.not_found_path ← win.boot.notFound
+client.server.local_desc ← mac.server.localDesc
+client.server.name_ph ← mac.server.namePh / win.servers.namePh（统一为「留空时用主机名」）
+client.server.url_help ← win.servers.urlHelp
+client.server.url_required ← mac.server.urlRequired
+client.server.redirected ← mac.server.redirected / win.servers.redirect
+client.server.url_change_hint ← mac.server.urlChangeHint
+client.service.status_on ← mac.service.statusOn
+client.service.status_error ← mac.service.statusError
+client.status.ai_running ← mac.status.aiRunning
+client.table.goto_ref ← mac.table.gotoRef / win.table.gotoRef / linux.grid.fkJump
+client.table.referencing ← mac.table.referencing / win.table.referencedBy / linux.grid.fkReferencing
+client.value.date ← mac/win/linux .value.date
+client.value.format ← mac.value.format / win.value.format
+client.value.image ← mac.value.image / win.value.image
+client.value.json_invalid ← mac.value.jsonInvalid / win.value.badJson
+client.value.load_full ← mac.value.loadFull
+client.value.no_image ← win.value.noImage
+client.value.hex ← win.value.hex
+client.value.chars ← win.value.chars
+client.value.now ← win.value.now
+client.value.today ← win.value.today
+client.grid.sort_asc / sort_desc / sort_none ← 各端 grid.sortAsc/sortDesc/sortNone
+client.grid.copy_column_name ← mac.grid.copyColumnName / win.grid.copyName / linux.grid.copyName
+client.grid.hide_column ← 各端 hideColumn
+client.grid.show_all_columns ← mac.grid.showAllColumns / win.grid.showAll / linux.grid.showAll
+client.grid.columns ← mac.grid.columns
+client.grid.freeze_to（带 {name}）← mac.grid.freezeTo
+client.grid.freeze_here ← win.grid.freezeTo / linux.grid.freezeHere
+client.grid.unfreeze / transpose ← 各端同名
+client.grid.auto_fit ← win.grid.autoFit / linux.grid.autofit
+client.grid.record ← win.grid.record
+client.update.check ←（新）关于页不带省略号的「检查更新」按钮；菜单仍用 menu.check_update
+```
 
 ### 8.2 图标
 
@@ -382,7 +442,9 @@ Go 的参考客户端：`lemi-service/internal/desktop/rpctest`（发请求、�
 `accent`、`danger`、`warning`、`success`、`info`、`text`、`text_secondary`、`border`、`bg`、`bg_alt`、`selection`、`grid_modified`（改过的单元格，黄）、`grid_inserted`（新行，绿）、`grid_deleted`（待删除行，红）、`grid_null`（NULL 文字色）、`prod_border`（生产连接边框，红）、`env_test`、`env_dev`、`syntax.<词法类型>`（§8.8）、`chart.series`（图表系列色数组）、`health.up/down/partial/none`。
 
 - 返回的是扁平对象：键就是上面的名字（带点号的也是一个键，例如 `"syntax.keyword"`、`"health.up"`），值是颜色字符串，`chart.series` 是数组。
-- 另有：`text_tertiary`（更淡的文字）、`border_strong`、`bg_hover`、`chart.axis`、`chart.grid`、`chart.label`、`chart.tooltip_bg`、`chart.tooltip_text`（界面画图表提示框时用）。
+- 另有：`text_tertiary`（更淡的文字）、`border_strong`、`bg_hover`、`chart.axis`、`chart.grid`、`chart.label`、`chart.tooltip_bg`、`chart.tooltip_text`（界面画图表提示框时用）、`chart.pointer` / `chart.pointer_shadow`（提示指示线 / 阴影的缺省色，§8.5）。
+- `success_soft`、`danger_soft`、`warning_soft`：状态的浅底色（徽标、提示条），浅色取网页版 `.lm-badge.success`、`--danger-bg`、`.lm-badge.warning`（`#2f8a5b1f`、`#d44c471a`、`#c27c0e21`），深色为 `#4fb37f24`、`#e66a6424`、`#e0a53a24`。
+- `chart.monitor`：监控曲线与健康检查延迟曲线的主色、次色（两色数组，网页版 `--viz-1` / `--viz-2`）：浅色 `["#2a78d6", "#eb6834"]`，深色 `["#3987e5", "#d95926"]`。三端组装这两类图表时放进 option 的 `color`。
 - 取值与网页版样式令牌一致（`lemi-console/src/styles/tokens.css`、表格与健康检查页的状态色）；`accent` 为品牌柠檬黄绿 `#b59a12`；图表系列色取 ECharts 默认主题（深色取 ECharts dark 主题）。
 
 ### 8.4 绘制指令（Scene）
@@ -396,9 +458,17 @@ Go 的参考客户端：`lemi-service/internal/desktop/rpctest`（发请求、�
   "items": [ Item, ... ],            // 按顺序画，后画的在上
   "tips": [ Tip, ... ],              // 悬停提示，Item.tip 是这里的下标
   "acts": [ Act, ... ],              // 可点的动作（图例开关、展开节点），Item.act 是下标
-  "camera": {"alpha": 30, "beta": 40, "distance": 200}   // 只有 3D 图有；界面拖动后带新角度重新请求
+  "camera": {"alpha": 30, "beta": 40, "distance": 200},  // 只有 3D 图有；界面拖动后带新角度重新请求
+  "axis_pointer": {"type": "line", "color": "#b9bec9", "dash": [4, 4]},     // 只有按坐标轴触发提示的图表有（§8.5）；sw 缺省 1
+  "axis_tips": [{"x0": 64, "x1": 74.6, "y0": 40, "y1": 300, "line_x": 69.3, "tip": 3}, ...]
 }
 ```
+
+按坐标轴的提示（图表 `tooltip.trigger = 'axis'`，见 §8.5）：
+
+- `axis_tips` 是沿基轴的分段，按坐标从小到大排列、首尾相接、互不重叠：鼠标落在 `[x0, x1] × [y0, y1]`（只覆盖绘图区）里时，界面画指示器并显示 `tips[tip]`；离开所有分段时收起。分段给 `line_x`（竖直指示线 x = line_x，从 y0 画到 y1，常见）或 `line_y`（水平指示线 y = line_y，从 x0 画到 x1，条形图按 y 分段），二者只给一个。
+- `axis_pointer` 是指示器样式：`type` 为 `line`（按 `color`、`sw`、`dash` 画指示线）、`shadow`（用 `color` 填满该分段 `[x0, x1] × [y0, y1]`）或 `none`（不画指示，只显示提示）。
+- 同一提示也挂在每段一个透明命中矩形上（items 最上层），只做 items 命中测试的界面照样能显示提示；实现了指示器的界面先查 `axis_tips`。
 
 Item（`t` 为类型；颜色都可带透明度；所有坐标为逻辑像素）：
 
@@ -445,11 +515,14 @@ Act：`{"kind": "toggle_series", "index": 2}`、`{"kind": "toggle_node", "id": "
 - `state`：界面按点击顺序累积的动作数组 `[Act, …]`（也接受 `{"acts": [Act, …]}`），核心依次重放，同一项点两次即恢复。动作：系列图例 `{"kind": "toggle_series", "index": <series 下标>}`（同名系列一起开关）；饼图、漏斗、雷达等按数据项的图例 `{"kind": "toggle_item", "name": "<数据名>"}`。option 里的 `legend.selected` 给出初始关闭的项。
 - 背景：`render.chart` 的 `scene.bg` 为空（透明，界面画在自己的底色上）；`render.chart_svg` 用主题底色。`width`/`height` 缺省 640×360，范围 40~10000。
 - 3D `camera`：`alpha` 为俯仰角（-90~90），`beta` 为方位角，`distance` 为 40~400（只当缩放用，200 为 1 倍）；缺省取 `grid3D.viewControl`（alpha 20、beta 40、distance 200），`projection` 取 `grid3D.viewControl.projection`。返回的 `scene.camera` 是规范化后的当前视角，界面拖动以它为基准。
-- 提示：`tooltip.trigger = 'axis'` 时每个类目一条透明矩形（放在最上层）带该类目全部系列的 tip，没有类目轴（时间轴、数值轴）时退回逐项提示；数据点超过 4000 个时不挂逐项提示（大数据折线按像素列抽稀）。
+- 提示：`tooltip.trigger = 'axis'` 时沿基轴分段输出 `axis_tips` 与 `axis_pointer`（§8.4），每段的 tip 汇总各系列在该处的值：类目轴每个类目一段（类目不超过 3000 个）；折线、柱的时间轴与数值轴（监控曲线、延迟曲线）按数据点分段，以相邻点的中点为界，数据点太密时按像素抽样（每段约 3 像素以上），每段列出各系列离该处最近、且落在本段内的数据（空值显示 `-`）。指示器样式取 `tooltip.axisPointer`：`type` 为 `line`（缺省，虚线，颜色缺省 `chart.pointer`，可用 `lineStyle.color/width/type` 改）、`shadow`（颜色缺省 `chart.pointer_shadow`，可用 `shadowStyle.color` 改）、`cross` 按 `line`、`none`。汇总进坐标轴提示的系列不再挂逐项提示；其余系列（例如时间轴上的散点）照常逐项提示。`trigger = 'item'` 时逐项提示；数据点超过 4000 个时不挂逐项提示（大数据折线按像素列抽稀）。
+- 数值格式（Lemi 扩展 `lemi_format`，可写在 `xAxis`/`yAxis`、`series`、`tooltip` 上）：字符串 `bytes`、`bytes_rate`、`percent`、`duration_ms`、`number`、`compact`、`ops`，或对象 `{"type": "bytes", "decimals": 1, "suffix": "/s"}`（`decimals` 固定小数位，`suffix` 追加在最后）。单个值（提示、数据标签、标记线与标记点）的写法与网页版监控页一致：`bytes` 1024 进位（512 B、1.5 KB、10 KB、1.5 GB），`bytes_rate` 同上加 `/s`（B/s 取整），`percent` 值本身是百分数（12.3%、50%），`duration_ms` 值是毫秒（0.35 ms、120 ms、1.50 s、15.0 s、1.5 min、2.0 h），`compact` 千进位（999、1.3K、13K、4.2M），`ops` 为 `compact` 加 `/s`，`number` 为千分位、最多两位小数。坐标轴刻度整根轴用同一个单位（按轴上最大的绝对值选：0 GB、0.3 GB … 1.8 GB；0 s、1 s、2 s），刻度落在该单位的整齐数上，小数位按刻度间隔（0 不补小数）；`percent` 轴为 0%、20% …。优先级：提示里系列的 > tooltip 的 > 值轴的；数据标签与标记里系列的 > 值轴的。
+- 字符串模板：`axisLabel.formatter`（`{value} ms`、`{value}%`，有 `lemi_format` 时 `{value}` 是格式化后的文字）；`tooltip.valueFormatter` 与 `series[].tooltip.valueFormatter`（ECharts 里是函数，这里接受含 `{value}` 的字符串模板，套在提示里每个数值上，系列的优先，空值 `-` 不套）；`series.label.formatter`、`markLine.label.formatter` 等的 `{c}` 是按数值格式格式化后的文字。函数形式的 formatter 在 JSON 里写不出，忽略。
+- 标记线末端（`position: 'end'`，缺省）的标签在绘图区外侧：布局时按标签宽度给 grid 右侧（横线）或上方（竖线）留出位置，不会被画布裁掉；标签放在标签层（压在标记点上面），碰到标记点的气球时挪到气球右侧，右侧放不下时改放到线的上方、气球左侧。
 - 时间：带日期的文字一律按字面时间显示（带时区也不换算），数值按 UTC 毫秒，结果与运行机器的时区无关。
 - 不认识的系列类型：「不支持的图表类型：<类型>」画在图中央；图里还有别的系列时在底部让出一行再画。`chart.kind` 为 `mermaid` 的对象（图）也可以传给 `render.chart` / `render.chart_svg`，按 §8.6 画。
 - 与 ECharts 默认行为的差别（为了不重叠、不被裁掉）：图例会盖住标题时挪到标题下面；grid 上下边距按标题、图例自动加大，画布低于 300 时默认边距按比例缩小；饼、雷达、仪表盘、旭日没写 center 且会压住标题或图例时挪到剩余区域并缩小；`axisLine.onZero` 只移动轴线、标签留在边上；类目不超过 12 个且放不下时标签旋转 45°，否则隔行显示；数值轴太挤时减少分段（写了 splitNumber 就照办）；时间轴默认不画分隔线。
-- 不支持（忽略）：极坐标、日历、地理坐标、graph/tree/parallel/themeRiver/lines/custom 系列（按「不支持的图表类型」画）；dataZoom 拖条、brush、toolbox、timeline、graphic、axisPointer、emphasis/选中态、动画、富文本样式（只保留文字）、多个 grid（只画第一个）、legend 翻页（改为换行）与 legend.formatter、visualMap 拖动手柄、minorTick、折线按 visualMap 分段着色（只给拐点着色）、饼图扇区圆角与阴影、treemap 面包屑与下钻、sankey 边标签、3D 的光照后期与 autoRotate、equation 曲面、bar3D 堆叠。
+- 不支持（忽略）：极坐标、日历、地理坐标、graph/tree/parallel/themeRiver/lines/custom 系列（按「不支持的图表类型」画）；dataZoom 拖条、brush、toolbox、timeline、graphic、坐标轴上的 axisPointer 标签与吸附（只有 tooltip 的指示器，见上）、emphasis/选中态、动画、富文本样式（只保留文字）、多个 grid（只画第一个）、legend 翻页（改为换行）与 legend.formatter、visualMap 拖动手柄、minorTick、折线按 visualMap 分段着色（只给拐点着色）、饼图扇区圆角与阴影、treemap 面包屑与下钻、sankey 边标签、3D 的光照后期与 autoRotate、equation 曲面、bar3D 堆叠。
 
 ### 8.6 Mermaid 与 ER 图
 
@@ -465,7 +538,7 @@ Act：`{"kind": "toggle_series", "index": 2}`、`{"kind": "toggle_node", "id": "
 
 补充约定：
 
-- `render.mermaid`：`scene.bg` 为空（透明）；`w`/`h` 是自然大小，界面放不下时自己整体缩放。`max_width` 只决定甘特图宽度（缺省 800）与长文字折行宽度（min(200, 0.45 × max_width)）。语法错误时返回 `{scene（画出错误信息）, w, h, error: {line, message}}`，`line` 按传入的 `code` 从 1 数；不支持的图类型（mindmap、timeline、gitGraph、journey、C4、xychart、block 等）也按错误返回「不支持的图类型：xxx」，行号为声明所在行。饼图扇区、甘特图任务条带 tip。
+- `render.mermaid`：`scene.bg` 为空（透明）；`w`/`h` 是自然大小，界面放不下时自己整体缩放。为了缩放后字不至于太小，排版尽量紧凑：节点与连线的长标签按界面字体度量自动折行，单行上限约 20 个汉字宽（20 × 该字号下「中」的宽度；给了 `max_width` 时不超过它的 45%、至少 80）；流程图、状态图、类图、ER 图排出来宽高比超过 2.5（或低于 1/2.5）时，长边方向的间距（LR/RL 是层间距，TB/BT 是同层节点间距，太高时反过来）按 √(2.5/宽高比) 收紧（最多收到 45%、不小于 16）后重新布局。`max_width` 另决定甘特图宽度（缺省 800）。语法错误时返回 `{scene（画出错误信息）, w, h, error: {line, message}}`，`line` 按传入的 `code` 从 1 数；不支持的图类型（mindmap、timeline、gitGraph、journey、C4、xychart、block 等）也按错误返回「不支持的图类型：xxx」，行号为声明所在行。饼图扇区、甘特图任务条带 tip。
 - Mermaid 不支持的语法（忽略）：flowchart 子图内单独的 `direction`（整张图一个方向）、`@{shape: …}`、连线 ID（`e1@-->`）、`click`、Markdown 粗斜体样式；sequence 的 `destroy`、`links` 菜单；classDiagram 的 `note`、`click`、`cssClass`、`style`（namespace 不画框）；stateDiagram 的 `--` 并发区（画成一个区）、内部 `direction`、`hide empty description`；gantt 不画今天线（结果确定），不支持 `weekday`、`topAxis`、紧凑模式。
 - `render.erd`：`options` 缺省时 `show_types` 为 true；`compact` = 只显示主键与外键列（对应网页版「只显示键列」）。返回另有 `fks`：补齐了 `from_y`、`to_y`（外键列 / 被引用列所在行的中心，相对表的上边；0 = 连表头）、`nullable`（外键列可空，被引用一端画「零或一」）、`label`（提示里的列映射）的外键列表，界面拖动时原样传给 `render.erd_edges`。
 - ER 场景结构：`items[0]` 是 id 为 `__edges` 的 group（所有连线，画在最下面）；之后每张表一个 group，`id` = 表的 `key`，`tx`/`ty` = 表左上角，组内从 (0, 0) 画起；表头与每行也带 `id`（= 表 key）与 tip。拖动时界面平移该表的 group，并用 `render.erd_edges` 返回的 `scene.items` 替换 `__edges` 的内容（tip 下标与 `render.erd` 场景的前 N 个 tip 一一对应，不用替换 tips）。
@@ -586,7 +659,7 @@ PDF 由界面调用系统打印（打印到 PDF）输出原生渲染的报告视
 |---|---|---|
 | `selftest.samples` | `{}` | `{charts: [{title, chart}], mermaid: [{title, code}], markdown: "…", erd: [{title, request}]}` |
 
-- 三端 `--selftest`（§10）用同一套样例出图：`charts` 覆盖 §8.5 的 19 种类型（另有环形、玫瑰、双轴、dataset + encode），`chart` 结构同 `GET /charts/{id}` 的 chart 对象，直接传给 `render.chart`；`mermaid` 覆盖七种图；`markdown` 覆盖全部块与行内元素（含代码块、mermaid、lemi 引用块）；`erd` 是一份 `render.erd` 的请求。样例就是核心金样测试的输入（`internal/render/*/testdata`），改样例即改金样。
+- 三端 `--selftest`（§10）用同一套样例出图：`charts` 覆盖 §8.5 的 19 种类型（另有环形、玫瑰、双轴、dataset + encode，以及监控曲线（字节）、健康检查延迟曲线（毫秒）、使用率（百分比）、数值格式（紧凑数与模板）四个带 `lemi_format` 与按坐标轴提示的样例），`chart` 结构同 `GET /charts/{id}` 的 chart 对象，直接传给 `render.chart`；`mermaid` 覆盖七种图；`markdown` 覆盖全部块与行内元素（含代码块、mermaid、lemi 引用块）；`erd` 是一份 `render.erd` 的请求。样例就是核心金样测试的输入（`internal/render/*/testdata`），改样例即改金样。
 
 ## 9. 三端界面
 

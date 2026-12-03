@@ -250,11 +250,11 @@ func (m *stModel) render(c *ctx) *scene.Scene {
 		case "choice":
 			bx.w, bx.h = 28, 28
 		default:
-			bx.label = c.wrapText(n.label, fn, c.labelWrapW())
+			bx.label = c.wrapText(n.label, fn, c.labelWrapW(fn.Size))
 			tw, tht := c.textBox(bx.label, fn)
 			bx.w, bx.h = math.Max(tw+30, 60), math.Max(tht+16, 36)
 			if len(n.desc) > 0 {
-				bx.desc = c.wrapText(strings.Join(n.desc, "\n"), fd, c.labelWrapW())
+				bx.desc = c.wrapText(strings.Join(n.desc, "\n"), fd, c.labelWrapW(fd.Size))
 				dw, dh := c.textBox(bx.desc, fd)
 				bx.w = math.Max(bx.w, dw+24)
 				bx.h = tht + 12 + dh + 14
@@ -280,6 +280,9 @@ func (m *stModel) render(c *ctx) *scene.Scene {
 		g.Edges = append(g.Edges, le)
 	}
 	res := layout.Layout(g)
+	if compactSpacing(g, res) {
+		res = layout.Layout(g)
+	}
 	// 状态本身的位置（有注释时偏到一侧）
 	stateShape := map[string]*shape{}
 	for id, bx := range boxes {

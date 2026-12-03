@@ -5,7 +5,9 @@ import AppKit
 public struct MarkdownContext {
     public var server: String
     public var workspace: String
-    public init(server: String, workspace: String) { self.server = server; self.workspace = workspace }
+    /// 报告的数据快照 {charts, tables, diagrams}（按引用 ID）：有它时引用块只从快照取，不再现取（同网页版 LemiBlock）
+    public var snapshot: JSON?
+    public init(server: String, workspace: String, snapshot: JSON? = nil) { self.server = server; self.workspace = workspace; self.snapshot = snapshot }
 }
 
 /// 可按宽度量高的块视图。
@@ -149,18 +151,20 @@ enum MDInline {
         return out
     }
 
-    private static func append(_ inl: [JSON], into out: NSMutableAttributedString, font: NSFont, color: NSColor, strike: Bool, link: URL?) {
+    private static func append(_ inl: [JSON], into out: NSMutableAttributedString, font: NSFont, color: NSColor, strike: Bool, link: URL?, italic: Bool = false) {
         let fm = NSFontManager.shared
         for n in inl {
             switch n["t"].str {
             case "text":
                 var a: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: link != nil ? Palette.color("accent") : color]
                 if strike { a[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+                // 斜体用倾斜：中文字体没有斜体字形，系统斜体对中文无效（网页版是浏览器合成的倾斜）
+                if italic { a[.obliqueness] = 0.18 }
                 if let l = link { a[.link] = l }
                 out.append(NSAttributedString(string: n["s"].str, attributes: a))
-            case "b": append(n["inl"].arrayValue, into: out, font: fm.convert(font, toHaveTrait: .boldFontMask), color: color, strike: strike, link: link)
-            case "i": append(n["inl"].arrayValue, into: out, font: fm.convert(font, toHaveTrait: .italicFontMask), color: color, strike: strike, link: link)
-            case "del": append(n["inl"].arrayValue, into: out, font: font, color: color, strike: true, link: link)
+            case "b": append(n["inl"].arrayValue, into: out, font: fm.convert(font, toHaveTrait: .boldFontMask), color: color, strike: strike, link: link, italic: italic)
+            case "i": append(n["inl"].arrayValue, into: out, font: font, color: color, strike: strike, link: link, italic: true)
+            case "del": append(n["inl"].arrayValue, into: out, font: font, color: color, strike: true, link: link, italic: italic)
             case "code":
                 out.append(NSAttributedString(string: n["s"].str, attributes: [
                     .font: NSFont.monospacedSystemFont(ofSize: font.pointSize * 0.92, weight: .regular),
@@ -170,7 +174,7 @@ enum MDInline {
             case "a":
                 let href = n["href"].str
                 let ok = ["http://", "https://", "mailto:"].contains { href.lowercased().hasPrefix($0) }
-                append(n["inl"].arrayValue, into: out, font: font, color: color, strike: strike, link: ok ? URL(string: href) : nil)
+                append(n["inl"].arrayValue, into: out, font: font, color: color, strike: strike, link: ok ? URL(string: href) : nil, italic: italic)
             case "br":
                 out.append(NSAttributedString(string: "\n", attributes: [.font: font]))
             default:
@@ -462,7 +466,21 @@ final class MDScene: FlippedView, MDBlock {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    private var theme: String { Theme.isDark ? "dark" : "light" }
+    /// 按自己所在的外观出图（离屏自测时窗口外观与系统外观可能不同）。
+    private var theme: String { effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? "dark" : "light" }
+    private var renderedTheme = ""
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        // 深浅色变了：图表与图按新主题重画
+        guard loaded, !renderedTheme.isEmpty, renderedTheme != theme else { return }
+        if kind == "mermaid" || chart["kind"].str == "mermaid" || kind == "diagram" {
+            let c = kind == "mermaid" ? code : (chart["code"].string ?? chart["diagram"]["code"].str)
+            Task { @MainActor [weak self] in try? await self?.renderMermaid(c, width: self?.lastWidth ?? 480) }
+        } else if !chart.isNull {
+            renderChart(camera: nil)
+        }
+    }
 
     private func load(width: CGFloat) {
         loaded = true
@@ -473,9 +491,25 @@ final class MDScene: FlippedView, MDBlock {
                 case "mermaid":
                     try await self.renderMermaid(self.code, width: width)
                 default:
-                    guard let ctx = self.context else { return }
-                    let r = try await API.get(ctx.server, "/charts/\(self.id)")
-                    self.chart = r["chart"]
+                    guard let ctx = self.context else {
+                        // 没有服务器上下文（例如离线查看）：引用的内容取不到，同网页版显示「内容缺失」
+                        self.status.stringValue = tr("agent.block.missing")
+                        self.onChange()
+                        return
+                    }
+                    if let snap = ctx.snapshot {
+                        // 报告：只用保存时的快照
+                        let c = snap[self.kind == "diagram" ? "diagrams" : "charts"][self.id]
+                        guard c.isObject else {
+                            self.status.stringValue = tr("agent.block.missing")
+                            self.onChange()
+                            return
+                        }
+                        self.chart = c
+                    } else {
+                        let r = try await API.get(ctx.server, "/charts/\(self.id)")
+                        self.chart = r["chart"]
+                    }
                     if self.chart["kind"].str == "mermaid" || self.kind == "diagram" {
                         try await self.renderMermaid(self.chart["code"].string ?? self.chart["diagram"]["code"].str, width: width)
                     } else {
@@ -492,7 +526,9 @@ final class MDScene: FlippedView, MDBlock {
     }
 
     private func renderMermaid(_ code: String, width: CGFloat) async throws {
-        let r = try await Core.shared.call("render.mermaid", ["code": JSON(code), "theme": JSON(theme), "max_width": JSON(Double(max(200, width)))])
+        let t = theme
+        let r = try await Core.shared.call("render.mermaid", ["code": JSON(code), "theme": JSON(t), "max_width": JSON(Double(max(200, width)))])
+        renderedTheme = t
         sceneView.scene = Scene(r["scene"])
         status.stringValue = r["error"].isNull ? "" : r["error"]["message"].str
         onChange()
@@ -500,13 +536,15 @@ final class MDScene: FlippedView, MDBlock {
 
     private func renderChart(camera: JSON?) {
         let w = max(240, lastWidth > 0 ? lastWidth : 480)
-        var p: JSON = ["chart": chart, "width": JSON(Double(w)), "height": JSON(Double(min(380, max(220, w * 0.56)))), "theme": JSON(theme)]
-        if !state.isNull { p["state"] = state }
+        let t = theme
+        var p: JSON = ["chart": chart, "width": JSON(Double(w)), "height": JSON(Double(min(380, max(220, w * 0.56)))), "theme": JSON(t)]
+        if !state.arrayValue.isEmpty { p["state"] = state }
         if let c = camera { p["camera"] = c }
         Task { @MainActor [weak self] in
             do {
                 let r = try await Core.shared.call("render.chart", p)
                 guard let self else { return }
+                self.renderedTheme = t
                 self.sceneView.scene = Scene(r["scene"])
                 self.status.stringValue = ""
                 self.onChange()
@@ -514,18 +552,9 @@ final class MDScene: FlippedView, MDBlock {
         }
     }
 
-    /// 图例开关等：把动作原样带回下一次渲染请求的 state（核心不保存界面状态）。
+    /// 图例开关等：按点击顺序累积动作，原样作为下一次渲染请求的 state（核心依次重放，同一项点两次即恢复；§8.5）。
     private func act(_ a: JSON) {
-        var s = state.isObject ? state : [:]
-        var list = s["acts"].arrayValue
-        list.append(a)
-        s["acts"] = .array(list)
-        if a["kind"].str == "toggle_series", let i = a["index"].int {
-            var hidden = s["hidden_series"].arrayValue.compactMap { $0.int }
-            if let k = hidden.firstIndex(of: i) { hidden.remove(at: k) } else { hidden.append(i) }
-            s["hidden_series"] = JSON(hidden.map { JSON($0) })
-        }
-        state = s
+        state = .array(state.arrayValue + [a])
         if kind != "mermaid" && kind != "diagram" { renderChart(camera: nil) }
     }
 
@@ -546,7 +575,9 @@ final class MDScene: FlippedView, MDBlock {
             if !loaded { load(width: width) } else { renderChart(camera: nil) }
         }
         lastWidth = width
-        var h = sceneView.scene == nil ? Theme.s(60) : sceneView.height(forWidth: width)
+        // 还在加载时先占一块位置；取不到（缺失、出错）只留提示文字那一行
+        let loading = status.stringValue == tr("common.loading")
+        var h = sceneView.scene == nil ? (loading ? Theme.s(60) : 0) : sceneView.height(forWidth: width)
         if !status.stringValue.isEmpty { h += Theme.s(18) }
         if !caption.stringValue.isEmpty { h += Theme.s(18) }
         return ceil(h)
@@ -580,13 +611,35 @@ final class MDResultTable: FlippedView, MDBlock {
         self.caption = NSTextField.label(caption, font: Theme.smallFont, color: .secondaryLabelColor)
         super.init(frame: .zero)
         addSubview(grid); addSubview(self.caption); addSubview(status)
+        grid.hidesSelectionWhenInactive = true
         status.stringValue = tr("common.loading")
     }
     required init?(coder: NSCoder) { fatalError() }
 
     private func load() {
         loaded = true
-        guard let ctx = context else { return }
+        guard let ctx = context else {
+            status.stringValue = tr("agent.block.missing")
+            onChange()
+            return
+        }
+        if let snap = ctx.snapshot {
+            // 报告：表格数据来自保存时的快照 {title, columns, rows, total, truncated}
+            let t = snap["tables"][resultID]
+            if t.isObject {
+                let cols = t["columns"].arrayValue.map { c -> ResultColumn in c.isString ? ResultColumn(name: c.str) : ResultColumn(c) }
+                let rows = t["rows"].arrayValue.map { $0.arrayValue }
+                self.rows = rows.count
+                grid.setData(columns: cols, rows: rows)
+                let total = t["total"].int ?? rows.count
+                status.stringValue = total > rows.count ? tr("reports.firstRows", n: rows.count) : ""
+                if caption.stringValue.isEmpty { caption.stringValue = t["title"].str }
+            } else {
+                status.stringValue = tr("reports.missingTable")
+            }
+            onChange()
+            return
+        }
         Task { @MainActor [weak self] in
             guard let self else { return }
             do {

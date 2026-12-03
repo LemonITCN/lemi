@@ -74,6 +74,11 @@ final class ERDTab: TabController, NSTableViewDataSource, NSTableViewDelegate, N
         bar.add(png, svg)
         sceneView.onZoom = { [weak self] z in self?.zoomLabel.stringValue = "\(Int((z * 100).rounded()))%" }
         sceneView.onDragID = { [weak self] id, off, ended in self?.dragged(id, off, ended) }
+        // 深浅色切换：按新主题重新出图
+        Theme.changed.on(self) { [weak self] in
+            guard let self, self.sceneView.scene != nil else { return }
+            Task { await self.render(self.allTables.filter { self.selected.contains($0) }) }
+        }
 
         let main = vstack([bar, sceneView], spacing: 0)
         for x in main.arrangedSubviews { x.translatesAutoresizingMaskIntoConstraints = false; x.widthAnchor.constraint(equalTo: main.widthAnchor).isActive = true }
@@ -86,7 +91,8 @@ final class ERDTab: TabController, NSTableViewDataSource, NSTableViewDelegate, N
         Task { await loadList() }
     }
 
-    private var theme: String { Theme.isDark ? "dark" : "light" }
+    /// 按标签页所在的外观出图（与窗口一致，离屏自测时也对）。
+    private var theme: String { view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? "dark" : "light" }
 
     // MARK: 表清单
 
@@ -229,6 +235,8 @@ final class ERDTab: TabController, NSTableViewDataSource, NSTableViewDelegate, N
         do {
             let r = try await Core.shared.call("render.erd", erdParams(names))
             nodes = r["nodes"]
+            // 核心补齐了 from_y / to_y / nullable / label 的外键列表：拖动时原样交给 render.erd_edges
+            if r["fks"].isArray { fks = r["fks"].arrayValue }
             sceneView.offsets = [:]
             sceneView.edges = nil
             sceneView.scene = Scene(r["scene"])
@@ -286,7 +294,7 @@ final class ERDTab: TabController, NSTableViewDataSource, NSTableViewDelegate, N
             guard r == .OK, let url = p.url else { return }
             MainActor.assumeIsolated {
                 // 画到位图后由界面保存（核心不做栅格化，docs/desktop.md §8.5）
-                if let data = s.png(scale: 2, background: Theme.isDark ? .black : .white) { try? data.write(to: url, options: .atomic) }
+                if let data = s.png(scale: 2, background: self.theme == "dark" ? .black : .white) { try? data.write(to: url, options: .atomic) }
             }
         }
     }

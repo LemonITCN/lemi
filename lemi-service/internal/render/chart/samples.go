@@ -11,7 +11,8 @@ import (
 //go:embed testdata/pie-basic.json testdata/pie-donut.json testdata/pie-rose.json testdata/scatter-basic.json testdata/scatter-bubble.json
 //go:embed testdata/heatmap.json testdata/funnel.json testdata/radar.json testdata/sankey.json testdata/treemap.json testdata/sunburst.json
 //go:embed testdata/boxplot.json testdata/candlestick.json testdata/gauge.json testdata/bar3d.json testdata/scatter3d.json testdata/surface.json
-//go:embed testdata/bar-line-dual-axis.json testdata/dataset-encode.json
+//go:embed testdata/bar-line-dual-axis.json testdata/dataset-encode.json testdata/monitor-bytes.json testdata/latency-ms.json
+//go:embed testdata/percent-area.json testdata/formats.json
 var sampleFS embed.FS
 
 // Sample 是一个自测样例。
@@ -44,6 +45,10 @@ var sampleList = []struct{ file, title string }{
 	{"surface", "3D 曲面图"},
 	{"bar-line-dual-axis", "柱线混合（双 y 轴）"},
 	{"dataset-encode", "dataset + encode"},
+	{"monitor-bytes", "监控曲线（字节，按坐标轴提示）"},
+	{"latency-ms", "健康检查延迟曲线（毫秒）"},
+	{"percent-area", "使用率（百分比）"},
+	{"formats", "数值格式（紧凑数与模板）"},
 }
 
 // Samples 返回自测样例：19 种类型各至少一个（selftest.samples）。

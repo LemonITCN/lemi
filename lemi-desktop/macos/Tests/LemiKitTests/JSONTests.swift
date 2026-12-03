@@ -46,10 +46,10 @@ final class JSONTests: XCTestCase {
         XCTAssertEqual(m.changeCount, 3)
         let p = m.editsPayload().arrayValue
         XCTAssertEqual(p.map { $0["op"].str }, ["update", "insert", "delete"])
-        XCTAssertEqual(p[0]["set"][0][0].int, 1)
-        XCTAssertEqual(p[0]["set"][0][1].str, "y")
-        XCTAssertEqual(p[0]["orig"][1].str, "b")
-        XCTAssertEqual(p[2]["orig"].arrayValue.count, 2)
+        XCTAssertEqual(p[0]["set"]["1"].str, "y")
+        XCTAssertEqual(p[0]["row"][1].str, "b")
+        XCTAssertEqual(p[1]["values"].keys, [], "新行没改过的列用默认值，不写")
+        XCTAssertEqual(p[2]["row"].arrayValue.count, 2)
         m.undo()
         XCTAssertEqual(m.value(1, 1), "b")
     }

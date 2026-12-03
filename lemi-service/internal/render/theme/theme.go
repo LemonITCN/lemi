@@ -23,8 +23,10 @@ type Theme struct {
 	ProdBorder, EnvTest, EnvDev            string
 	HealthUp, HealthDown                   string
 	HealthPartial, HealthNone              string
+	SuccessSoft, DangerSoft, WarningSoft   string            // 状态的浅底色（徽标、提示条）
 	Syntax                                 map[string]string // 词法类型 → 颜色（§8.8）
 	Series                                 []string          // 图表系列色
+	Monitor                                []string          // 监控曲线与健康检查延迟曲线的主色、次色（网页版 --viz-1 / --viz-2）
 
 	Chart   ChartColors
 	Diagram DiagramColors
@@ -50,6 +52,8 @@ type ChartColors struct {
 	VisualHigh  string // visualMap 默认高值色
 	VisualMid   string
 	Unsupported string
+	Pointer     string // 提示指示线（tooltip.axisPointer type=line）
+	Shadow      string // 提示指示阴影（type=shadow）
 }
 
 // DiagramColors 是 Mermaid 图与 ER 图的颜色。
@@ -82,17 +86,19 @@ var light = Theme{
 	GridModified: "#cb912f2e", GridInserted: "#4483611f", GridDeleted: "#d44c471a", GridNull: "#9a9994",
 	ProdBorder: "#d44c47", EnvTest: "#c27c0e", EnvDev: "#2f8a5b",
 	HealthUp: "#3f9b6b", HealthDown: "#d9534f", HealthPartial: "#e0a33a", HealthNone: "#37352f1a",
+	SuccessSoft: "#2f8a5b1f", DangerSoft: "#d44c471a", WarningSoft: "#c27c0e21",
 	Syntax: map[string]string{
 		"keyword": "#1f5fbf", "function": "#7a3fb0", "type": "#0f7b8a", "ident": "#2b2b2a", "quoted_ident": "#8a5a0b",
 		"string": "#2a7a3b", "number": "#b0531a", "comment": "#8a8984", "operator": "#5d5c58", "punct": "#64635f",
 		"variable": "#8a5a0b", "field": "#0f7b8a", "command": "#1f5fbf", "error": "#d44c47",
 	},
-	Series: []string{"#5470c6", "#91cc75", "#fac858", "#ee6666", "#73c0de", "#3ba272", "#fc8452", "#9a60b4", "#ea7ccc"},
+	Series:  []string{"#5470c6", "#91cc75", "#fac858", "#ee6666", "#73c0de", "#3ba272", "#fc8452", "#9a60b4", "#ea7ccc"},
+	Monitor: []string{"#2a78d6", "#eb6834"},
 	Chart: ChartColors{
 		Title: "#464646", Subtext: "#6e7079", Text: "#464646", AxisLabel: "#6e7079", AxisLine: "#6e7079",
 		SplitLine: "#e0e6f1", SplitArea: "#fafafa", Legend: "#333333", LegendOff: "#cccccc",
 		TipBg: "#ffffff", TipText: "#666666", Border: "#ffffff", Gauge: "#e6ebf8", Zero: "#c9cbd4",
-		VisualLow: "#f6efa6", VisualMid: "#e9a25f", VisualHigh: "#bf444c", Unsupported: "#9a9994",
+		VisualLow: "#f6efa6", VisualMid: "#e9a25f", VisualHigh: "#bf444c", Unsupported: "#9a9994", Pointer: "#b9bec9", Shadow: "#d2dbee33",
 	},
 	Diagram: DiagramColors{
 		NodeFill: "#ececff", NodeStroke: "#9370db", NodeText: "#333333",
@@ -119,17 +125,19 @@ var dark = Theme{
 	GridModified: "#cb912f2e", GridInserted: "#4483611f", GridDeleted: "#d44c471a", GridNull: "#73726e",
 	ProdBorder: "#e66a64", EnvTest: "#e0a53a", EnvDev: "#4fb37f",
 	HealthUp: "#4fb37f", HealthDown: "#e66a64", HealthPartial: "#e0a53a", HealthNone: "#ffffff17",
+	SuccessSoft: "#4fb37f24", DangerSoft: "#e66a6424", WarningSoft: "#e0a53a24",
 	Syntax: map[string]string{
 		"keyword": "#7aa7f0", "function": "#c49ae8", "type": "#6ec5cf", "ident": "#e6e6e3", "quoted_ident": "#d9b56c",
 		"string": "#8ac78f", "number": "#e2a272", "comment": "#7c7b76", "operator": "#b0afab", "punct": "#a3a29e",
 		"variable": "#d9b56c", "field": "#6ec5cf", "command": "#7aa7f0", "error": "#e66a64",
 	},
-	Series: []string{"#4992ff", "#7cffb2", "#fddd60", "#ff6e76", "#58d9f9", "#05c091", "#ff8a45", "#8d48e3", "#dd79ff"},
+	Series:  []string{"#4992ff", "#7cffb2", "#fddd60", "#ff6e76", "#58d9f9", "#05c091", "#ff8a45", "#8d48e3", "#dd79ff"},
+	Monitor: []string{"#3987e5", "#d95926"},
 	Chart: ChartColors{
 		Title: "#eef1fa", Subtext: "#b9b8ce", Text: "#eef1fa", AxisLabel: "#b9b8ce", AxisLine: "#b9b8ce",
 		SplitLine: "#484753", SplitArea: "#ffffff08", Legend: "#b9b8ce", LegendOff: "#555555",
 		TipBg: "#2b2b2b", TipText: "#e6e6e3", Border: "#191919", Gauge: "#33334a", Zero: "#5a5a66",
-		VisualLow: "#4a3f8f", VisualMid: "#b4568f", VisualHigh: "#f2a65a", Unsupported: "#73726e",
+		VisualLow: "#4a3f8f", VisualMid: "#b4568f", VisualHigh: "#f2a65a", Unsupported: "#73726e", Pointer: "#6e7079", Shadow: "#ffffff14",
 	},
 	Diagram: DiagramColors{
 		NodeFill: "#1f2020", NodeStroke: "#81b1db", NodeText: "#e6e6e3",
@@ -156,6 +164,7 @@ func Get(name string, m *scene.Metrics) *Theme {
 	}
 	t.Syntax = copyMap(t.Syntax)
 	t.Series = append([]string(nil), t.Series...)
+	t.Monitor = append([]string(nil), t.Monitor...)
 	if m == nil {
 		m = scene.DefaultMetrics()
 	}
@@ -193,9 +202,12 @@ func (t *Theme) Palette() map[string]any {
 		"grid_modified": t.GridModified, "grid_inserted": t.GridInserted, "grid_deleted": t.GridDeleted, "grid_null": t.GridNull,
 		"prod_border": t.ProdBorder, "env_test": t.EnvTest, "env_dev": t.EnvDev,
 		"health.up": t.HealthUp, "health.down": t.HealthDown, "health.partial": t.HealthPartial, "health.none": t.HealthNone,
-		"chart.series": append([]string(nil), t.Series...),
-		"chart.axis":   t.Chart.AxisLine, "chart.grid": t.Chart.SplitLine, "chart.label": t.Chart.AxisLabel,
+		"success_soft": t.SuccessSoft, "danger_soft": t.DangerSoft, "warning_soft": t.WarningSoft,
+		"chart.series":  append([]string(nil), t.Series...),
+		"chart.monitor": append([]string(nil), t.Monitor...),
+		"chart.axis":    t.Chart.AxisLine, "chart.grid": t.Chart.SplitLine, "chart.label": t.Chart.AxisLabel,
 		"chart.tooltip_bg": t.Chart.TipBg, "chart.tooltip_text": t.Chart.TipText,
+		"chart.pointer": t.Chart.Pointer, "chart.pointer_shadow": t.Chart.Shadow,
 	}
 	for k, v := range t.Syntax {
 		p["syntax."+k] = v

@@ -1,8 +1,9 @@
 import AppKit
 
 /// 通用表单渲染器：驱动 Info.form、存储目标 kinds、通知渠道 kinds 的字段描述都用它（spec §6.1 FormField）。
-/// 字段类型 text / password / number / select / bool / textarea / file，show_if 条件显示，分组，「i」说明气泡。
+/// 字段类型 text / password / number / select / bool / textarea / list / file，show_if 条件显示，分组，「i」说明气泡。
 /// 左列标签右对齐、右列控件（Mac 偏好设置的标准排法）。
+/// 密钥字段只写不读：已设置时占位提示「留空则保持不变」；设了 clearText 时，可选密钥旁有「清除」，清除的键进 cleared（随请求的 clear 列表提交）。
 public final class FormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
     public let fields: [FormField]
     public private(set) var values: JSON
@@ -11,6 +12,12 @@ public final class FormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
     /// 自定义控件（例如 SQLite 文件选择）：返回 nil 用默认控件
     public var customControl: ((FormField) -> NSView?)?
     public var labelWidth: CGFloat = 150
+    /// 已设置的密钥字段的占位提示
+    public var keptText = tr("conn.secretKept")
+    /// 非空时可选密钥字段旁显示这个文字的「清除」按钮
+    public var clearText: String?
+    /// 用户清除了的已设置密钥（提交时放进 clear 列表）
+    public private(set) var cleared: [String] = []
 
     private let grid = NSGridView()
     private var controls: [String: NSView] = [:]
@@ -51,13 +58,18 @@ public final class FormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
                 l.alignment = .right
                 label = l
             }
-            var right: NSView = ctl
-            if !f.help.isEmpty {
-                let h = hstack([ctl, InfoButton(f.help)], spacing: 4)
-                right = h
+            var tail: [NSView] = []
+            if !f.help.isEmpty { tail.append(InfoButton(f.help)) }
+            if let ct = clearText, f.secret, !f.required, secretsSet.contains(f.key) {
+                let b = Button(title: ct) { [weak self] in self?.clearSecret(f) }
+                b.controlSize = .small
+                b.bezelStyle = .inline
+                b.identifier = .init("clear:" + f.key)
+                tail.append(b)
             }
+            let right: NSView = tail.isEmpty ? ctl : hstack([ctl] + tail, spacing: 4)
             let row = grid.addRow(with: [label, right])
-            if f.type == "textarea" { row.yPlacement = .top }
+            if ["textarea", "list", "privileges"].contains(f.type) { row.yPlacement = .top }
             rows[f.key] = row
         }
         if grid.numberOfColumns > 0 {
@@ -90,11 +102,11 @@ public final class FormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
             p.action = #selector(changed(_:))
             p.identifier = .init(f.key)
             return p
-        case "textarea":
+        case "textarea", "list":
             let tv = NSTextView()
             tv.isRichText = false
-            tv.font = Theme.mono(11.5)
-            tv.string = v.str
+            tv.font = f.type == "list" ? Theme.font : Theme.mono(11.5)
+            tv.string = f.type == "list" ? (v.isArray ? v.arrayValue.map { $0.str }.joined(separator: "\n") : v.str) : v.str
             tv.isAutomaticQuoteSubstitutionEnabled = false
             tv.isAutomaticSpellingCorrectionEnabled = false
             tv.textContainerInset = NSSize(width: 4, height: 4)
@@ -108,7 +120,7 @@ public final class FormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
             s.borderType = .bezelBorder
             s.translatesAutoresizingMaskIntoConstraints = false
             s.heightAnchor.constraint(equalToConstant: Theme.s(76)).isActive = true
-            if f.secret && secretsSet.contains(f.key) { tv.setAccessibilityPlaceholderValue(tr("conn.secretKept")) }
+            if f.secret && secretsSet.contains(f.key) { tv.setAccessibilityPlaceholderValue(keptText) }
             return s
         case "file":
             let tf = NSTextField.input(v.str, placeholder: f.placeholder)
@@ -133,7 +145,7 @@ public final class FormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
             return hstack([tf, btn], spacing: 6)
         default:
             let secure = f.type == "password" || f.secret
-            let tf = NSTextField.input(v.isNull ? "" : v.str, placeholder: f.secret && secretsSet.contains(f.key) ? tr("conn.secretKept") : f.placeholder, secure: secure)
+            let tf = NSTextField.input(v.isNull ? "" : v.str, placeholder: f.secret && secretsSet.contains(f.key) ? keptText : f.placeholder, secure: secure)
             tf.identifier = .init(f.key)
             tf.delegate = self
             if f.type == "number" { tf.alignment = .left }
@@ -153,14 +165,34 @@ public final class FormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
     public func controlTextDidChange(_ obj: Notification) {
         guard let tf = obj.object as? NSTextField, let key = tf.identifier?.rawValue else { return }
         values[key] = JSON(tf.stringValue)
+        if !tf.stringValue.isEmpty { cleared.removeAll { $0 == key } }
         refreshVisibility()
         onChange?(key)
     }
 
     public func textDidChange(_ notification: Notification) {
         guard let tv = notification.object as? NSTextView, let key = tv.identifier?.rawValue else { return }
-        values[key] = JSON(tv.string)
+        if fields.first(where: { $0.key == key })?.type == "list" {
+            // 一行一项（也认逗号、分号），去空白、去空项
+            let items = tv.string.components(separatedBy: CharacterSet(charactersIn: "\n,，;；")).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            values[key] = JSON(items.map { JSON($0) })
+        } else {
+            values[key] = JSON(tv.string)
+        }
+        if !tv.string.isEmpty { cleared.removeAll { $0 == key } }
         onChange?(key)
+    }
+
+    /// 清除一个已设置的密钥：清空输入、占位改回字段自己的，键记进 cleared
+    private func clearSecret(_ f: FormField) {
+        values[f.key] = .null
+        if !cleared.contains(f.key) { cleared.append(f.key) }
+        if let tf = controls[f.key] as? NSTextField { tf.stringValue = ""; tf.placeholderString = f.placeholder }
+        if let s = controls[f.key] as? NSScrollView, let tv = s.documentView as? NSTextView { tv.string = ""; tv.setAccessibilityPlaceholderValue(f.placeholder) }
+        if let row = rows[f.key], row.numberOfCells > 1 {
+            for v in (row.cell(at: 1).contentView?.subviews ?? []) where v.identifier?.rawValue == "clear:" + f.key { v.isHidden = true }
+        }
+        onChange?(f.key)
     }
 
     private func visible(_ f: FormField) -> Bool {
@@ -213,8 +245,10 @@ public final class FormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
     /// 必填项检查：返回第一个没填的字段名。
     public func missingRequired() -> String? {
         for f in fields where f.required && visible(f) {
-            if f.secret && secretsSet.contains(f.key) { continue }
-            if values[f.key].str.trimmingCharacters(in: .whitespaces).isEmpty && f.type != "bool" { return f.label }
+            if f.secret && secretsSet.contains(f.key) && !cleared.contains(f.key) { continue }
+            let v = values[f.key]
+            if f.type == "list" { if v.arrayValue.isEmpty && v.str.isEmpty { return f.label } else { continue } }
+            if v.str.trimmingCharacters(in: .whitespaces).isEmpty && f.type != "bool" { return f.label }
         }
         return nil
     }
