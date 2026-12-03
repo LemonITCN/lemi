@@ -8,7 +8,7 @@
 #   搜索库      容器起 Elasticsearch 8（开 / 关安全）、9、7.17 与 OpenSearch 2，跑 ES 驱动、自研导出导入与备份的集成测试
 #   文档库      服务容器起 MongoDB 6 / 7 / 8（单机带认证，另起单节点副本集），跑驱动、经 HTTP 的端到端、自研导出器、
 #               与官方 mongodump / mongorestore 交叉、备份还原与校验的集成测试
-#   键值库      容器起 Redis 6 / 7 / 8、Valkey 8（带口令）、3 主集群、主节点 + 哨兵，跑驱动、经 HTTP 的端到端、DUMP 解码、
+#   键值库      容器起 Redis 6 / 7 / 8、Valkey 8、加载 RedisJSON 的 Redis 7.4（都带口令）、3 主集群、主节点 + 哨兵，跑驱动、经 HTTP 的端到端、DUMP 解码、
 #               两种备份格式往返、跨版本按类型重建、还原校验的集成测试
 #   交叉编译    linux-amd64/arm64、darwin-arm64/amd64、windows-amd64/arm64（CGO 关闭，内嵌前端）
 #   macOS       用固定证书签名并自测（没有证书时临时签名）
@@ -430,7 +430,7 @@ jobs:
         run: docker rm -f -v lemi-mongo-rs >/dev/null 2>&1 || true
 
   redis-test:
-    name: Redis 集成测试（Redis 6 / 7 / 8、Valkey 8、集群、哨兵）
+    name: Redis 集成测试（Redis 6 / 7 / 8、Valkey 8、Redis 7 + RedisJSON、集群、哨兵）
     runs-on: ubuntu-24.04
     env:
       # 临时容器的口令按运行号生成，不写死在仓库里
@@ -448,7 +448,7 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           check-latest: true
           cache-dependency-path: lemi-service/go.sum
-      - name: 启动测试容器（单机 Redis 6 / 7 / 8 与 Valkey 8，一个容器里的 3 主集群，主节点 + 哨兵）
+      - name: 启动测试容器（单机 Redis 6 / 7 / 8、Valkey 8 与 redis-stack 7.4，一个容器里的 3 主集群，主节点 + 哨兵）
         run: |
           internal/driver/redis/testdata/docker-redis.sh up > "$RUNNER_TEMP/redis-env.sh"
           # 脚本最后打印 export NAME='值'，转成后续步骤的环境变量

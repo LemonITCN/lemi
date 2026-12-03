@@ -313,13 +313,14 @@ function addEntryRow() { entryModal.value?.rows.push({ a: '', b: '' }) }
 async function doAddEntry() {
   const m = entryModal.value
   if (!m) return
-  const fields: Record<string, string> = {}
+  // [[字段, 值], …]：按填写的顺序写入（JS 对象会把整数样的字段名排到前面），同名字段也都保留
+  const fields: [string, string][] = []
   for (const r of m.rows) {
     if (r.a === '' && r.b === '') continue
     if (r.a === '') { toast.error(t('redis.newKey.needField')); return }
-    fields[r.a] = r.b
+    fields.push([r.a, r.b])
   }
-  if (!Object.keys(fields).length) { toast.error(t('redis.newKey.needValue')); return }
+  if (!fields.length) { toast.error(t('redis.newKey.needValue')); return }
   if (await apply([{ op: 'xadd', args: { id: m.id.trim() || '*', fields } }])) entryModal.value = null
 }
 

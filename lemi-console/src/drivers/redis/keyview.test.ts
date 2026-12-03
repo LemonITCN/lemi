@@ -74,6 +74,8 @@ describe('新建键的值', () => {
   it('按类型组装', () => {
     expect(newKeyValue('string', { ...base, text: ' hi ' })).toBe(' hi ')
     expect(JSON.parse(newKeyValue('hash', { ...base, pairs: [{ a: 'name', b: 'alice' }, { a: '', b: '' }] }))).toEqual({ name: 'alice' })
+    // 字段按填写的顺序（整数样的字段名也不提前）
+    expect(newKeyValue('stream', { ...base, pairs: [{ a: 'zeta', b: '1' }, { a: '10', b: 'x' }, { a: '2', b: '"y"' }] })).toBe('{"zeta":"1","10":"x","2":"\\"y\\""}')
     expect(JSON.parse(newKeyValue('zset', { ...base, pairs: [{ a: 'm', b: ' 2.5 ' }] }))).toEqual({ m: 2.5 })
     expect(JSON.parse(newKeyValue('list', { ...base, lines: 'a\r\nb\n\nc' }))).toEqual(['a', 'b', 'c'])
     expect(newKeyValue('ReJSON-RL', { ...base, text: ' {"a": 1} ' })).toBe('{"a": 1}')
