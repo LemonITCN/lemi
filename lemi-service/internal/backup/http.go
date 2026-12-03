@@ -60,9 +60,14 @@ func (s *Service) Routes(srv *web.Server, r chi.Router) {
 	})
 	r.Route("/admin/dumptools", func(r chi.Router) {
 		r.Get("/", h(s.hToolsStatus))
+		// 旧路由：mysql 族
 		r.Put("/custom", h(s.hToolsCustom))
 		r.Post("/{version}/install", h(s.hToolsInstall))
 		r.Delete("/{version}", h(s.hToolsRemove))
+		// 按工具族：mysql、postgres、mongo
+		r.Put("/{family}/custom", h(s.hFamilyCustom))
+		r.Post("/{family}/{version}/install", h(s.hToolsInstall))
+		r.Delete("/{family}/{version}", h(s.hToolsRemove))
 	})
 }
 
@@ -110,14 +115,25 @@ func (s *Service) hSettingsPut(srv *web.Server, w http.ResponseWriter, r *http.R
 	if _, err := srv.RequireWS(r, wsOf(r), accounts.WSAdmin); err != nil {
 		return err
 	}
-	var in WSSettings
-	if err := web.ReadJSON(r, &in); err != nil {
+	// 部分更新：没给的字段保持原值，verify_connections 按驱动逐项合并，显式 null 或空串才清除
+	var body map[string]json.RawMessage
+	if err := web.ReadJSON(r, &body); err != nil {
 		return err
 	}
-	if err := s.SetWSSettings(r.Context(), wsOf(r), in); err != nil {
+	p, err := ParseWSSettingsPatch(body)
+	if err != nil {
 		return err
 	}
-	srv.AuditR(r, audit.Entry{Action: "backup.settings_update", WorkspaceID: wsOf(r)}, in)
+	if err := s.PatchWSSettings(r.Context(), wsOf(r), p); err != nil {
+		return err
+	}
+	detail := map[string]any{}
+	for _, k := range []string{"verify_connection_id", "verify_connections"} {
+		if raw, ok := body[k]; ok {
+			detail[k] = raw
+		}
+	}
+	srv.AuditR(r, audit.Entry{Action: "backup.settings_update", WorkspaceID: wsOf(r)}, detail)
 	return web.OK(w, s.GetWSSettings(r.Context(), wsOf(r)))
 }
 
@@ -765,15 +781,36 @@ func (s *Service) hTaskCancel(srv *web.Server, w http.ResponseWriter, r *http.Re
 	return web.OK(w, map[string]any{"ok": true})
 }
 
-// ---------------- mysqldump 工具（实例管理员） ----------------
+// ---------------- 客户端工具（实例管理员，按工具族：mysql、postgres、mongo） ----------------
 
+// customToolsKey mysql 族的自定义路径（旧设置键，{mysqldump_path, mysql_path}）；其他族见 familyCustomKey。
 const customToolsKey = "dumptools.custom"
 
-// CustomTools 读管理员指定的客户端路径。
+// familyCustomKey 其他工具族的自定义路径设置键（程序名 → 绝对路径）。
+func familyCustomKey(family string) string { return customToolsKey + "." + family }
+
+// CustomTools 读管理员指定的 mysql 客户端路径。
 func (s *Service) CustomTools() dumptools.Custom {
 	var c dumptools.Custom
 	_, _ = s.Settings.GetJSON(context.Background(), customToolsKey, &c)
 	return c
+}
+
+// FamilyCustomTools 读管理员为一族指定的程序路径（程序名 → 绝对路径；没有指定返回 nil）。mysql 族由旧设置换算。
+func (s *Service) FamilyCustomTools(family string) map[string]string {
+	if family == "mysql" {
+		c := s.CustomTools()
+		if c.Mysqldump == "" && c.Mysql == "" {
+			return nil
+		}
+		return map[string]string{"mysqldump": c.Mysqldump, "mysql": c.Mysql}
+	}
+	var m map[string]string
+	_, _ = s.Settings.GetJSON(context.Background(), familyCustomKey(family), &m)
+	if len(m) == 0 {
+		return nil
+	}
+	return m
 }
 
 func requireInstanceAdmin(r *http.Request) error {
@@ -783,39 +820,109 @@ func requireInstanceAdmin(r *http.Request) error {
 	return nil
 }
 
-func (s *Service) hToolsStatus(srv *web.Server, w http.ResponseWriter, r *http.Request) error {
+// toolsReady 要求实例管理员，且配置了工具管理。
+func (s *Service) toolsReady(r *http.Request) error {
 	if err := requireInstanceAdmin(r); err != nil {
 		return err
 	}
 	if s.Tools == nil {
-		return apperr.Bad("mysqldump 管理不可用")
+		return apperr.Bad("客户端工具管理不可用")
 	}
-	platform, perr, list := s.Tools.Status()
-	out := map[string]any{"platform": platform, "versions": list, "custom": s.CustomTools(), "base_url": s.Tools.BaseURL}
+	return nil
+}
+
+// familyOf 路径里的工具族；旧路由（没有 {family}）为 mysql。
+func familyOf(r *http.Request) (*dumptools.Family, error) {
+	id := chi.URLParam(r, "family")
+	if id == "" {
+		id = "mysql"
+	}
+	f, ok := dumptools.FamilyByID(id)
+	if !ok {
+		return nil, apperr.NotFound("工具族")
+	}
+	return f, nil
+}
+
+// customVersion 校验管理员指定的程序（运行 --version），返回版本；全部为空返回空串。
+func customVersion(ctx context.Context, family string, programs map[string]string) (string, error) {
+	if family == "mysql" {
+		t, err := dumptools.CustomTool(ctx, dumptools.Custom{Mysqldump: programs["mysqldump"], Mysql: programs["mysql"]})
+		if err != nil || t == nil {
+			return "", err
+		}
+		return t.Version, nil
+	}
+	t, err := dumptools.CustomFamilyTool(ctx, family, programs)
+	if err != nil || t == nil {
+		return "", err
+	}
+	return t.Version, nil
+}
+
+// familyStatus 一族的状态 {id, name, programs, platform, platform_error?, versions, custom?, custom_version?, custom_error?}。
+func (s *Service) familyStatus(ctx context.Context, f *dumptools.Family) map[string]any {
+	var (
+		platform string
+		perr     error
+		list     []dumptools.VersionStatus
+	)
+	if f.ID == "mysql" {
+		platform, perr, list = s.Tools.Status()
+	} else {
+		platform, perr, list = s.Tools.StatusFamily(f.ID)
+	}
 	if list == nil {
-		out["versions"] = []dumptools.VersionStatus{}
+		list = []dumptools.VersionStatus{}
 	}
+	out := map[string]any{"id": f.ID, "name": f.Name, "programs": f.Programs, "platform": platform, "versions": list}
 	if perr != nil {
 		out["platform_error"] = perr.Error()
 	}
-	if c := s.CustomTools(); c.Mysqldump != "" {
-		if t, err := dumptools.CustomTool(r.Context(), c); err != nil {
+	if c := s.FamilyCustomTools(f.ID); c != nil {
+		out["custom"] = c
+		if v, err := customVersion(ctx, f.ID, c); err != nil {
 			out["custom_error"] = err.Error()
-		} else {
-			out["custom_version"] = t.Version
+		} else if v != "" {
+			out["custom_version"] = v
 		}
 	}
+	return out
+}
+
+// hToolsStatus 全部工具族的版本与安装情况 {families:[...], base_url}；另带 mysql 族的旧字段（platform、platform_error、
+// versions、custom{mysqldump_path,mysql_path}、custom_version、custom_error），兼容旧版网页与原生客户端。
+func (s *Service) hToolsStatus(srv *web.Server, w http.ResponseWriter, r *http.Request) error {
+	if err := s.toolsReady(r); err != nil {
+		return err
+	}
+	fams := []map[string]any{}
+	out := map[string]any{"base_url": s.Tools.BaseURL, "custom": s.CustomTools()}
+	for _, f := range dumptools.Families() {
+		st := s.familyStatus(r.Context(), f)
+		if f.ID == "mysql" {
+			for _, k := range []string{"platform", "platform_error", "versions", "custom_version", "custom_error"} {
+				if v, ok := st[k]; ok {
+					out[k] = v
+				}
+			}
+		}
+		fams = append(fams, st)
+	}
+	out["families"] = fams
 	return web.OK(w, out)
 }
 
+// hToolsInstall 下载安装一族的一个版本（旧路由 /{version}/install 为 mysql 族）。
 func (s *Service) hToolsInstall(srv *web.Server, w http.ResponseWriter, r *http.Request) error {
-	if err := requireInstanceAdmin(r); err != nil {
+	if err := s.toolsReady(r); err != nil {
 		return err
 	}
-	if s.Tools == nil {
-		return apperr.Bad("mysqldump 管理不可用")
+	f, err := familyOf(r)
+	if err != nil {
+		return err
 	}
-	v := s.Tools.Find(chi.URLParam(r, "version"))
+	v := s.Tools.Manifest.FindIn(f.ID, chi.URLParam(r, "version"))
 	if v == nil {
 		return apperr.NotFound("版本")
 	}
@@ -825,33 +932,50 @@ func (s *Service) hToolsInstall(srv *web.Server, w http.ResponseWriter, r *http.
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Minute)
 	defer cancel()
-	t, err := s.Tools.Install(ctx, v, platform, nil)
-	srv.AuditR(r, audit.Entry{Action: "dumptools.install", Target: v.Version, OK: err == nil, Error: errText(err)}, map[string]any{"platform": platform})
+	var res any
+	if f.ID == "mysql" {
+		var t *dumptools.Tool
+		t, err = s.Tools.Install(ctx, v, platform, nil)
+		res = t
+	} else {
+		var t *dumptools.FamilyTool
+		t, err = s.Tools.InstallFamily(ctx, f.ID, v, platform, nil)
+		res = t
+	}
+	srv.AuditR(r, audit.Entry{Action: "dumptools.install", Target: v.Version, OK: err == nil, Error: errText(err)}, map[string]any{"family": f.ID, "platform": platform})
 	if err != nil {
 		return apperr.Wrap("install_failed", err)
 	}
-	return web.OK(w, t)
+	return web.OK(w, res)
 }
 
+// hToolsRemove 删除一族已下载的一个版本（旧路由 /{version} 为 mysql 族；镜像预装的不受影响）。
 func (s *Service) hToolsRemove(srv *web.Server, w http.ResponseWriter, r *http.Request) error {
-	if err := requireInstanceAdmin(r); err != nil {
+	if err := s.toolsReady(r); err != nil {
 		return err
 	}
-	if s.Tools == nil {
-		return apperr.Bad("mysqldump 管理不可用")
+	f, err := familyOf(r)
+	if err != nil {
+		return err
 	}
 	v := chi.URLParam(r, "version")
-	if s.Tools.Find(v) == nil {
+	if s.Tools.Manifest.FindIn(f.ID, v) == nil {
 		return apperr.NotFound("版本")
 	}
-	if err := s.Tools.Remove(v); err != nil {
+	if f.ID == "mysql" {
+		err = s.Tools.Remove(v)
+	} else {
+		err = s.Tools.RemoveFamily(f.ID, v)
+	}
+	if err != nil {
 		return err
 	}
-	srv.AuditR(r, audit.Entry{Action: "dumptools.remove", Target: v}, nil)
+	srv.AuditR(r, audit.Entry{Action: "dumptools.remove", Target: v}, map[string]any{"family": f.ID})
 	return web.OK(w, map[string]any{"ok": true})
 }
 
-// hToolsCustom 指定服务器上已安装的 mysqldump/mysql（会被执行，所以只限实例管理员并要求二次验证）。两项都为空表示取消。
+// hToolsCustom 指定服务器上已安装的 mysqldump/mysql（旧路由，等同 PUT /{family}/custom 的 mysql 族）。
+// 会被执行，所以只限实例管理员并要求二次验证。两项都为空表示取消。
 func (s *Service) hToolsCustom(srv *web.Server, w http.ResponseWriter, r *http.Request) error {
 	if err := requireInstanceAdmin(r); err != nil {
 		return err
@@ -875,6 +999,56 @@ func (s *Service) hToolsCustom(srv *web.Server, w http.ResponseWriter, r *http.R
 	if err := s.Settings.SetJSON(r.Context(), customToolsKey, in); err != nil {
 		return err
 	}
-	srv.AuditR(r, audit.Entry{Action: "dumptools.custom"}, in)
+	srv.AuditR(r, audit.Entry{Action: "dumptools.custom", Target: "mysql"}, in)
 	return web.OK(w, map[string]any{"custom": in, "version": ver})
+}
+
+// hFamilyCustom 指定一族在服务器上已安装的程序 {程序名: 绝对路径}（这一族的程序要全部指定；全部为空或 null 表示取消）。
+// 保存前逐个运行 --version 确认；会被执行，所以只限实例管理员并要求二次验证。
+func (s *Service) hFamilyCustom(srv *web.Server, w http.ResponseWriter, r *http.Request) error {
+	if err := requireInstanceAdmin(r); err != nil {
+		return err
+	}
+	if err := srv.RequireReauth(r); err != nil {
+		return err
+	}
+	f, err := familyOf(r)
+	if err != nil {
+		return err
+	}
+	var in map[string]*string
+	if err := web.ReadJSON(r, &in); err != nil {
+		return err
+	}
+	known := map[string]bool{}
+	for _, p := range f.Programs {
+		known[p] = true
+	}
+	clean := map[string]string{}
+	for k, v := range in {
+		if !known[k] {
+			return apperr.Bad("%s 不是 %s 里的程序（应为 %s）", k, f.Name, strings.Join(f.Programs, "、"))
+		}
+		if v != nil {
+			if p := strings.TrimSpace(*v); p != "" {
+				clean[k] = p
+			}
+		}
+	}
+	var ver string
+	if len(clean) > 0 {
+		if ver, err = customVersion(r.Context(), f.ID, clean); err != nil {
+			return apperr.Bad("%s", err.Error())
+		}
+	}
+	if f.ID == "mysql" {
+		err = s.Settings.SetJSON(r.Context(), customToolsKey, dumptools.Custom{Mysqldump: clean["mysqldump"], Mysql: clean["mysql"]})
+	} else {
+		err = s.Settings.SetJSON(r.Context(), familyCustomKey(f.ID), clean)
+	}
+	if err != nil {
+		return err
+	}
+	srv.AuditR(r, audit.Entry{Action: "dumptools.custom", Target: f.ID}, clean)
+	return web.OK(w, map[string]any{"family": f.ID, "custom": clean, "version": ver})
 }

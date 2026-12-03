@@ -173,10 +173,10 @@
 | redis | 键：按模式导出为 Lemi 键包（每键 `DUMP` 序列化值 + TTL + 类型，NDJSON）、导出为命令文本（可读，`SET`/`HSET`…）、导入同格式（`RESTORE … REPLACE` 可选） | `lemi`（自研 DUMP/RESTORE，逐库 SCAN，带 TTL） | 还原到校验连接的空逻辑库（需在空间备份设置里指定 Redis 校验连接），比对键数与每键 `DUMP` 摘要 |
 | elasticsearch | 索引：NDJSON（`_source` + `_id`）、CSV（选字段）、导入（`_bulk`，批大小可调）；整体：自研导出（映射、设置、别名、模板 + 每索引 NDJSON，用 PIT + `search_after` 一致读取） | `lemi`（自研） | 还原到校验连接上的 `lemi_verify_<随机>_<索引>`，比对文档数与 `_id` 排序后的 `_source` 哈希 |
 
-- 官方工具分发沿用 spec §13 的做法并推广为「工具族」：`tools-mysql-*`（已有）、`tools-postgres-<主版本>`（从官方包提取 `pg_dump`、`pg_restore`、`psql` 与依赖库：Linux 取 PGDG 的 deb，macOS/Windows 取 EDB 二进制包）、`tools-mongo-<版本>`（官方 MongoDB Database Tools 归档，本身是静态 Go 程序）。清单 `internal/dumptools/manifest.json` 按工具族分节，下载校验 SHA-256，Docker 镜像预装。服务器主版本 → 客户端版本：PG 用不低于服务器主版本的 `pg_dump`（13–18 各一份，旧服务器用最老的可用版本）；Mongo Tools 一份通用。
+- 官方工具分发沿用 spec §13 的做法并推广为「工具族」（实例管理员在「设置 → 数据库工具」按族管理：下载、删除、指定服务器上已安装的程序，接口见 spec §23.2）：`tools-mysql-*`（已有）、`tools-postgres-<主版本>`（从官方包提取 `pg_dump`、`pg_restore`、`psql` 与依赖库：Linux 取 PGDG 的 deb，macOS/Windows 取 EDB 二进制包）、`tools-mongo-<版本>`（官方 MongoDB Database Tools 归档，本身是静态 Go 程序）。清单 `internal/dumptools/manifest.json` 按工具族分节，下载校验 SHA-256，Docker 镜像预装。服务器主版本 → 客户端版本：PG 用不低于服务器主版本的 `pg_dump`（13–18 各一份，旧服务器用最老的可用版本）；Mongo Tools 一份通用。
 - 自研导出器放在 `internal/sqldump`（PG，SQL 格式）与新的 `internal/datadump`（Mongo、Redis、ES 的包格式），与 MySQL 自研导出器一样要求逐字节/逐值往返一致，并有真实服务器测试（Docker：PostgreSQL 13–18、MongoDB 6/7/8、Redis 6/7/8 与 Valkey 8、Elasticsearch 7.17/8.x/9.x、OpenSearch 2.x）。
 - 备份文件命名、压缩、加密、存储目标、保留、通知与 spec §12 相同；扩展名：PG plain `.sql`、custom `.pgdump`，Mongo `mongodump` 归档 `.archive`、自研 `.lemimongo`，Redis `.lemiredis`，ES `.lemies`。扩展名、下载为原始格式的 Content-Type 由备份方式的 `MethodInfo` 声明（§12.10）。
-- 还原校验连接：空间备份设置 `GET/PUT /workspaces/{ws}/backups/settings` 新增 `verify_connections: {驱动 ID: 连接 ID}`（MySQL 仍用 `verify_connection_id`）；必须是本空间同类型、非只读的连接，且该驱动的 Kit 声明需要校验连接。`GET /backups/methods` 另返回 `select_databases`（计划能否选库）与 `verify_connection`（校验是否需要校验连接）。
+- 还原校验连接：空间备份设置 `GET/PUT /workspaces/{ws}/backups/settings` 新增 `verify_connections: {驱动 ID: 连接 ID}`（MySQL 仍用 `verify_connection_id`）；必须是本空间同类型、非只读的连接，且该驱动的 Kit 声明需要校验连接。PUT 是部分更新（spec §23.1）：没给的字段保持原值，`verify_connections` 按驱动逐项合并，显式 null 或空串才清除；客户端改一个驱动时只发这一项，例如 `{verify_connections: {postgres: "<连接 ID>"}}`，清除发 `{verify_connections: {postgres: null}}`。`GET /backups/methods` 另返回 `select_databases`（计划能否选库）与 `verify_connection`（校验是否需要校验连接），每个方式另有 `ext`（产出文件扩展名）与 `restore_methods`（能用的还原方式 `{id, name, name_en, available, reason?}`，按优先顺序）。
 - 导入导出接口（`POST /export`、`/import/preview`、`/import/run`）都接受 `catalog`；导出请求的查询文本字段为 `text`（`sql` 兼容）、文档库另有 `projection`；格式新增 `ndjson`（所有驱动）；非关系库不能导出 SQL INSERT。导入预览对非关系库另接受 `.json`（文档数组）、`.ndjson` / `.jsonl`，返回 `{import_id, format, docs, fields, sample: []}`，执行时 JSON 不需要列映射；文档库一般不能整体回滚，失败时报告已导入的数量。
 
 ## 9. AI 与 MCP
@@ -438,8 +438,11 @@ type Restorer interface {
     Available(ctx context.Context, env *Env) (bool, string)
     Restore(ctx context.Context, env *RestoreEnv, src io.Reader) (map[string]any, error)
 }
+type RestorerNamer interface { Name() (zh, en string) }      // 可选：还原方式的显示名（/backups/methods 的 restore_methods）
 type PlanChecker interface { CheckPlan(env *Env) error }      // 可选：保存计划时检查（例如本平台根本没有客户端工具）
 ```
+
+- `GET /backups/methods` 由 Kit 推出（spec §23.1）：每个方式的 `ext` 取 `MethodInfo.Ext`（没声明时 .sql），`restore_methods` 取 `Restorers()`（顺序、ID、在本平台是否可用与原因），名称取还原方式的 `Name()`；没实现 `RestorerNamer` 时 lemi 为「Lemi 自研导入器 / Lemi importer」，其他用 ID。新驱动的还原方式请实现 `Name()`。
 
 - 引擎负责计划与调度、同一连接同时只跑一个任务、压缩、加密、同时写多个存储目标、SHA-256、清单文件、保留策略、通知、审计、下载（`raw` 原样，`sql` 解密解压后按 `PlainContentType` 输出）、取消与超时。方式只负责产出与消费**原始数据流**：`Backup` 往 `w` 写，`Restore` / `Verify` 从 `src` 读（已解密解压）。
 - 没有方式标记 `Default` 时，第一个可用的方式为默认。
@@ -447,7 +450,7 @@ type PlanChecker interface { CheckPlan(env *Env) error }      // 可选：保存
 - `Produced{Tool, Databases []sqldump.DBManifest, HashAlgorithm, Warnings}`：`Databases` 是每个库的对象清单与每张表（集合、索引、逻辑库）的行数与内容哈希，还原校验按它比对。
 - `Verify`：需要校验连接的驱动还原到 `env.Target` 上的临时对象（`lemi_verify_<随机>`，Redis 用空逻辑库），逐表比对行数与哈希，**结束时一定清理**（即使 ctx 已取消），清理结果写进 `res.TempDBDropped` / `TempDropErrors`，不一致写进 `res.Mismatches`。
 - 文件名：`<连接名>-<库名|multi|all|main>-<UTC 时间><Ext>[.zst|.gz][.lemienc]`。
-- 客户端工具族（`internal/dumptools`）：`ResolveFamily(ctx, family, product, serverVersion, autoInstall, progress)` 返回 `*FamilyTool{Family, Version, Dir, Programs}`（`Program(name)` 取路径）；另有 `AvailableFamily`、`InstallFamily`、`InstalledFamily`、`StatusFamily`、`RemoveFamily`。清单 `manifest.json` 的 `families.<族>.versions`（格式同顶层的 mysql 族），安装到 `<数据目录>/tools/<族>-<版本>/<平台>/`，Docker 预装在 `$LEMI_TOOLS_PREINSTALLED/<族>-<版本>/<平台>/`。postgres 族默认按「主版本不低于服务器的最老客户端」选（`PickMinAtLeastMajor`），mongo 族取最新。口令只经临时选项文件（0600，用完删除）传给工具，不进命令行与环境变量。实例管理员的工具管理接口（`/admin/dumptools`）目前只管 mysql 族，其他族的管理页由对应驱动负责人补。
+- 客户端工具族（`internal/dumptools`）：`ResolveFamily(ctx, family, product, serverVersion, autoInstall, progress)` 返回 `*FamilyTool{Family, Version, Dir, Programs}`（`Program(name)` 取路径）；另有 `AvailableFamily`、`InstallFamily`、`InstalledFamily`、`StatusFamily`、`RemoveFamily`。清单 `manifest.json` 的 `families.<族>.versions`（格式同顶层的 mysql 族），安装到 `<数据目录>/tools/<族>-<版本>/<平台>/`，Docker 预装在 `$LEMI_TOOLS_PREINSTALLED/<族>-<版本>/<平台>/`。postgres 族默认按「主版本不低于服务器的最老客户端」选（`PickMinAtLeastMajor`），mongo 族取最新。口令只经临时选项文件（0600，用完删除）传给工具，不进命令行与环境变量。实例管理员的工具管理接口（`/admin/dumptools`，spec §23.2）按族管理全部工具族：状态分节（`dumptools.Families()` 的顺序）、按族下载删除、按族指定服务器上已安装的程序。指定的程序经 `Manager.FamilyCustom`（mysql 族仍是 `Manager.Custom`）交给 `ResolveFamily` / `AvailableFamily` 优先使用，`FamilyTool.Source` 为 `custom`，`Manager.HasCustom(族)` 判断是否指定（指定了就别再按清单选版本）；`Family.Detect(ctx, 程序名, 路径)` 读取并确认指定程序的版本（postgres 要求输出里有 `(PostgreSQL)`，mongo 要求「<程序名> version: x.y.z」，没设时取 `--version` 输出里的第一个版本号）。
 
 ### 12.11 错误约定
 

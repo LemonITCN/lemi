@@ -25,7 +25,7 @@ import (
 const PGMinMajor = 13
 
 func init() {
-	RegisterFamily(&Family{ID: "postgres", Name: "pg_dump", Programs: []string{"pg_dump", "pg_restore", "psql"}, Pick: PickPG, Verify: verifyPG})
+	RegisterFamily(&Family{ID: "postgres", Name: "pg_dump", Programs: []string{"pg_dump", "pg_restore", "psql"}, Pick: PickPG, Verify: verifyPG, Detect: detectPG})
 }
 
 // PGServerMajor 由 server_version_num（例如 160004）取主版本；9.x 及更早返回 9（按最老的客户端处理）。

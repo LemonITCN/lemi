@@ -56,10 +56,12 @@ type Manager struct {
 	Manifest *Manifest
 	// Preinstalled 只读的预装目录（Docker 镜像里的 /opt/lemi/tools），布局与 Dir 相同：<目录>/mysql-<版本>/<平台>/bin/…
 	Preinstalled string
-	// Custom 返回管理员指定的客户端路径（可为 nil）。
+	// Custom 返回管理员指定的 mysql 客户端路径（可为 nil）。
 	Custom func() Custom
-	mu     sync.Mutex
-	locks  map[string]*sync.Mutex
+	// FamilyCustom 返回管理员为其他工具族指定的程序路径（程序名 → 绝对路径；可为 nil，mysql 族用 Custom）。
+	FamilyCustom func(family string) map[string]string
+	mu           sync.Mutex
+	locks        map[string]*sync.Mutex
 }
 
 // NewManager 创建管理器。
@@ -207,14 +209,14 @@ func (m *Manager) download(ctx context.Context, tag string, f File, dst string, 
 	}
 	resp, err := cl.Do(req)
 	if err != nil {
-		return fmt.Errorf("下载 mysqldump 工具包失败：%w", err)
+		return fmt.Errorf("下载客户端工具包失败：%w", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
-		return fmt.Errorf("下载 mysqldump 工具包失败：%s 返回 HTTP %d", url, resp.StatusCode)
+		return fmt.Errorf("下载客户端工具包失败：%s 返回 HTTP %d", url, resp.StatusCode)
 	}
 	if resp.ContentLength > MaxDownload {
-		return errors.New("mysqldump 工具包超过大小上限")
+		return errors.New("客户端工具包超过大小上限")
 	}
 	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
 	if err != nil {
@@ -230,7 +232,7 @@ func (m *Manager) download(ctx context.Context, tag string, f File, dst string, 
 			done += int64(n)
 			if done > MaxDownload {
 				out.Close()
-				return errors.New("mysqldump 工具包超过大小上限")
+				return errors.New("客户端工具包超过大小上限")
 			}
 			h.Write(buf[:n])
 			if _, err := out.Write(buf[:n]); err != nil {
@@ -246,14 +248,14 @@ func (m *Manager) download(ctx context.Context, tag string, f File, dst string, 
 		}
 		if rerr != nil {
 			out.Close()
-			return fmt.Errorf("下载 mysqldump 工具包中断：%w", rerr)
+			return fmt.Errorf("下载客户端工具包中断：%w", rerr)
 		}
 	}
 	if err := out.Close(); err != nil {
 		return err
 	}
 	if got := hex.EncodeToString(h.Sum(nil)); !strings.EqualFold(got, f.SHA256) {
-		return fmt.Errorf("mysqldump 工具包校验失败：SHA-256 应为 %s，实际 %s（文件可能被篡改或下载不完整，已删除）", f.SHA256, got)
+		return fmt.Errorf("客户端工具包校验失败：SHA-256 应为 %s，实际 %s（文件可能被篡改或下载不完整，已删除）", f.SHA256, got)
 	}
 	return nil
 }
