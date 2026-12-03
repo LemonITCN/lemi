@@ -138,7 +138,7 @@ internal sealed class SettingsWindow : Dialog
             return b;
         }
         IEnumerable<Page> Of(string group) => Pages.Where(p => p.Group == group && Visible(p)).OrderBy(p => p.Order);
-        Group(L.T("win.settings.client"));
+        Group(L.T("client.prefs.group_client"));
         foreach (var p in Of("client")) col.Children.Add(Item(p));
         Group(L.T("client.settings.servers"));
         var servers = AppState.Servers.Where(s => s.Connected).ToList();
@@ -273,7 +273,7 @@ internal sealed class SettingsWindow : Dialog
         {
             var last = Updates.Last;
             var col = K.Col(8);
-            var check = K.Button(L.T("menu.check_update").TrimEnd('…', '.'), () => Ui.Run(() => Updates.Check(true)), "refresh");
+            var check = K.Button(L.T("client.update.check"), () => Ui.Run(() => Updates.Check(true)), "refresh");
             check.IsEnabled = !Updates.Checking && !Updates.Downloading;
             var head = K.Row(8, K.Semi(L.T("client.update.current", "version", AppInfo.Version), 12.5), K.Spacer(), Updates.Checking ? K.Row(6, K.Spin(12), K.Muted(L.T("client.update.checking"))) : null, check);
             col.Children.Add(head);

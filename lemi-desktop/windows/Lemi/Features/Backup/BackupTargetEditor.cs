@@ -321,7 +321,7 @@ internal sealed class BackupTargetEditor : Dialog
 }
 
 /// <summary>
-/// 百度网盘设备码授权（网页版 BaiduAuth.vue）：取设备码 → 显示二维码（授权页地址）与用户码 → 按间隔轮询（太快时加 5 秒），
+/// 百度网盘设备码授权（网页版 BaiduAuth.vue）：取设备码 → 显示二维码（授权页地址，由核心 qr.encode 编码）与用户码 → 按间隔轮询（太快时加 5 秒），
 /// 授权后令牌由服务端加密写回目标配置；过期后可以重新获取。
 /// </summary>
 internal sealed class BackupBaiduAuth : Border
@@ -331,6 +331,8 @@ internal sealed class BackupBaiduAuth : Border
     private readonly Action onDone;
     private string state;
     private JObj? dev;
+    /// <summary>授权页地址的二维码（核心 qr.encode 的 {size, bits}，格式同两步验证的二维码）；编码失败时为 null，只显示链接与用户码</summary>
+    private JObj? qr;
     private string error = "";
     private bool busy;
     private int interval = 5;
@@ -368,7 +370,6 @@ internal sealed class BackupBaiduAuth : Border
         {
             var url = dev.Str("verification_url");
             var userCode = dev.Str("user_code");
-            var qr = BackupQr.Encode(url);
             // 二维码必须黑白分明：深色主题下也放在白底上
             var qrBox = qr == null ? null : new Border { Background = System.Windows.Media.Brushes.White, Padding = new Thickness(4), CornerRadius = new CornerRadius(4), Child = ServerDialogs.QrImage(qr, 168), VerticalAlignment = VerticalAlignment.Top };
             var link = new Btn { NormalKey = null, HoverKey = null, PressedKey = null, Child = K.Text(url, 12, TK.Accent, mono: true, wrap: true), HorizontalAlignment = HorizontalAlignment.Left };
@@ -397,6 +398,7 @@ internal sealed class BackupBaiduAuth : Border
         try
         {
             dev = await Core.Post(data.Server, data.P($"/targets/{targetId}/baidu/device"));
+            qr = await QrOf(dev.Str("verification_url"));
             interval = Math.Max(5, dev.Int("interval", 5));
             deadline = DateTime.UtcNow.AddSeconds(dev.Int("expires_in", 300) > 0 ? dev.Int("expires_in", 300) : 300);
             state = "waiting";
@@ -407,6 +409,25 @@ internal sealed class BackupBaiduAuth : Border
         {
             busy = false;
             view.Refresh();
+        }
+    }
+
+    /// <summary>
+    /// 授权页地址交给核心编码成二维码（qr.encode，docs/desktop.md §4.3）。编不出来（地址为空或太长、核心版本旧）时不影响授权：
+    /// 记日志，只显示链接与用户码
+    /// </summary>
+    private static async Task<JObj?> QrOf(string text)
+    {
+        if (text.Length == 0) return null;
+        try
+        {
+            var q = await Core.Obj("qr.encode", Json.O("text", text));
+            return q.Int("size") > 0 && q.Str("bits").Length > 0 ? q : null;
+        }
+        catch (Exception e)
+        {
+            Log.Error("授权页地址编码成二维码失败：" + e.Message);
+            return null;
         }
     }
 

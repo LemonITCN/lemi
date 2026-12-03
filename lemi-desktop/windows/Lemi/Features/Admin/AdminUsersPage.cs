@@ -32,8 +32,8 @@ internal sealed class AdminUsersPage : AdminPage
             var active = u.Str("status", "active") == "active";
             var role = K.Row(6,
                 u.Str("role") == "admin" ? K.Badge(L.T("settings.instanceAdmin"), TK.Accent, TK.AccentSoft) : K.Badge(L.T("settings.instanceUser")),
-                localOwner ? K.Badge(L.T("win.admin.localOwner")) : null,
-                localOwner ? K.Info(L.T("win.admin.localOwnerHelp")) : null,
+                localOwner ? K.Badge(L.T("client.admin.local_owner")) : null,
+                localOwner ? K.Info(L.T("client.admin.local_owner_help")) : null,
                 active ? null : K.Badge(L.T("common.disabled"), TK.Danger, TK.DangerSoft));
             var at = u.Num("last_login_at");
             var ip = u.Str("last_login_ip");

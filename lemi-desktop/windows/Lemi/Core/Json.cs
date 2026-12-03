@@ -108,6 +108,14 @@ internal static class Json
 
     public static JArr A<T>(IEnumerable<T> items) => new(items.Cast<object?>());
 
+    // 单个字符串 / 对象 / 数组也只算一个元素：没有这三个重载时它们会走上面的 IEnumerable 重载，
+    // 字符串被拆成一个个字符、对象被拆成键值对、数组被摊平一层
+    public static JArr A(string item) => new(new object?[] { item });
+
+    public static JArr A(JObj item) => new(new object?[] { item });
+
+    public static JArr A(JArr item) => new(new object?[] { item });
+
     /// <summary>把常见 .NET 值统一成 JSON 的六种值</summary>
     public static object? Normalize(object? v)
     {
@@ -345,7 +353,7 @@ internal static class Json
         p.SkipWs();
         var v = p.Value(0);
         p.SkipWs();
-        if (p.Pos != s.Length) throw new FormatException("JSON 末尾有多余内容");
+        if (p.Pos != s.Length) throw new JsonFormatException(p.Pos, "trailing");
         return v;
     }
 
@@ -381,12 +389,12 @@ internal static class Json
             }
         }
 
-        private FormatException Err(string what) => new($"JSON 格式错误（位置 {Pos}）：{what}");
+        private JsonFormatException Err(string reason, string arg = "") => new(Pos, reason, arg);
 
         public object? Value(int depth)
         {
-            if (depth > 512) throw Err("嵌套过深");
-            if (Pos >= s.Length) throw Err("意外结束");
+            if (depth > 512) throw Err("depth");
+            if (Pos >= s.Length) throw Err("eof");
             var c = s[Pos];
             switch (c)
             {
@@ -398,13 +406,13 @@ internal static class Json
                 case 'n': Expect("null"); return null;
                 default:
                     if (c == '-' || (c >= '0' && c <= '9')) return Number();
-                    throw Err("无法识别的字符 " + c);
+                    throw Err("char", c.ToString());
             }
         }
 
         private void Expect(string word)
         {
-            if (string.CompareOrdinal(s, Pos, word, 0, word.Length) != 0) throw Err("应为 " + word);
+            if (string.CompareOrdinal(s, Pos, word, 0, word.Length) != 0) throw Err("expected", word);
             Pos += word.Length;
         }
 
@@ -421,19 +429,19 @@ internal static class Json
             while (true)
             {
                 SkipWs();
-                if (Pos >= s.Length || s[Pos] != '"') throw Err("应为键名");
+                if (Pos >= s.Length || s[Pos] != '"') throw Err("key");
                 var k = String();
                 SkipWs();
-                if (Pos >= s.Length || s[Pos] != ':') throw Err("应为冒号");
+                if (Pos >= s.Length || s[Pos] != ':') throw Err("colon");
                 Pos++;
                 SkipWs();
                 o[k] = Value(depth + 1);
                 SkipWs();
-                if (Pos >= s.Length) throw Err("对象未结束");
+                if (Pos >= s.Length) throw Err("object_end");
                 var c = s[Pos++];
                 if (c == ',') continue;
                 if (c == '}') return o;
-                throw Err("应为逗号或右花括号");
+                throw Err("comma_brace");
             }
         }
 
@@ -452,11 +460,11 @@ internal static class Json
                 SkipWs();
                 a.Add(Value(depth + 1));
                 SkipWs();
-                if (Pos >= s.Length) throw Err("数组未结束");
+                if (Pos >= s.Length) throw Err("array_end");
                 var c = s[Pos++];
                 if (c == ',') continue;
                 if (c == ']') return a;
-                throw Err("应为逗号或右方括号");
+                throw Err("comma_bracket");
             }
         }
 
@@ -501,14 +509,14 @@ internal static class Json
                     case 'r': sb.Append('\r'); break;
                     case 't': sb.Append('\t'); break;
                     case 'u':
-                        if (Pos + 4 > s.Length) throw Err("\\u 转义不完整");
+                        if (Pos + 4 > s.Length) throw Err("unicode");
                         sb.Append((char)int.Parse(s.Substring(Pos, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture));
                         Pos += 4;
                         break;
-                    default: throw Err("无效的转义 \\" + e);
+                    default: throw Err("escape", e.ToString());
                 }
             }
-            throw Err("字符串未结束");
+            throw Err("string_end");
         }
 
         private double Number()
@@ -521,8 +529,29 @@ internal static class Json
                 if ((c >= '0' && c <= '9') || c == '.' || c == 'e' || c == 'E' || c == '+' || c == '-') Pos++;
                 else break;
             }
-            if (!double.TryParse(s.Substring(start, Pos - start), NumberStyles.Float, CultureInfo.InvariantCulture, out var d)) throw Err("数字格式错误");
+            if (!double.TryParse(s.Substring(start, Pos - start), NumberStyles.Float, CultureInfo.InvariantCulture, out var d)) throw Err("number");
             return d;
         }
     }
+}
+
+/// <summary>
+/// JSON 解析错误：Position 是出错处的字符下标，Reason 是原因（文案键 win.json.err.&lt;原因&gt;）。消息按界面语言给出，
+/// 用到时才取文案（TryParse 丢掉的异常不取）；界面文案还没载入时（核心握手前）是键名
+/// </summary>
+internal sealed class JsonFormatException : FormatException
+{
+    public int Position { get; }
+    public string Reason { get; }
+    private readonly string arg;
+    private string? message;
+
+    public JsonFormatException(int position, string reason, string arg = "")
+    {
+        Position = position;
+        Reason = reason;
+        this.arg = arg;
+    }
+
+    public override string Message => message ??= L.T("win.json.error", "pos", Position, "reason", L.T("win.json.err." + Reason, "arg", arg));
 }

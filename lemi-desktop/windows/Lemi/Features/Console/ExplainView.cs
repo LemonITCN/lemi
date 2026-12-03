@@ -80,8 +80,11 @@ internal sealed class ExplainView : Border
         void Stat(string key, string value)
         {
             if (value.Length == 0 && key != "using_index") return;
-            // 网页版只有 MySQL / SQLite 的几项文案；PostgreSQL、ANALYZE 的另几项放在 win.explain.*，都没有时显示键名（§8.11）
-            var label = L.Has("explain.stat." + key) ? L.T("explain.stat." + key) : L.Has("win.explain." + key) ? L.T("win.explain." + key) : key;
+            // 网页版只有 MySQL / SQLite 的几项文案；实际行数、耗时是三端通用的 client.explain.*，PostgreSQL 的另几项放在 win.explain.*，
+            // 都没有时显示键名（§8.11）
+            var label = L.Has("explain.stat." + key) ? L.T("explain.stat." + key)
+                : L.Has("client.explain." + key) ? L.T("client.explain." + key)
+                : L.Has("win.explain." + key) ? L.T("win.explain." + key) : key;
             items.Add(K.Row(3, K.Faint(label, 11), value.Length > 0 ? K.Text(value, 11.5, TK.Text2, mono: true) : null));
         }
         if (n.Has("cost")) Stat("cost", Json.FormatNumber(n.Num("cost")));

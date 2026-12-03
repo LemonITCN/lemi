@@ -56,5 +56,7 @@
 
   <ItemGroup>
     <None Include="Resources\**\*" CopyToOutputDirectory="PreserveNewest" />
+    <!-- 三端通用文案随程序带一份：核心起不来时启动失败页从这里读（docs/desktop.md §8.1.1） -->
+    <None Include="..\..\..\lemi-service\internal\desktop\strings\desktop.*.json" Link="Resources\strings\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

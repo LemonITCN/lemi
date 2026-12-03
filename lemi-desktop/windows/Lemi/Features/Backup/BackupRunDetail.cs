@@ -6,7 +6,8 @@ namespace Lemi;
 
 /// <summary>
 /// 一次备份的详情（网页版 RunDetail.vue）：概况、实时进度（可取消）、各存储目标上的文件、还原校验结果、警告与错误、备份清单；
-/// 操作：下载原文件 / 下载为 .sql（先取一次性链接，再由核心下载到本机）、立即校验、还原、删除。
+/// 操作：下载原文件 / 下载为原始格式（.sql、.db，其他驱动按备份方式声明的扩展名，例如 .lemiredis；先取一次性链接，再由核心下载到本机）、
+/// 立即校验、还原、删除。
 /// </summary>
 internal sealed class BackupRunDetail : Dialog
 {
@@ -188,7 +189,7 @@ internal sealed class BackupRunDetail : Dialog
         Put(L.T("backup.run.file"), Val(r.Str("file_name"), true), wide: true);
         Put(L.T("backup.run.method"), ValFaint(BackupUi.Method(r.Str("method")), r.Str("tool").Length > 0 ? "· " + r.Str("tool") : ""));
         Put(L.T("backup.run.server"), Val(r.Str("server_version")));
-        Put(L.T("backup.run.databases"), Val(string.Join(", ", r.Strs("databases"))));
+        Put(L.T("backup.run.databases"), Val(BackupDrivers.DbLabels(r.Str("driver"), r.Strs("databases"))));
         Put(L.T("backup.run.size"), ValFaint(BackupFmt.Bytes(r.Num("size")), "· " + L.T("backup.run.rawSize") + " " + BackupFmt.Bytes(r.Num("raw_size"))));
         var comp = K.Row(8, K.Text(r.Str("compression").Length > 0 ? r.Str("compression") : "—", 12.5, TK.Text),
             r.Bool("encrypted") ? K.Row(3, K.Icon("lock", 12, TK.Text2), K.Text(L.T("backup.passphraseSet"), 12, TK.Text2)) : null);
@@ -256,7 +257,7 @@ internal sealed class BackupRunDetail : Dialog
             if (ok.Count > 1)
                 Footer.Children.Add(K.Tip(K.Combo(ok.Select(f => (f.Str("target_id"), data.TargetName(f.Str("target_id")))), dlTarget, v => dlTarget = v, 150), L.T("backup.run.downloadFrom")));
             AddButton(L.T("backup.run.downloadRaw"), () => Ui.Run(() => Download(data, runId, "raw", dlTarget, bar)), BtnKind.Secondary, "download");
-            AddButton(r.Str("method") == "sqlite_file" ? L.T("backup.run.downloadDb") : L.T("backup.run.downloadSql"), () => Ui.Run(() => Download(data, runId, "sql", dlTarget, bar)), BtnKind.Secondary, "download");
+            AddButton(BackupDrivers.DownloadPlainLabel(r), () => Ui.Run(() => Download(data, runId, "sql", dlTarget, bar)), BtnKind.Secondary, "download");
             Footer.Children.Add(K.Margin(K.VLine(), 4, 2, 4, 2));
             if (member)
             {

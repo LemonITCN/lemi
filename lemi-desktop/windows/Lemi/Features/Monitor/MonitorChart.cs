@@ -6,12 +6,14 @@ using TK = Lemi.Theme.K;
 
 namespace Lemi;
 
-/// <summary>一条曲线：名称、颜色槽（1 蓝、2 橙）、各取样点的值（null 断开）与卡片上显示的当前值</summary>
+/// <summary>一条曲线：名称、颜色槽（1 主色、2 次色）、各取样点的值（null 断开）、提示里的数值格式与卡片上显示的当前值</summary>
 internal sealed class MonitorSeries
 {
     public string Name = "";
     public int Slot = 1;
     public double?[] Data = Array.Empty<double?>();
+    /// <summary>提示里这条曲线的数值格式（lemi_format，§8.5）；null 时用整张图的 Format</summary>
+    public object? Format;
     public string Value = MonitorFmt.Dash;
 }
 
@@ -20,15 +22,11 @@ internal sealed class MonitorChartSpec
 {
     public string Title = "";
     public string Tip = "";
-    /// <summary>横轴（取样时刻；暂停后补的断点为空串）</summary>
-    public List<string> Labels = new();
+    /// <summary>取样时刻（UTC 毫秒），与各曲线的 Data 一一对应；暂停后补的断点在这里也有一项（值为空，曲线在此断开）</summary>
+    public List<double> Times = new();
     public List<MonitorSeries> Series = new();
-    /// <summary>提示框里的值</summary>
-    public Func<double, string> TipFormat = v => MonitorFmt.Compact(v);
-    /// <summary>纵轴刻度：compact（K / M）、bytes（KB / MB）、percent、ms</summary>
-    public string Axis = "compact";
-    /// <summary>纵轴单位后缀（例如 "/s"）</summary>
-    public string AxisUnit = "";
+    /// <summary>纵轴与提示的数值格式（lemi_format：bytes、bytes_rate、percent、duration_ms、ops、compact、number，或 {type, decimals, suffix}）</summary>
+    public object Format = "compact";
     public double? Min = 0;
     public double? Max;
     /// <summary>只有整数（连接数）：刻度不出现小数</summary>
@@ -37,9 +35,9 @@ internal sealed class MonitorChartSpec
 
 /// <summary>
 /// 监控曲线卡片：标题（可带 i 说明）、当前值（一条曲线显示大字，两条显示带颜色的图例），下面是折线图。
-/// 折线图由核心 render.chart 按 ECharts option 排版（docs/desktop.md §8.5），SceneView 原生绘制：
-/// 横轴是取样时刻（类目轴，提示框按时刻汇总各曲线的值），纵轴按数量级换算单位（K / MB / s）后交给核心出刻度；
-/// 提示框里的值换成与卡片一致的格式。颜色取当前主题（图表系列色、文字色），切主题、改宽度时重新排版。
+/// 折线图由核心 render.chart 按 ECharts option 排版（docs/desktop.md §8.5），SceneView 原生绘制：横轴是取样时刻（时间轴），
+/// 纵轴刻度与提示里的值按 lemi_format 由核心格式化，曲线颜色取颜色表的 chart.monitor 两色（option.color），
+/// 提示按坐标轴触发（tooltip.trigger = 'axis'），指示线由 SceneView 按 axis_tips 画。切主题、改宽度时重新排版。
 /// </summary>
 internal sealed class MonitorChartCard : Border
 {
@@ -94,13 +92,19 @@ internal sealed class MonitorChartCard : Border
         });
     }
 
-    /// <summary>第 1 条曲线蓝、第 2 条橙（同网页版监控图的配色：色盲也能区分）；取核心颜色表里当前主题的图表系列色，橙在 ECharts 默认色板的第 7 位</summary>
+    /// <summary>曲线颜色：第 1 条主色、第 2 条次色（颜色表 chart.monitor，同网页版 --viz-1 / --viz-2，色盲也能区分）</summary>
     public static Color SlotColor(int slot)
     {
-        var s = Theme.ChartSeries;
-        if (s.Length == 0) return Theme.Accent;
-        if (slot <= 1) return s[0];
-        return s.Length > 6 ? s[6] : s[Math.Min(1, s.Length - 1)];
+        var m = Theme.ChartMonitor;
+        if (m.Length == 0) return Theme.Accent;
+        return m[Math.Max(0, Math.Min(m.Length - 1, slot - 1))];
+    }
+
+    /// <summary>取样时刻（UTC 毫秒）换成按本机钟点显示的值：核心把时间轴上的数值按 UTC 显示（§8.5），加上本机与 UTC 的时差</summary>
+    public static double LocalMs(double utcMs)
+    {
+        try { return utcMs + TimeZoneInfo.Local.GetUtcOffset(DateTimeOffset.FromUnixTimeMilliseconds((long)utcMs).UtcDateTime).TotalMilliseconds; }
+        catch (ArgumentOutOfRangeException) { return utcMs; }
     }
 
     public void Update(MonitorChartSpec s)
@@ -148,13 +152,11 @@ internal sealed class MonitorChartCard : Border
         var my = ++seq;
         renderedWidth = w;
         dirty = false;
-        var (div, suffix) = AxisScale();
         try
         {
-            var p = Json.O("chart", Json.O("kind", "echarts", "option", Option(div, suffix)), "width", w, "height", ChartHeight, "theme", Theme.ThemeName);
+            var p = Json.O("chart", Json.O("kind", "echarts", "option", Option(spec)), "width", w, "height", ChartHeight, "theme", Theme.ThemeName);
             var r = await Core.Obj("render.chart", p);
             if (my != seq || r.Obj("scene") is not { } scene) return;
-            Polish(scene, suffix);
             view.Scene = scene;
             if (!ReferenceEquals(chartHost.Child, view)) chartHost.Child = view;
         }
@@ -168,110 +170,59 @@ internal sealed class MonitorChartCard : Border
         }
     }
 
-    /// <summary>纵轴按数据的数量级换算（核心只按字符串模板加单位）：返回除数与刻度后缀</summary>
-    private (double Div, string Suffix) AxisScale()
+    /// <summary>
+    /// ECharts option（核心支持的子集，§8.5；同网页版 MetricChart）：时间轴 + 数值轴，折线不画拐点、空值断开，单条曲线加 10% 面积底色；
+    /// 颜色放进 option.color（chart.monitor 两色，第 1 条主色、第 2 条次色），纵轴、提示的数值格式用 lemi_format（系列自己的优先），
+    /// 提示按坐标轴触发，指示线为实线。
+    /// </summary>
+    public static JObj Option(MonitorChartSpec spec)
     {
-        double max = 0;
-        foreach (var s in spec.Series)
-            foreach (var v in s.Data)
-                if (v is { } x && !double.IsNaN(x) && !double.IsInfinity(x))
-                    max = Math.Max(max, Math.Abs(x));
-        if (spec.Max is { } mx) max = Math.Max(max, Math.Abs(mx));
-        switch (spec.Axis)
-        {
-            case "percent":
-                return (1, "%");
-            case "ms":
-                if (max < 1000) return (1, " ms");
-                if (max < 60000) return (1000, " s");
-                if (max < 3600000) return (60000, " min");
-                return (3600000, " h");
-            case "bytes":
-            {
-                string[] u = { " B", " KB", " MB", " GB", " TB" };
-                double div = 1;
-                var i = 0;
-                while (max / div >= 1024 && i < u.Length - 1)
-                {
-                    div *= 1024;
-                    i++;
-                }
-                return (div, u[i] + spec.AxisUnit);
-            }
-            default:
-            {
-                string[] u = { "", "K", "M", "B", "T" };
-                double div = 1;
-                var i = 0;
-                while (max / div >= 1000 && i < u.Length - 1)
-                {
-                    div *= 1000;
-                    i++;
-                }
-                return (div, u[i] + spec.AxisUnit);
-            }
-        }
-    }
-
-    /// <summary>ECharts option（只用核心支持的子集，§8.5）：折线不画拐点、空值断开，单条曲线加 10% 面积底色</summary>
-    private JObj Option(double div, string suffix)
-    {
-        var label = MonitorFmt.Hex(Theme.Text3);
-        var grid = MonitorFmt.Hex(Colors2.WithAlpha(Theme.Text, Theme.Dark ? 0.07 : 0.08));
-        var axis = MonitorFmt.Hex(Colors2.WithAlpha(Theme.Text, Theme.Dark ? 0.2 : 0.22));
+        var label = Theme.Hex(Theme.Text3);
+        var grid = Theme.Hex(Colors2.WithAlpha(Theme.Text, Theme.Dark ? 0.07 : 0.08));
+        var axis = Theme.Hex(Colors2.WithAlpha(Theme.Text, Theme.Dark ? 0.2 : 0.22));
         var single = spec.Series.Count == 1;
         var series = new JArr();
-        foreach (var s in spec.Series)
+        foreach (var s in spec.Series.OrderBy(x => x.Slot))
         {
-            var c = MonitorFmt.Hex(SlotColor(s.Slot));
-            var data = new JArr(s.Data.Select(v => v is { } x && !double.IsNaN(x) && !double.IsInfinity(x) ? (object?)(x / div) : null));
-            var o = Json.O("type", "line", "name", s.Name, "data", data, "showSymbol", false, "connectNulls", false,
-                "lineStyle", Json.O("width", 2, "color", c), "itemStyle", Json.O("color", c));
-            if (single) o["areaStyle"] = Json.O("color", c, "opacity", 0.1);
+            var data = new JArr();
+            for (var i = 0; i < spec.Times.Count; i++)
+            {
+                var v = i < s.Data.Length ? s.Data[i] : null;
+                data.Add(new JArr { LocalMs(spec.Times[i]), v is { } x && !double.IsNaN(x) && !double.IsInfinity(x) ? x : null });
+            }
+            var o = Json.O("type", "line", "name", s.Name, "data", data, "showSymbol", false, "connectNulls", false, "lineStyle", Json.O("width", 2));
+            if (single) o["areaStyle"] = Json.O("opacity", 0.1);
+            if (s.Format != null) o["lemi_format"] = Json.Clone(Json.Normalize(s.Format));
             series.Add(o);
         }
-        var y = Json.O("type", "value", "splitNumber", 3, "axisLine", Json.O("show", false), "axisTick", Json.O("show", false),
+        var y = Json.O("type", "value", "splitNumber", 3, "lemi_format", Json.Clone(Json.Normalize(spec.Format)),
+            "axisLine", Json.O("show", false), "axisTick", Json.O("show", false),
             "splitLine", Json.O("lineStyle", Json.O("color", grid, "width", 1)),
-            "axisLabel", Json.O("color", label, "fontSize", 10.5, "formatter", "{value}" + suffix));
-        if (spec.Min is { } mn) y["min"] = mn / div;
-        if (spec.Max is { } mx) y["max"] = mx / div;
-        if (spec.Integer && div == 1) y["minInterval"] = 1;
+            "axisLabel", Json.O("color", label, "fontSize", 10.5));
+        if (spec.Min is { } mn) y["min"] = mn;
+        if (spec.Max is { } mx) y["max"] = mx;
+        if (spec.Integer) y["minInterval"] = 1;
         // 百分比轴上限固定 100：按 3 段取整会出现挤在一起的 90% 与 100%，改成 0 / 50 / 100
-        if (spec.Axis == "percent" && spec.Max is 100) y["interval"] = 50;
+        if (spec.Max is 100 && Json.AsString(spec.Format) == "percent") y["interval"] = 50;
+        var xAxis = Json.O("type", "time", "boundaryGap", false, "splitNumber", 3,
+            "axisTick", Json.O("show", false), "splitLine", Json.O("show", false), "axisLine", Json.O("lineStyle", Json.O("color", axis)),
+            "axisLabel", Json.O("color", label, "fontSize", 10.5));
+        // 刚开始取数时只有一个有值的取样点：时间轴的范围是一个点，核心会按整天展开（刻度成了 00:00、12:00），给它前后各 5 秒
+        var valued = spec.Times.Where((t, i) => spec.Series.Any(s => i < s.Data.Length && s.Data[i] is { } v && !double.IsNaN(v) && !double.IsInfinity(v))).Distinct().ToList();
+        if (valued.Count == 1)
+        {
+            xAxis["min"] = LocalMs(valued[0]) - 5000;
+            xAxis["max"] = LocalMs(valued[0]) + 5000;
+        }
+        var colors = new JArr { Theme.Hex(SlotColor(1)), Theme.Hex(SlotColor(2)) };
         return Json.O(
             "animation", false,
+            "color", colors,
             "grid", Json.O("left", 2, "right", 10, "top", 10, "bottom", 2, "containLabel", true),
-            "tooltip", Json.O("trigger", "axis"),
-            "xAxis", Json.O("type", "category", "boundaryGap", false, "data", new JArr(spec.Labels.Cast<object?>()),
-                "axisTick", Json.O("show", false), "axisLine", Json.O("lineStyle", Json.O("color", axis)),
-                "axisLabel", Json.O("color", label, "fontSize", 10.5)),
+            "tooltip", Json.O("trigger", "axis", "lemi_format", Json.Clone(Json.Normalize(spec.Format)),
+                "axisPointer", Json.O("type", "line", "lineStyle", Json.O("color", axis, "width", 1, "type", "solid"))),
+            "xAxis", xAxis,
             "yAxis", y,
             "series", series);
-    }
-
-    /// <summary>
-    /// 排版结果的收尾：提示框按类目各一条、与横轴同序（§8.5 axis 提示），把值换成卡片的格式（核心只会输出千分位数字）；
-    /// 纵轴的 0 写成网页版的样子（0、0 B/s、0 ms，不出现 0K）。
-    /// </summary>
-    private void Polish(JObj scene, string suffix)
-    {
-        var tips = scene.ArrOrEmpty("tips");
-        if (tips.Count == spec.Labels.Count)
-            for (var i = 0; i < tips.Count; i++)
-            {
-                if (tips[i] is not JObj tip) continue;
-                var rows = tip.ArrOrEmpty("rows");
-                for (var k = 0; k < rows.Count && k < spec.Series.Count; k++)
-                {
-                    if (rows[k] is not JObj row) continue;
-                    var data = spec.Series[k].Data;
-                    row["value"] = i < data.Length && data[i] is { } v ? spec.TipFormat(v) : MonitorFmt.Dash;
-                }
-            }
-        if (suffix.Length == 0) return;
-        var zero = spec.Axis switch { "bytes" => "0 B" + spec.AxisUnit, "ms" => "0 ms", "percent" => "0%", _ => "0" };
-        foreach (var it in scene.ArrOrEmpty("items"))
-            if (it is JObj o && o.Str("t") == "text" && o.Str("anchor") == "end" && o.Str("s") == "0" + suffix)
-                o["s"] = zero;
     }
 }

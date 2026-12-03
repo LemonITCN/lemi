@@ -264,8 +264,11 @@ internal static class Dialogs
         return result;
     }
 
-    /// <summary>危险操作：输入对象名确认（drop / truncate / flush 等，drivers.md §3）</summary>
-    public static bool TypeToConfirm(string title, string message, string name, string ok)
+    /// <summary>
+    /// 危险操作：输入对象名确认（drop / truncate / flush 等，drivers.md §3）。prompt 是输入框上方的提示，
+    /// 不给时是「输入表名…」（键、集合、索引、库等用 explorer.actTypeName）
+    /// </summary>
+    public static bool TypeToConfirm(string title, string message, string name, string ok, string? prompt = null)
     {
         if (Dialog.Suppress) return false;
         var d = new Dialog(title, 460);
@@ -275,7 +278,7 @@ internal static class Dialogs
         void Update() { if (go != null) go.IsEnabled = field.Text == name; }
         field.Changed += _ => Update();
         field.Submitted += () => { if (field.Text == name) { result = true; d.Accept(); } };
-        d.SetBody(K.Col(10, K.Text(message, 12.5, TK.Text2, wrap: true), K.Text(L.T("dataio.typeToConfirm", "name", name), 12, TK.Text), field));
+        d.SetBody(K.Col(10, K.Text(message, 12.5, TK.Text2, wrap: true), K.Text(prompt ?? L.T("dataio.typeToConfirm", "name", name), 12, TK.Text), field));
         d.AddButton(L.T("common.cancel"), d.Cancel);
         go = d.AddButton(ok, () => { result = true; d.Accept(); }, BtnKind.Danger);
         Update();

@@ -27,7 +27,8 @@
 # 退出码非 0 表示有失败页；CI 再用 lemi-desktop/scripts/check-selftest.sh 检查 report.json。
 #
 # 产物（<输出目录>/）：
-#   Lemi-<版本>-windows-<架构>/          组装好的程序目录：Lemi.exe、Lemi.exe.config、ICSharpCode.AvalonEdit.dll、lemi-core.exe、LICENSE
+#   Lemi-<版本>-windows-<架构>/          组装好的程序目录：Lemi.exe、Lemi.exe.config、ICSharpCode.AvalonEdit.dll、lemi-core.exe、LICENSE、
+#                                       Resources\strings\desktop.<语言>.json（核心起不来时界面自己读的提示文案，desktop.md §8.1.1）
 #   Lemi-<版本>-windows-<架构>-portable.zip  免安装版（解压即用，数据目录同安装版：%LOCALAPPDATA%\LemiDesktop；
 #                                       文件名带 -portable，免得与服务器版的 lemi-<版本>-windows-arm64.zip 只差大小写）
 #   Lemi-<版本>-windows-<架构>-setup.exe 安装包（--installer；按用户安装，不需要管理员）
@@ -143,7 +144,11 @@ for a in "${ARCHES[@]}"; do
     [ -f "$WORK/ui/$f" ] || { echo "界面编译产物里缺少 ${f}" >&2; exit 1; }
     cp "$WORK/ui/$f" "$stage/"
   done
-  [ -d "$WORK/ui/Resources" ] && cp -R "$WORK/ui/Resources" "$stage/"
+  # 核心起不来时界面从 Resources\strings\desktop.<语言>.json 读提示文案（desktop.md §8.1.1），缺了就只能显示键名
+  for f in desktop.zh-CN.json desktop.en.json; do
+    [ -f "$WORK/ui/Resources/strings/$f" ] || { echo "界面编译产物里缺少 Resources/strings/${f}" >&2; exit 1; }
+  done
+  cp -R "$WORK/ui/Resources" "$stage/"
   cp "$WORK/core/bin/windows-$goarch/lemi.exe" "$stage/lemi-core.exe"
   cp "$ROOT/LICENSE" "$stage/LICENSE"
   make_zip "$name" "$name-portable.zip"

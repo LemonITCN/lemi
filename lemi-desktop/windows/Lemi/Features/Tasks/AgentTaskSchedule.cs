@@ -19,8 +19,8 @@ internal sealed class AgentTaskSpec
     public string Cron = "0 9 * * 1-5";
     public string Timezone = "";
 
-    /// <summary>新任务的默认计划：每天 09:00，时区取本机（对得上 IANA 名称时）</summary>
-    public static AgentTaskSpec Default() => new() { Timezone = AgentTaskZones.Local() };
+    /// <summary>新任务的默认计划：每天 09:00，时区取本机（core.hello 的 timezone，docs/desktop.md §4.3；核心太旧没有时为空，即服务器时区）</summary>
+    public static AgentTaskSpec Default() => new() { Timezone = AgentTaskZones.Local };
 
     /// <summary>已有任务的计划叠在默认值上（同网页版 {...defaultSpec(), ...tk.schedule}）</summary>
     public static AgentTaskSpec From(JObj? s)
@@ -90,8 +90,8 @@ internal sealed class AgentTaskSpec
 }
 
 /// <summary>
-/// 时区：下拉框里的常用 IANA 时区（网页版用浏览器的 Intl 时区表；.NET Framework 只有 Windows 时区 ID），
-/// 以及 Windows 时区 ID → IANA 名称的对照（CLDR windowsZones 的常用部分），用来给新任务预填本机时区。
+/// 时区：下拉框里的常用 IANA 时区（网页版用浏览器的 Intl 时区表），加上本机时区。
+/// 本机时区由核心给出（core.hello 的 timezone / timezone_guessed，docs/desktop.md §4.3），界面不自己换算。
 /// </summary>
 internal static class AgentTaskZones
 {
@@ -107,38 +107,30 @@ internal static class AgentTaskZones
         "Atlantic/Azores", "Atlantic/Reykjavik",
         "Australia/Adelaide", "Australia/Brisbane", "Australia/Darwin", "Australia/Perth", "Australia/Sydney",
         "Europe/Amsterdam", "Europe/Athens", "Europe/Berlin", "Europe/Brussels", "Europe/Bucharest", "Europe/Budapest", "Europe/Dublin", "Europe/Helsinki",
-        "Europe/Istanbul", "Europe/Lisbon", "Europe/London", "Europe/Madrid", "Europe/Moscow", "Europe/Paris", "Europe/Prague", "Europe/Rome", "Europe/Stockholm",
-        "Europe/Vienna", "Europe/Warsaw", "Europe/Zurich",
+        "Europe/Istanbul", "Europe/Kyiv", "Europe/Lisbon", "Europe/London", "Europe/Madrid", "Europe/Moscow", "Europe/Paris", "Europe/Prague", "Europe/Rome",
+        "Europe/Stockholm", "Europe/Vienna", "Europe/Warsaw", "Europe/Zurich",
         "Pacific/Auckland", "Pacific/Fiji", "Pacific/Guam", "Pacific/Honolulu",
     };
 
-    private static readonly Dictionary<string, string> FromWindows = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["UTC"] = "UTC", ["China Standard Time"] = "Asia/Shanghai", ["Taipei Standard Time"] = "Asia/Taipei", ["Tokyo Standard Time"] = "Asia/Tokyo",
-        ["Korea Standard Time"] = "Asia/Seoul", ["Singapore Standard Time"] = "Asia/Singapore", ["SE Asia Standard Time"] = "Asia/Bangkok",
-        ["India Standard Time"] = "Asia/Kolkata", ["Arabian Standard Time"] = "Asia/Dubai", ["Arab Standard Time"] = "Asia/Riyadh",
-        ["Israel Standard Time"] = "Asia/Jerusalem", ["Iran Standard Time"] = "Asia/Tehran", ["Pakistan Standard Time"] = "Asia/Karachi",
-        ["Bangladesh Standard Time"] = "Asia/Dhaka", ["Nepal Standard Time"] = "Asia/Kathmandu", ["Myanmar Standard Time"] = "Asia/Yangon",
-        ["Ulaanbaatar Standard Time"] = "Asia/Ulaanbaatar", ["West Asia Standard Time"] = "Asia/Tashkent", ["Ekaterinburg Standard Time"] = "Asia/Yekaterinburg",
-        ["Vladivostok Standard Time"] = "Asia/Vladivostok", ["Russian Standard Time"] = "Europe/Moscow", ["GMT Standard Time"] = "Europe/London",
-        ["Greenwich Standard Time"] = "Atlantic/Reykjavik", ["W. Europe Standard Time"] = "Europe/Berlin", ["Romance Standard Time"] = "Europe/Paris",
-        ["Central Europe Standard Time"] = "Europe/Budapest", ["Central European Standard Time"] = "Europe/Warsaw", ["GTB Standard Time"] = "Europe/Bucharest",
-        ["Turkey Standard Time"] = "Europe/Istanbul", ["South Africa Standard Time"] = "Africa/Johannesburg", ["Egypt Standard Time"] = "Africa/Cairo",
-        ["E. Africa Standard Time"] = "Africa/Nairobi", ["W. Central Africa Standard Time"] = "Africa/Lagos", ["Azores Standard Time"] = "Atlantic/Azores",
-        ["Eastern Standard Time"] = "America/New_York", ["Central Standard Time"] = "America/Chicago", ["Mountain Standard Time"] = "America/Denver",
-        ["US Mountain Standard Time"] = "America/Phoenix", ["Pacific Standard Time"] = "America/Los_Angeles", ["Alaskan Standard Time"] = "America/Anchorage",
-        ["Hawaiian Standard Time"] = "Pacific/Honolulu", ["Atlantic Standard Time"] = "America/Halifax", ["Newfoundland Standard Time"] = "America/St_Johns",
-        ["Central Standard Time (Mexico)"] = "America/Mexico_City", ["SA Pacific Standard Time"] = "America/Bogota", ["E. South America Standard Time"] = "America/Sao_Paulo",
-        ["Argentina Standard Time"] = "America/Argentina/Buenos_Aires", ["Pacific SA Standard Time"] = "America/Santiago",
-        ["AUS Eastern Standard Time"] = "Australia/Sydney", ["E. Australia Standard Time"] = "Australia/Brisbane", ["Cen. Australia Standard Time"] = "Australia/Adelaide",
-        ["AUS Central Standard Time"] = "Australia/Darwin", ["W. Australia Standard Time"] = "Australia/Perth", ["New Zealand Standard Time"] = "Pacific/Auckland",
-        ["Fiji Standard Time"] = "Pacific/Fiji",
-    };
+    /// <summary>本机的 IANA 时区（核心取不到时给的是 "UTC"；核心太旧没有这个字段时为空）</summary>
+    public static string Local => Core.Hello.Str("timezone");
 
-    /// <summary>本机时区的 IANA 名称；对不上时为空（即服务器时区）</summary>
-    public static string Local()
+    /// <summary>本机时区是不是核心真的取到的（取不到时给 "UTC"，那时下拉框里不标「本机」）</summary>
+    public static bool LocalKnown => Local.Length > 0 && !Core.Hello.Bool("timezone_guessed");
+
+    /// <summary>
+    /// 下拉框的选项：服务器时区、UTC、其余按名称排序；本机时区不在常用清单里时也列进来，并标出「本机」。
+    /// 当前值不在选项里时（任务里存的少见时区）由 K.Combo 补在最前面显示。
+    /// </summary>
+    public static List<(string Value, string Label)> Options()
     {
-        try { return FromWindows.TryGetValue(TimeZoneInfo.Local.Id, out var z) ? z : ""; }
-        catch { return ""; }
+        var local = LocalKnown ? Local : "";
+        var names = Common.Where(z => z != "UTC").ToList();
+        if (local.Length > 0 && local != "UTC" && !names.Contains(local)) names.Add(local);
+        names.Sort(StringComparer.Ordinal);
+        string Label(string z) => z == local ? L.T("win.tasks.localZone", "tz", z) : z;
+        var list = new List<(string, string)> { ("", L.T("tasks.serverTz")), ("UTC", Label("UTC")) };
+        list.AddRange(names.Select(z => (z, Label(z))));
+        return list;
     }
 }

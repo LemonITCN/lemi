@@ -308,6 +308,28 @@ internal static class SelfTest
             ShotMain("46-agent-tasks");
         });
 
+        // ---------- 第三轮：四种新库的专属视图 ----------
+        // selftest.seed 只有 SQLite 示例库：PG 设计器、Mongo 结构页与文档编辑、Redis 键视图与监控面板、ES 索引结构与文档编辑
+        // 用各驱动自带的样例数据构造（不访问网络），离屏渲染出图
+        foreach (var (prefix, pages) in new (string, Func<IEnumerable<(string Name, double Width, double Height, Func<FrameworkElement> Build)>>)[]
+                 {
+                     ("60-pg", PostgresUi.SelfTestPages), ("61-mongo", MongoUi.SelfTestPages), ("62-redis", RedisUi.SelfTestPages), ("63-es", ElasticUi.SelfTestPages),
+                 })
+        {
+            List<(string Name, double Width, double Height, Func<FrameworkElement> Build)> list;
+            try { list = pages().ToList(); }
+            catch (Exception e)
+            {
+                Pages.Add(Json.O("name", prefix, "status", "failed", "error", e.Message));
+                continue;
+            }
+            foreach (var item in list)
+            {
+                var file = prefix + "-" + Slug(item.Name);
+                Page(file, () => ShotRaw(file, item.Build(), item.Width, item.Height));
+            }
+        }
+
         // ---------- 深色 ----------
         // 先回收已经取下来的图表块，免得它们收到换主题通知后还去请求重绘
         GC.Collect();
@@ -404,6 +426,18 @@ internal static class SelfTest
         var host = blockHost!;
         var size = new Size(width, height > 0 ? height : 400);
         host.Set(K.Pad(block, 12), size);
+        WaitIdle(host.Frame, size);
+        if (height <= 0) size = host.Fit(width, 1600);
+        Shot(name, host, size);
+        host.Clear();
+    }
+
+    /// <summary>整页视图（驱动的样例页）：按给定大小原样取图，不加边距；height 为 0 时按内容高度（最高 1600）</summary>
+    private static void ShotRaw(string name, FrameworkElement view, double width, double height)
+    {
+        var host = blockHost!;
+        var size = new Size(width, height > 0 ? height : 400);
+        host.Set(view, size);
         WaitIdle(host.Frame, size);
         if (height <= 0) size = host.Fit(width, 1600);
         Shot(name, host, size);

@@ -232,7 +232,7 @@ internal sealed class SqlEditor : Grid
         if (hasSel) Editor.Select(start, outText.Length);
     }
 
-    private string CommentPrefix => QueryLanguage.StartsWith("sql", StringComparison.Ordinal) ? "-- " : QueryLanguage == "redis" ? "# " : "// ";
+    private string CommentPrefix => QueryLanguage.StartsWith("sql", StringComparison.Ordinal) ? "-- " : QueryLanguage is "redis" or "es" ? "# " : "// ";
 
     public void ToggleComment()
     {

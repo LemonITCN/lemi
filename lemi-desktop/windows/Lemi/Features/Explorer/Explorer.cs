@@ -30,7 +30,12 @@ internal sealed class TreeNode
     public string Folder = "";
     public JObj? Nav;
     public string? Cursor;
+    /// <summary>显示名（驱动的 Label、分组文件夹的本地化名称）；空时显示 Name</summary>
+    public string Label = "";
+    /// <summary>取 Children 时传给服务端的名称过滤（非关系库的非根层，docs/drivers.md §3 filter）</summary>
+    public string LevelFilter = "";
 
+    public string DisplayName => Label.Length > 0 ? Label : Name;
     public string NavKind => Nav?.Str("kind") ?? "";
     public JObj Ref => Nav?.ObjOrEmpty("ref") ?? new JObj();
     public List<string> Actions => Nav?.Strs("actions") ?? new List<string>();
@@ -42,6 +47,8 @@ internal sealed class TreeNode
 /// <summary>
 /// 左侧对象树（docs/desktop.md §9.2、docs/drivers.md §3）：服务器 → 工作空间 → 连接（按文件夹分组）→ /nav 懒加载的库、模式、表……
 /// 搜索过滤、右键菜单按 actions 词表、双击执行默认动作、拖动连接改文件夹与拖动服务器排序、对象拖进编辑器插入名称、健康状态点。
+/// 名称过滤：关系库在本地过滤；非关系库的非根层把过滤条件（防抖 300 毫秒）传给 /nav（Redis 为键模式），换了条件时已展开的层按新条件重新取。
+/// 服务端已经带来下一层（children）的节点不再为这一层发请求；「加载更多」把下一页并进这一层（同键的文件夹合并对象数）。
 /// </summary>
 internal sealed class Explorer : Border
 {
@@ -51,6 +58,9 @@ internal sealed class Explorer : Border
     private readonly List<TreeNode> roots = new();
     private readonly Field search = new("", "");
     private readonly HashSet<string> expanded;
+    /// <summary>传给服务端的名称过滤（防抖后的过滤框内容，只用于非关系库的非根层）</summary>
+    private string navFilter = "";
+    private System.Windows.Threading.DispatcherTimer? filterTimer;
     public TreeNode? Selected => list.SelectedItem as TreeNode;
     public readonly Observable SelectionChanged = new();
 
@@ -60,7 +70,12 @@ internal sealed class Explorer : Border
         SetResourceReference(BackgroundProperty, TK.Chrome);
         expanded = new HashSet<string>(UiState.Section("tree").Strs("expanded"));
         search.Placeholder = L.T("explorer.filter");
-        search.Changed += _ => Ui.Coalesce(flat, Refresh);
+        search.Changed += _ =>
+        {
+            Ui.Coalesce(flat, Refresh);
+            filterTimer?.Stop();
+            filterTimer = Ui.After(300, ApplyNavFilter);
+        };
         search.Escaped += () => search.Text = "";
         var head = K.Row(2,
             K.Margin(K.Semi(L.T("explorer.title"), 12, TK.Text2), 4, 0, 0, 0), K.Spacer(),
@@ -229,18 +244,19 @@ internal sealed class Explorer : Border
                 case "folder":
                     break;
                 case "conn":
-                    n.Children = await NavChildren(n, new JArr(), null);
+                    n.Children = await NavChildren(n, new JArr(), null, "");
+                    n.LevelFilter = "";
                     break;
                 case "nav":
-                    n.Children = await NavChildren(n, n.Nav!.ArrOrEmpty("path"), null);
-                    break;
-            }
-            if (n.Children != null)
-                foreach (var c in n.Children.Where(c => c.Expandable && expanded.Contains(c.Key) && c.Type is "conn" or "nav" or "folder").ToList())
                 {
-                    c.Expanded = true;
-                    if (c.Children == null && c.Type != "folder") await LoadChildren(c);
+                    // 非关系库的非根层按当前的名称过滤取（服务端过滤，Redis 为键模式）
+                    var filter = ServerFiltered(n) ? navFilter : "";
+                    n.Children = await NavChildren(n, n.Nav!.ArrOrEmpty("path"), null, filter);
+                    n.LevelFilter = filter;
+                    break;
                 }
+            }
+            await RestoreExpanded(n);
         }
         catch (Exception e)
         {
@@ -255,6 +271,53 @@ internal sealed class Explorer : Border
             n.Loading = false;
             Refresh();
         }
+        // 取的过程中过滤条件又变了：按新条件重新取（收起的下次展开时再取）
+        if (ServerFiltered(n) && n.Children != null && n.LevelFilter != navFilter)
+        {
+            if (n.Expanded) await LoadChildren(n);
+            else n.Children = null;
+        }
+    }
+
+    /// <summary>记住的展开状态：下一层里展开过的节点接着展开；服务端已经带来下一层（children）的直接往下走，不再发请求</summary>
+    private async Task RestoreExpanded(TreeNode n)
+    {
+        if (n.Children == null) return;
+        foreach (var c in n.Children.Where(c => c.Expandable && expanded.Contains(c.Key) && c.Type is "conn" or "nav" or "folder").ToList())
+        {
+            c.Expanded = true;
+            if (c.Children == null)
+            {
+                if (c.Type != "folder") await LoadChildren(c);
+            }
+            else await RestoreExpanded(c);
+        }
+    }
+
+    // ================= 名称过滤（非关系库由服务端过滤） =================
+
+    /// <summary>这个节点的下一层由服务端按名称过滤：非关系库连接的非根层（docs/drivers.md §3 filter）</summary>
+    private static bool ServerFiltered(TreeNode n) => n.Type == "nav" && n.Conn != null && !NavRules.Relational(n.Conn) && n.Nav!.ArrOrEmpty("path").Count > 0;
+
+    /// <summary>过滤框停顿 300 毫秒后：按别的条件取的层重新取（展开着的立即取，收起的清掉、下次展开时再取）</summary>
+    private void ApplyNavFilter()
+    {
+        var f = search.Text.Trim();
+        if (f == navFilter) return;
+        navFilter = f;
+        void Walk(TreeNode n)
+        {
+            if (n.Children == null) return;
+            if (ServerFiltered(n) && n.LevelFilter != navFilter)
+            {
+                if (n.Expanded) Ui.Run(() => LoadChildren(n));
+                else n.Children = null;
+                return;
+            }
+            foreach (var c in n.Children.ToList()) Walk(c);
+        }
+        foreach (var r in roots) Walk(r);
+        Refresh();
     }
 
     private void BuildWsChildren(TreeNode ws, WsConns wc)
@@ -297,59 +360,54 @@ internal sealed class Explorer : Border
         return n;
     }
 
-    private static string NavIcon(JObj nav)
-    {
-        var icon = nav.Str("icon");
-        if (icon.Length > 0 && IconSet.Has(icon)) return icon;
-        return nav.Str("kind") switch
-        {
-            "catalog" or "database" => "database",
-            "folder" => "folder",
-            "table" or "partition" => "table",
-            "view" or "matview" => "view",
-            "procedure" => "procedure",
-            "function" => "function",
-            "trigger" => "trigger",
-            "event" => "event",
-            "collection" => "table",
-            "index" => "index",
-            "key" => "key",
-            "column" => "column",
-            "user" or "role" => "user",
-            _ => icon.Length > 0 ? icon : "dot",
-        };
-    }
-
-    /// <summary>取 /nav 的一层（docs/drivers.md §3）；服务器还没有 /nav 时退回旧的 /databases、/objects</summary>
-    private async Task<List<TreeNode>> NavChildren(TreeNode parent, JArr path, string? cursor)
+    /// <summary>
+    /// 取 /nav 的一层（docs/drivers.md §3）；filter 为传给服务端的名称过滤（非关系库的非根层）。服务器还没有 /nav 时退回旧的 /databases、/objects
+    /// </summary>
+    private async Task<List<TreeNode>> NavChildren(TreeNode parent, JArr path, string? cursor, string filter)
     {
         var conn = parent.Conn ?? throw new CoreError("not_found", "");
         var q = Json.O("path", Json.Stringify(path), "limit", "500");
         if (parent.Type == "nav" && parent.RefCatalog.Length > 0) q["catalog"] = parent.RefCatalog;
         if (cursor != null) q["cursor"] = cursor;
+        if (filter.Length > 0) q["filter"] = filter;
         JObj r;
         try { r = await Core.Get(conn.Server.Id, $"/connections/{conn.Id}/nav", q); }
         catch (CoreError e) when (e.Status == 404 && e.Code is "not_found" or "http_404" && path.Count <= 2)
         {
             r = await LegacyNav(conn, path);
         }
-        var nodes = new List<TreeNode>();
-        foreach (var o in r.ArrOrEmpty("nodes").Objs())
-        {
-            var key = $"n:{conn.Server.Id}/{conn.Id}/{o.Str("key", Json.Stringify(o["path"]))}";
-            nodes.Add(new TreeNode
-            {
-                Type = "nav", Key = key, Nav = o, Name = o.Str("name"), Icon = NavIcon(o), Expandable = o.Bool("expandable"), Detail = o.Str("detail"),
-                Badge = o.Str("badge"), Comment = o.Str("comment"), Conn = conn, Server = conn.Server, Ws = parent.Ws, Parent = parent, Depth = parent.Depth + 1,
-            });
-        }
+        var nodes = r.ArrOrEmpty("nodes").Objs().Select(o => NavNode(o, conn, parent, filter)).ToList();
         var next = r.Str("next_cursor");
         if (next.Length > 0)
-            nodes.Add(new TreeNode { Type = "more", Key = parent.Key + "/more:" + next, Name = L.T("win.explorer.loadMore"), Icon = "more", Cursor = next, Conn = conn, Parent = parent, Depth = parent.Depth + 1, Nav = new JObj { ["path"] = path } });
-        if (nodes.Count == 0)
-            nodes.Add(new TreeNode { Type = "msg", Key = parent.Key + "/empty", Name = L.T("common.empty"), Depth = parent.Depth + 1, Parent = parent });
+            nodes.Add(new TreeNode
+            {
+                Type = "more", Key = parent.Key + "/more:" + next, Name = L.T("win.explorer.loadMore"), Icon = "more", Cursor = next, Conn = conn, Parent = parent,
+                Depth = parent.Depth + 1, Nav = new JObj { ["path"] = path }, LevelFilter = filter,
+            });
+        if (nodes.Count == 0) nodes.Add(EmptyNode(parent));
         return nodes;
     }
+
+    /// <summary>/nav 的一个节点；带着下一层（children）时一起建好，展开时不再请求</summary>
+    private TreeNode NavNode(JObj o, ConnInfo conn, TreeNode parent, string filter)
+    {
+        var n = new TreeNode
+        {
+            Type = "nav", Key = $"n:{conn.Server.Id}/{conn.Id}/{o.Str("key", Json.Stringify(o["path"]))}", Nav = o, Name = o.Str("name"), Label = NavRules.Label(conn, o),
+            Icon = NavRules.Icon(o), Expandable = o.Bool("expandable"), Detail = o.Str("detail"), Badge = o.Str("badge"), Comment = o.Str("comment"),
+            Conn = conn, Server = conn.Server, Ws = parent.Ws, Parent = parent, Depth = parent.Depth + 1,
+        };
+        if (n.Expandable && o.Arr("children") is { } kids)
+        {
+            n.Children = kids.Objs().Select(k => NavNode(k, conn, n, filter)).ToList();
+            if (n.Children.Count == 0) n.Children.Add(EmptyNode(n));
+            n.LevelFilter = filter;
+        }
+        return n;
+    }
+
+    private static TreeNode EmptyNode(TreeNode parent) =>
+        new() { Type = "msg", Key = parent.Key + "/empty", Name = L.T("common.empty"), Depth = parent.Depth + 1, Parent = parent };
 
     /// <summary>旧服务器（还没有 /nav）的关系库适配：库 → 分组文件夹 → 对象</summary>
     private static async Task<JObj> LegacyNav(ConnInfo conn, JArr path)
@@ -407,15 +465,23 @@ internal sealed class Explorer : Border
 
     public void Refresh()
     {
-        var q = search.Text.Trim().ToLowerInvariant();
+        var raw = search.Text.Trim();
+        var q = raw.ToLowerInvariant();
         var sel = Selected?.Key;
         var outList = new List<TreeNode>();
-        bool Matches(TreeNode n) => n.Name.ToLowerInvariant().Contains(q) || n.Comment.ToLowerInvariant().Contains(q);
+        bool NameMatch(TreeNode n) => n.Name.ToLowerInvariant().Contains(q) || n.Label.ToLowerInvariant().Contains(q) || n.Comment.ToLowerInvariant().Contains(q);
+        // 非关系库：服务端已按当前条件过滤过的层整层算匹配；库与分组文件夹（容器）不按名称过滤
+        bool NonRel(TreeNode n) => n.Type is "nav" or "more" or "msg" && n.Parent?.Conn is { } c && !NavRules.Relational(c);
+        bool ServerMatched(TreeNode n) => n.Parent is { } p && p.LevelFilter.Length > 0 && p.LevelFilter == raw;
+        bool Container(TreeNode n) => n.Type == "nav" && NavRules.ContainerKinds.Contains(n.NavKind);
+        bool Matches(TreeNode n) => NonRel(n) ? n.Type == "nav" && (ServerMatched(n) || !Container(n) && NameMatch(n)) : NameMatch(n);
         bool AnyMatch(TreeNode n) => Matches(n) || (n.Children?.Any(AnyMatch) ?? false);
         void Add(TreeNode n, int depth)
         {
             n.Depth = depth;
-            if (q.Length > 0 && n.Type is not ("server" or "ws") && !AnyMatch(n) && !(n.Parent != null && Matches(n.Parent) && n.Parent.Type != "server")) return;
+            var shown = q.Length == 0 || n.Type is "server" or "ws" || NonRel(n) && (Container(n) || ServerMatched(n)) || AnyMatch(n)
+                        || n.Parent != null && Matches(n.Parent) && n.Parent.Type != "server";
+            if (!shown) return;
             outList.Add(n);
             if (n.Error != null && !n.Expanded)
                 outList.Add(new TreeNode { Type = "msg", Key = n.Key + "/err", Name = n.Error, Icon = "error", Depth = depth + 1, Parent = n, Error = n.Error });
@@ -565,20 +631,54 @@ internal sealed class Explorer : Border
         if (n.Expandable) Toggle(n);
     }
 
+    /// <summary>
+    /// 「加载更多」：取这一层的下一页（沿用这一层的过滤条件）并进来。同一个键的节点只留一个；分页扫描的文件夹（Redis 键前缀）会在后面的页里
+    /// 再次出现，它的对象数按各页累加：还有下一页时写成「N+」，扫描完毕后为准确的数（网页版 mergeNodes）。
+    /// </summary>
     private async Task LoadMore(TreeNode more)
     {
         var parent = more.Parent;
-        if (parent?.Children == null) return;
+        if (parent?.Children == null || more.Loading) return;
         more.Loading = true;
         Refresh();
         try
         {
-            var nodes = await NavChildren(parent, more.Nav!.ArrOrEmpty("path"), more.Cursor);
+            var nodes = await NavChildren(parent, more.Nav!.ArrOrEmpty("path"), more.Cursor, more.LevelFilter);
             var i = parent.Children.IndexOf(more);
+            // 期间这一层被重新取过（换了过滤条件、刷新）：丢弃这一页
+            if (i < 0) return;
             parent.Children.RemoveAt(i);
-            parent.Children.InsertRange(i, nodes.Where(x => x.Type != "msg"));
+            var hasMore = nodes.Any(x => x.Type == "more");
+            var byKey = new Dictionary<string, TreeNode>(StringComparer.Ordinal);
+            foreach (var x in parent.Children) byKey[x.Key] = x;
+            var add = new List<TreeNode>();
+            foreach (var x in nodes)
+            {
+                if (x.Type == "msg") continue;
+                if (x.Type != "nav" || !byKey.TryGetValue(x.Key, out var old))
+                {
+                    byKey[x.Key] = x;
+                    add.Add(x);
+                    continue;
+                }
+                if (old.NavKind != "folder" || x.NavKind != "folder") continue;
+                if (NavRules.FolderCount(old.Nav!) is not { } a || NavRules.FolderCount(x.Nav!) is not { } b) continue;
+                if (hasMore)
+                {
+                    old.Nav!.Remove("count");
+                    old.Nav["detail"] = (a + b) + "+";
+                }
+                else
+                {
+                    old.Nav!["count"] = a + b;
+                    old.Nav["detail"] = "";
+                }
+                old.Detail = old.Nav.Str("detail");
+            }
+            parent.Children.InsertRange(Math.Min(i, parent.Children.Count), add);
         }
         catch (Exception e) { Toast.Error(e); }
+        finally { more.Loading = false; }
         Refresh();
     }
 
@@ -734,17 +834,29 @@ internal sealed class Explorer : Border
                     break;
                 }
                 case "nav":
-                    items.Add(K.Icon(n.Icon, 14, TK.Text2));
-                    items.Add(K.Grow(K.Text(n.Name, 12, n.NavKind is "folder" ? TK.Text2 : TK.Text)));
-                    if (n.Badge.Length > 0) items.Add(K.Faint(n.Badge, 11));
-                    if (n.Detail.Length > 0) items.Add(K.Faint(n.Detail, 11));
-                    else if (n.Comment.Length > 0)
+                {
+                    var nav = n.Nav!;
+                    // 系统库 / 系统对象淡色显示
+                    var faint = n.NavKind is "folder" || nav.Bool("system");
+                    items.Add(K.Icon(n.Icon, n.NavKind is "database" or "catalog" ? 15 : 14, TK.Text2));
+                    items.Add(K.Grow(K.Text(n.DisplayName, 12, faint ? TK.Text2 : TK.Text)));
+                    if (!n.Expandable && n.Comment.Length > 0)
                     {
                         var cm = K.Faint(n.Comment, 11);
                         cm.MaxWidth = 140;
                         items.Add(cm);
                     }
+                    // 灰色附注：分组为对象数，库为大小，其余为服务端给的附注（例如函数的参数、键的数量）
+                    var meta = NavRules.MetaText(nav);
+                    if (meta.Length > 0)
+                    {
+                        var mt = K.Faint(meta, 11);
+                        mt.MaxWidth = 170;
+                        items.Add(mt);
+                    }
+                    if (n.Badge.Length > 0) items.Add(NavBadge(n.Badge));
                     break;
+                }
                 case "more":
                     items.Add(K.Icon("more", 14, TK.Accent));
                     items.Add(K.Grow(K.Text(n.Name, 12, TK.Accent)));
@@ -759,14 +871,37 @@ internal sealed class Explorer : Border
             Child = row;
             var tip = n.Type switch
             {
-                "nav" => n.Comment.Length > 0 ? $"{n.Name}\n{n.Comment}" : null,
+                "nav" => NavTip(n),
                 "server" => n.Server!.Error.Length > 0 ? n.Server.Error : n.Server.Url.Length > 0 ? n.Server.Url : null,
                 "conn" => n.Conn!.Notes.Length > 0 ? n.Conn.Notes : null,
                 _ => n.Error,
             };
             ToolTip = tip == null ? null : new TextBlock { Text = tip, TextWrapping = TextWrapping.Wrap, MaxWidth = 380 };
             ContextMenu = null;
-            AutomationProperties2.SetName(this, n.Name);
+            AutomationProperties2.SetName(this, n.DisplayName);
+        }
+
+        /// <summary>节点的悬停提示：完整的名称、附注（函数的参数等）与注释（行里放不下时看全）</summary>
+        private static string? NavTip(TreeNode n)
+        {
+            var lines = new List<string>();
+            if (n.Detail.Length > 0 && n.NavKind != "folder") lines.Add(n.Detail);
+            if (n.Comment.Length > 0) lines.Add(n.Comment);
+            if (lines.Count == 0 && n.DisplayName == n.Name) return null;
+            lines.Insert(0, n.Name);
+            return string.Join("\n", lines);
+        }
+
+        /// <summary>右侧小标（Redis 键类型、PG 分区数、ES 健康状态）</summary>
+        private static Border NavBadge(string text)
+        {
+            var b = new Border
+            {
+                CornerRadius = new CornerRadius(7), Padding = new Thickness(5, 0, 5, 0), Height = 15, VerticalAlignment = VerticalAlignment.Center,
+                Child = K.Text(text, 10.5, TK.Text2, mono: true),
+            };
+            b.SetResourceReference(Border.BackgroundProperty, TK.Hover);
+            return b;
         }
 
         protected override void OnContextMenuOpening(ContextMenuEventArgs e)
@@ -777,7 +912,14 @@ internal sealed class Explorer : Border
                 e.Handled = true;
                 return;
             }
-            ContextMenu = o.MenuFor(node);
+            var m = o.MenuFor(node);
+            // 没有可做的动作（只读成员看到的分组文件夹等）：不弹空菜单
+            if (m.Items.Count == 0)
+            {
+                e.Handled = true;
+                return;
+            }
+            ContextMenu = m;
         }
 
         protected override void OnPreviewMouseLeftButtonDown(MouseButtonEventArgs e)

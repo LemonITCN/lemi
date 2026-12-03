@@ -325,8 +325,8 @@ internal static class AppHost
         if (w != null)
         {
             var tabs = w.Workbench.Tabs;
-            var edits = tabs.Count(t => t is TableTab && t.Pending != null || t is ConsoleTab ct && ct.Pending != null && ct.Pending != L.T("win.quit.tx"));
-            var tx = tabs.Count(t => t is ConsoleTab && t.Pending == L.T("win.quit.tx"));
+            var edits = tabs.Count(t => t is TableTab && t.Pending != null || t is ConsoleTab ct && ct.Pending != null && ct.Pending != L.T("client.console.pending_tx_short"));
+            var tx = tabs.Count(t => t is ConsoleTab && t.Pending == L.T("client.console.pending_tx_short"));
             var designs = tabs.Count(t => t is DesignerTab && t.Pending != null);
             if (edits + designs > 0) lines.Add(L.T("client.quit.pending_edits", "n", edits + designs));
             if (tx > 0) lines.Add(L.T("client.quit.open_tx", "n", tx));

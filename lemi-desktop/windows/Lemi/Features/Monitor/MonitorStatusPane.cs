@@ -201,39 +201,45 @@ internal sealed class MonitorStatusPane : MonitorPane
 
     private static string Show(double? v, Func<double, string> f) => v is { } x ? f(x) : MonitorFmt.Dash;
 
+    /// <summary>
+    /// 曲线卡片（同网页版 StatusPane 的 cards）：横轴是取样时刻，纵轴与提示的数值格式交给核心（lemi_format）——
+    /// QPS / TPS 为 compact，连接数纵轴 compact、提示千分位整数，命中率纵轴百分比、提示两位小数，网络流量为每秒字节。
+    /// 卡片上的当前值仍按网页版的写法本地格式化。
+    /// </summary>
     private void UpdateCards()
     {
-        var labels = samples.Select(s => s.Gap ? "" : MonitorFmt.Clock(s.At)).ToList();
+        var times = samples.Select(s => s.At).ToList();
         double?[] Data(Func<Sample, double?> f) => samples.Select(f).ToArray();
         Func<double, string> rate = v => MonitorFmt.Compact(v);
         Func<double, string> count = v => MonitorFmt.Compact(v, 0);
-        MonitorSeries S(string name, int slot, Func<Sample, double?> f, Func<double, string> fmt) =>
-            new() { Name = name, Slot = slot, Data = Data(f), Value = Show(Last(f), fmt) };
+        MonitorSeries S(string name, int slot, Func<Sample, double?> f, Func<double, string> fmt, object? format = null) =>
+            new() { Name = name, Slot = slot, Data = Data(f), Value = Show(Last(f), fmt), Format = format };
 
         cards["qps"].Update(new MonitorChartSpec
         {
-            Title = L.T("monitor.qps"), Tip = L.T("monitor.qpsTip"), Labels = labels, Series = { S("QPS", 1, x => x.Qps, rate) }, TipFormat = rate,
+            Title = L.T("monitor.qps"), Tip = L.T("monitor.qpsTip"), Times = times, Series = { S("QPS", 1, x => x.Qps, rate) }, Format = "compact",
         });
         cards["tps"].Update(new MonitorChartSpec
         {
-            Title = L.T("monitor.tps"), Tip = L.T("monitor.tpsTip"), Labels = labels, Series = { S("TPS", 1, x => x.Tps, rate) }, TipFormat = rate,
+            Title = L.T("monitor.tps"), Tip = L.T("monitor.tpsTip"), Times = times, Series = { S("TPS", 1, x => x.Tps, rate) }, Format = "compact",
         });
         cards["conn"].Update(new MonitorChartSpec
         {
-            Title = L.T("monitor.connections"), Labels = labels,
-            Series = { S(L.T("monitor.connected"), 1, x => x.Conn, count), S(L.T("monitor.running"), 2, x => x.Running, count) },
-            TipFormat = v => MonitorFmt.Int(v), Integer = true,
+            Title = L.T("monitor.connections"), Times = times,
+            Series = { S(L.T("monitor.connected"), 1, x => x.Conn, count, "number"), S(L.T("monitor.running"), 2, x => x.Running, count, "number") },
+            Format = "compact", Integer = true,
         });
         cards["hit"].Update(new MonitorChartSpec
         {
-            Title = L.T("monitor.hitRatio"), Tip = L.T("monitor.hitTip"), Labels = labels, Series = { S(L.T("monitor.hitRatio"), 1, x => x.Hit, MonitorFmt.Pct) },
-            TipFormat = MonitorFmt.Pct, Axis = "percent", Min = null, Max = 100,
+            Title = L.T("monitor.hitRatio"), Tip = L.T("monitor.hitTip"), Times = times,
+            Series = { S(L.T("monitor.hitRatio"), 1, x => x.Hit, MonitorFmt.Pct, Json.O("type", "percent", "decimals", 2)) },
+            Format = "percent", Min = null, Max = 100,
         });
         cards["net"].Update(new MonitorChartSpec
         {
-            Title = L.T("monitor.network"), Labels = labels,
+            Title = L.T("monitor.network"), Times = times,
             Series = { S(L.T("monitor.received"), 1, x => x.Rx, MonitorFmt.Rate), S(L.T("monitor.sent"), 2, x => x.Tx, MonitorFmt.Rate) },
-            TipFormat = MonitorFmt.Rate, Axis = "bytes", AxisUnit = "/s",
+            Format = "bytes_rate",
         });
     }
 

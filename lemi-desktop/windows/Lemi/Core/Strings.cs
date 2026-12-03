@@ -34,7 +34,44 @@ internal static class L
     {
         if (map.TryGetValue(key + ".windows", out var w)) return w;
         if (map.TryGetValue(key, out var v)) return v;
+        if (Bundled().TryGetValue(key, out var b)) return b;
         return Bootstrap(key);
+    }
+
+    private static Dictionary<string, string>? bundled;
+    private static string bundledLang = "";
+    /// <summary>正在读自带文案：读文件出错时生成错误消息又会来取文案（JSON 解析错误的消息按界面语言给出），这时不再进去读</summary>
+    [ThreadStatic] private static bool loadingBundled;
+
+    /// <summary>
+    /// 程序自带的 desktop.&lt;lang&gt;.json（打包时从 lemi-service/internal/desktop/strings 拷到 Resources\strings）：
+    /// 核心起不来时（例如找不到 lemi-core.exe，§8.1.1 client.core.not_found_path）启动失败页的文案从这里读；英文缺的键退回中文。
+    /// </summary>
+    private static Dictionary<string, string> Bundled()
+    {
+        if (bundled != null && bundledLang == Lang) return bundled;
+        var m = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (loadingBundled) return m;
+        loadingBundled = true;
+        try
+        {
+            foreach (var lang in IsZh ? new[] { "zh-CN" } : new[] { "zh-CN", "en" })
+            {
+                try
+                {
+                    var path = IOPath.Combine(AppInfo.BaseDir, "Resources", "strings", "desktop." + lang + ".json");
+                    if (!System.IO.File.Exists(path)) continue;
+                    if (Json.Parse(System.IO.File.ReadAllText(path, Encoding.UTF8)) is JObj o)
+                        foreach (var kv in o)
+                            if (kv.Value is string sv) m[kv.Key] = sv;
+                }
+                catch (Exception e) { Log.Error("读程序自带的文案失败：" + e.Message); }
+            }
+        }
+        finally { loadingBundled = false; }
+        bundled = m;
+        bundledLang = Lang;
+        return m;
     }
 
     public static bool Has(string key) => Find(key) != null;
@@ -83,7 +120,7 @@ internal static class L
             "client.core.restart" => zh ? "重新启动" : "Restart",
             "client.core.starting" => zh ? "正在启动…" : "Starting…",
             "win.boot.quit" => zh ? "退出" : "Quit",
-            "win.boot.notFound" => zh ? "没有找到 lemi-core.exe：{path}" : "lemi-core.exe not found: {path}",
+            "client.core.not_found_path" => zh ? "找不到 Lemi 的后台程序：{path}。请重新安装 Lemi。" : "Lemi core not found: {path}. Please reinstall Lemi.",
             "win.boot.locked" => zh ? "数据目录正被另一个 Lemi 使用" : "The data directory is in use by another Lemi",
             "win.boot.details" => zh ? "详细信息" : "Details",
             "win.boot.copy" => zh ? "复制" : "Copy",

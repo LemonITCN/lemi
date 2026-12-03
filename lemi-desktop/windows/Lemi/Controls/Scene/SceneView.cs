@@ -22,6 +22,8 @@ internal sealed class SceneView : FrameworkElement
     private readonly List<(Rect Box, Geometry? Shape, int Tip, int Act, string Id)> hits = new();
     private readonly Popup tipPopup = new() { AllowsTransparency = true, Placement = PlacementMode.Relative, IsHitTestVisible = false };
     private int hoverTip = -1;
+    /// <summary>按坐标轴提示（§8.4 axis_tips）里鼠标所在的分段；-1 为不在任何分段</summary>
+    private int axisSeg = -1;
 
     /// <summary>宽度放不下时整体等比缩小（Mermaid 返回自然大小，§8.6）；不放大</summary>
     public bool FitWidth;
@@ -42,7 +44,15 @@ internal sealed class SceneView : FrameworkElement
         UseLayoutRounding = false;
         TextOptions.SetTextFormattingMode(this, TextFormattingMode.Ideal);
         Theme.Changed.Watch(this, InvalidateVisual);
-        MouseLeave += (_, _) => HideTip();
+        MouseLeave += (_, _) =>
+        {
+            HideTip();
+            if (axisSeg >= 0)
+            {
+                axisSeg = -1;
+                InvalidateVisual();
+            }
+        };
     }
 
     public JObj? Scene
@@ -77,6 +87,7 @@ internal sealed class SceneView : FrameworkElement
         var s = Scale;
         if (s < 1) dc.PushTransform(new ScaleTransform(s, s));
         Paint(dc, scene, Offsets, EdgesOverride, HighlightId, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        DrawAxisPointer(dc);
         if (s < 1) dc.Pop();
     }
 
@@ -402,7 +413,15 @@ internal sealed class SceneView : FrameworkElement
         }
         var hit = HitAt(p, true);
         Cursor = hit is { Act: >= 0 } ? Cursors.Hand : Camera != null ? Cursors.SizeAll : IdPressed != null && HitAt(p, false) is { Id.Length: > 0 } ? Cursors.SizeAll : Cursors.Arrow;
-        if (hit is { Tip: >= 0 } h) ShowTip(h.Tip, e.GetPosition(this));
+        // 按坐标轴的提示先查 axis_tips：落在某段里就画指示器并显示该段的 tip（§8.4）；不在任何分段时照旧按 items 命中
+        var seg = AxisSegmentAt(p);
+        if (seg != axisSeg)
+        {
+            axisSeg = seg;
+            InvalidateVisual();
+        }
+        if (seg >= 0 && scene!.ArrOrEmpty("axis_tips")[seg] is JObj at && at.Int("tip", -1) >= 0) ShowTip(at.Int("tip"), e.GetPosition(this));
+        else if (hit is { Tip: >= 0 } h) ShowTip(h.Tip, e.GetPosition(this));
         else HideTip();
     }
 
@@ -470,6 +489,39 @@ internal sealed class SceneView : FrameworkElement
         tipPopup.HorizontalOffset = at.X + 14;
         tipPopup.VerticalOffset = at.Y + 14;
         tipPopup.IsOpen = true;
+    }
+
+    /// <summary>鼠标所在的 axis_tips 分段（分段按坐标排好、首尾相接，只覆盖绘图区）</summary>
+    private int AxisSegmentAt(Point p)
+    {
+        if (scene?.Arr("axis_tips") is not { Count: > 0 } segs) return -1;
+        for (var i = 0; i < segs.Count; i++)
+        {
+            if (segs[i] is not JObj g) continue;
+            if (p.X >= g.Num("x0") && p.X <= g.Num("x1") && p.Y >= g.Num("y0") && p.Y <= g.Num("y1")) return i;
+        }
+        return -1;
+    }
+
+    /// <summary>指示器：line 按 color / sw / dash 画竖线（line_x）或横线（line_y）；shadow 填满该分段；none 不画</summary>
+    private void DrawAxisPointer(DrawingContext dc)
+    {
+        if (axisSeg < 0 || scene?.Arr("axis_tips") is not { } segs || axisSeg >= segs.Count || segs[axisSeg] is not JObj g) return;
+        var ap = scene.ObjOrEmpty("axis_pointer");
+        var type = ap.Str("type", "line");
+        if (type == "none") return;
+        if (type == "shadow")
+        {
+            var fill = ap.Str("color").Length > 0 ? Colors2.Parse(ap.Str("color")) : Theme.Named("chart.pointer_shadow", Colors2.WithAlpha(Theme.Text, 0.08));
+            dc.DrawRectangle(Theme.BrushOf(fill), null, new Rect(new Point(g.Num("x0"), g.Num("y0")), new Point(g.Num("x1"), g.Num("y1"))));
+            return;
+        }
+        var color = ap.Str("color").Length > 0 ? Colors2.Parse(ap.Str("color")) : Theme.Named("chart.pointer", Theme.Text3);
+        var pen = new Pen(Theme.BrushOf(color), ap.Has("sw") ? Math.Max(0.5, ap.Num("sw")) : 1);
+        if (ap.Arr("dash") is { Count: > 0 } dash) pen.DashStyle = new DashStyle(dash.Select(x => Math.Max(0.01, Json.AsNumber(x) / pen.Thickness)), 0);
+        pen.Freeze();
+        if (g.Has("line_y")) dc.DrawLine(pen, new Point(g.Num("x0"), g.Num("line_y")), new Point(g.Num("x1"), g.Num("line_y")));
+        else dc.DrawLine(pen, new Point(g.Num("line_x"), g.Num("y0")), new Point(g.Num("line_x"), g.Num("y1")));
     }
 
     private void HideTip()

@@ -332,7 +332,8 @@ internal sealed class RpcClient
         lock (pending)
         {
             if (closed) return Task.FromException<object?>(new CoreError("core_not_ready", "核心未就绪"));
-            id = ++nextId;
+            // 请求与取消帧共用一个计数器、都用 Interlocked 分配：id 一律是正整数且互不重复（核心只认正整数 id，0 会被当成非法请求忽略）
+            id = Interlocked.Increment(ref nextId);
             pending[id] = tcs;
         }
         var msg = new JObj { ["id"] = (double)id, ["m"] = method };
