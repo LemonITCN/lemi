@@ -221,6 +221,7 @@
   "win.tabs.copyTitle": "复制标题",
   "win.tabs.list": "所有标签",
   "win.tasks.channelsHelp": "通知渠道由空间管理员在「设置 → 通知渠道」里配置。不选则不发通知。",
+  "win.tasks.localZone": "{tz}（本机）",
   "win.tasks.timeHelp": "24 小时制，例如 09:00、18:30。",
   "win.tasks.unsaved": "有未保存的修改",
   "win.time.days": "{n} 天前",

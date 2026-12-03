@@ -221,6 +221,7 @@
   "win.tabs.copyTitle": "Copy title",
   "win.tabs.list": "All tabs",
   "win.tasks.channelsHelp": "Notification channels are configured by workspace admins in Settings → Notification channels. Select none to send nothing.",
+  "win.tasks.localZone": "{tz} (this computer)",
   "win.tasks.timeHelp": "24-hour clock, e.g. 09:00 or 18:30.",
   "win.tasks.unsaved": "Unsaved changes",
   "win.time.days": "{n} d ago",
