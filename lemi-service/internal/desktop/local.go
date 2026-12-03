@@ -63,10 +63,12 @@ func openKernel(c *Core) (*localKernel, error) {
 	}
 	// 对外地址要在装配前定下来（OAuth 元数据、通知与分享链接在装配时取用），修改后下次启动核心生效
 	cfg.PublicURL = svc.PublicURL
-	name := "本机"
-	if normalizeLang(c.opts.Lang) == "en" {
-		name = "This computer"
+	// 本机所有者与默认工作空间的名字按启动参数 --lang（写进数据库，之后不随界面语言变）
+	lang := normalizeLang(c.opts.Lang)
+	if lang == "" {
+		lang = langZH
 	}
+	name := Tf("本机").In(lang)
 	a, err := app.Open(context.Background(), cfg, app.Options{Desktop: true, Log: c.log, LocalName: name, ProtectedDirs: []string{c.dataDir}})
 	if err != nil {
 		return nil, err

@@ -68,7 +68,7 @@ type remote struct {
 	csrf     string
 	state    string
 	stage    string
-	errMsg   string
+	errMsg   T // 状态说明：事件与快照里按界面语言渲染
 	errCode  string
 	errExtra any
 	seq      int64 // 状态序号（Server.seq、server.state 的 seq）
@@ -242,8 +242,9 @@ func (r *remote) endpoint() *endpoint {
 
 // stateValue 一个服务器状态（Server 的 state、stage、error、error_code、error_extra）。
 type stateValue struct {
-	state, stage, code, msg string
-	extra                   any
+	state, stage, code string
+	msg                T
+	extra              any
 }
 
 // nextStateSeq 取下一个状态序号。核心这次运行内全局递增，同一台服务器（包括改地址后重建的连接）的 seq 因此只增不减。
@@ -259,7 +260,7 @@ func (r *remote) putLocked(v stateValue) (map[string]any, *websocket.Conn) {
 	if v.state == stateAuth || v.state == stateError {
 		ws = r.detachWSLocked()
 	}
-	if r.state == v.state && r.stage == v.stage && r.errCode == v.code && r.errMsg == v.msg && reflect.DeepEqual(r.errExtra, v.extra) {
+	if r.state == v.state && r.stage == v.stage && r.errCode == v.code && sameT(r.errMsg, v.msg) && reflect.DeepEqual(r.errExtra, v.extra) {
 		return nil, ws
 	}
 	r.state, r.stage, r.errCode, r.errMsg, r.errExtra = v.state, v.stage, v.code, v.msg, v.extra
@@ -269,12 +270,13 @@ func (r *remote) putLocked(v stateValue) (map[string]any, *websocket.Conn) {
 
 // stateEventLocked 当前状态的 server.state 事件（调用方持有 mu）。
 func (r *remote) stateEventLocked() map[string]any {
-	ev := map[string]any{"server": r.id, "seq": r.seq, "state": r.state, "stage": r.stage, "error": r.errMsg}
+	lang := r.c.effectiveLang()
+	ev := map[string]any{"server": r.id, "seq": r.seq, "state": r.state, "stage": r.stage, "error": r.errMsg.In(lang)}
 	if r.errCode != "" {
 		ev["error_code"] = r.errCode
 	}
 	if r.errExtra != nil {
-		ev["error_extra"] = r.errExtra
+		ev["error_extra"] = localizeValue(r.errExtra, lang)
 	}
 	if r.state == stateConnected && len(r.user) > 0 && string(r.user) != "null" {
 		ev["user"] = userBrief(r.user)
@@ -323,7 +325,7 @@ func (r *remote) change(cond func() bool, detach, clear bool, v stateValue) bool
 }
 
 // setState 外部改状态，有变化时发 server.state。
-func (r *remote) setState(state, stage, code, msg string, extra any) {
+func (r *remote) setState(state, stage, code string, msg T, extra any) {
 	r.change(nil, false, false, stateValue{state, stage, code, msg, extra})
 }
 
@@ -342,7 +344,7 @@ func (r *remote) currentSessionLocked(tok string) bool {
 
 // authLost 会话失效（接口回 401）：丢掉本地会话，断开实时通道，状态改为 auth_required，等用户重新登录。tok 是那个请求带的会话令牌。
 func (r *remote) authLost(msg, tok string) {
-	r.change(func() bool { return r.currentSessionLocked(tok) }, true, true, stateValue{state: stateAuth, msg: msg})
+	r.change(func() bool { return r.currentSessionLocked(tok) }, true, true, stateValue{state: stateAuth, msg: plainT(msg)})
 }
 
 // needStage 会话还在但需要先完成某一步（必须改口令 / 绑定两步验证）：断开实时通道，状态改为 auth_required + stage。
@@ -353,7 +355,7 @@ func (r *remote) needStage(stage, tok string) {
 // tlsFailed 证书不受信或变了：断开实时通道，状态改为 error，等用户确认（servers.trust）。
 func (r *remote) tlsFailed(tu *TLSUntrustedError) {
 	e := tu.rpcError()
-	r.change(nil, true, false, stateValue{stateError, stageNone, CodeTLSUntrusted, e.Message, e.Extra})
+	r.change(nil, true, false, stateValue{stateError, stageNone, CodeTLSUntrusted, asT(e), e.Extra})
 }
 
 // loginFailed servers.login 没成功：本地会话已经丢掉了，状态改为需要登录（证书、版本问题照旧显示 error）。
@@ -430,16 +432,17 @@ func userBrief(raw json.RawMessage) map[string]any {
 
 // view 是 servers.list 里的 Server 对象。
 func (r *remote) view() map[string]any {
+	lang := r.c.effectiveLang()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	v := map[string]any{"id": r.id, "kind": "remote", "name": r.cfg.Name, "url": r.origin, "color": r.cfg.Color,
-		"seq": r.seq, "state": r.state, "stage": r.stage, "error": r.errMsg, "version": r.version, "user": nil, "username": r.cfg.Username,
+		"seq": r.seq, "state": r.state, "stage": r.stage, "error": r.errMsg.In(lang), "version": r.version, "user": nil, "username": r.cfg.Username,
 		"bootstrap": nil, "insecure": insecureHost(r.origin, r.host)}
 	if r.errCode != "" {
 		v["error_code"] = r.errCode
 	}
 	if r.errExtra != nil {
-		v["error_extra"] = r.errExtra
+		v["error_extra"] = localizeValue(r.errExtra, lang)
 	}
 	if len(r.user) > 0 && string(r.user) != "null" {
 		v["user"] = userBrief(r.user)
@@ -513,8 +516,9 @@ func parseBoot(data []byte) (*bootState, error) {
 		return nil, badRequest("这个地址不是 Lemi 服务器")
 	}
 	if !versionOK(b.Version) {
-		return nil, &Error{Code: CodeVersionUnsupported, Message: "服务器版本 " + b.Version + " 太旧，客户端需要 " + MinServerVersion + " 或更新，请先升级服务器",
-			Extra: map[string]any{"version": b.Version, "min_version": MinServerVersion}}
+		e := Errf(CodeVersionUnsupported, "服务器版本 %s 太旧，客户端需要 %s 或更新，请先升级服务器", b.Version, MinServerVersion)
+		e.Extra = map[string]any{"version": b.Version, "min_version": MinServerVersion}
+		return nil, e
 	}
 	stage := stageNone
 	user := b.User
@@ -727,14 +731,14 @@ func (r *remote) run(ctx context.Context) {
 			r.waitWake(ctx, 0)
 			continue
 		case err != nil && errors.As(err, &re) && (re.Code == CodeVersionUnsupported || re.Code == CodeBadRequest):
-			if r.observe(mark, nil, false, &stateValue{stateError, stageNone, re.Code, re.Message, re.Extra}) {
+			if r.observe(mark, nil, false, &stateValue{stateError, stageNone, re.Code, asT(re), re.Extra}) {
 				r.waitWake(ctx, 0)
 			} else {
 				r.afterIntervention(ctx)
 			}
 			continue
 		case err != nil:
-			if r.observe(mark, nil, false, &stateValue{state: stateOffline, code: CodeServerOffline, msg: err.Error()}) {
+			if r.observe(mark, nil, false, &stateValue{state: stateOffline, code: CodeServerOffline, msg: asT(err)}) {
 				retry()
 			} else {
 				r.afterIntervention(ctx)
@@ -771,7 +775,7 @@ func (r *remote) run(ctx context.Context) {
 				continue // 马上重新取 bootstrap：多半是会话失效了
 			}
 			// 会话有效但实时通道一直被拒绝（例如反向代理改写了 Host，来源校验不通过）：退避重试，不空转
-			if r.observe(mark, nil, false, &stateValue{state: stateOffline, code: CodeServerOffline, msg: "实时通道被服务器拒绝（请检查反向代理是否保留了 Host 与 Origin）"}) {
+			if r.observe(mark, nil, false, &stateValue{state: stateOffline, code: CodeServerOffline, msg: Tf("实时通道被服务器拒绝（请检查反向代理是否保留了 Host 与 Origin）")}) {
 				retry()
 			} else {
 				r.afterIntervention(ctx)
@@ -781,7 +785,7 @@ func (r *remote) run(ctx context.Context) {
 			r.waitWake(ctx, 0)
 		case !connected:
 			// 拨号失败
-			if r.observe(mark, nil, false, &stateValue{state: stateOffline, code: CodeServerOffline, msg: "实时通道已断开：" + shortNetErr(err)}) {
+			if r.observe(mark, nil, false, &stateValue{state: stateOffline, code: CodeServerOffline, msg: Tf("实时通道已断开：%v", shortNetErr(err))}) {
 				retry()
 			} else {
 				r.afterIntervention(ctx)
@@ -951,7 +955,7 @@ func (r *remote) wsEnded(conn *websocket.Conn, gen uint64, err error) error {
 	if r.ws == conn {
 		r.ws, r.connID = nil, ""
 	}
-	ev, _ := r.putLocked(stateValue{state: stateOffline, code: CodeServerOffline, msg: "实时通道已断开：" + shortNetErr(err)})
+	ev, _ := r.putLocked(stateValue{state: stateOffline, code: CodeServerOffline, msg: Tf("实时通道已断开：%v", shortNetErr(err))})
 	r.mu.Unlock()
 	r.publish(ev)
 	return err

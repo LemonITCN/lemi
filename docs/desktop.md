@@ -111,6 +111,15 @@
 - 帧的细节：
   - 每条消息以 `\n` 结尾；核心写出的 JSON 不转义 `<>&`，字符串里的换行一律是 `\n` 转义，内嵌的原始 JSON（接口响应体、服务器推送）也会被压缩成一行。界面发来的超过 512 MB 的一行整行丢弃。
   - 成功响应一定带 `r`（没有内容时是 `{}`）；`e` 的 `status` 是 HTTP 状态（核心自己的错误没有），`extra` 原样来自服务端错误体或核心附加的信息。
+  - 说明文字的语言：核心自己产生的说明按当前生效的界面语言给出中文或英文（设置里的 `lang`；没设时用 `core.hello` 的 `lang`；再没有时用启动参数 `--lang`）。包括 `e.message`、`extra` 里的说明（例如 `tls_untrusted` 的 `extra.reason`），以及：
+    - `update.check` 的 `reason` / `error`；
+    - `servers.list` 与 `server.state` 里服务器的 `error`；
+    - `service.get` / `service.state` 的 `error`；
+    - deb / rpm 时 `update.apply` 的 `message`；
+    - `core.hello` 的 `update_error.message`；
+    - `core.fatal` 的 `message`。
+
+    改了语言以后，后面的回复与快照都用新语言（已经保存的说明也按新语言重新给出）。服务端（本机内核、远程 Lemi）返回的错误原样转发，不翻译；核心转述服务端说明时，只有核心自己加的部分跟随界面语言，例如反向代理的错误页按「状态说明：原文」给出。界面按 `code` 判断，不解析 `message`。
   - 不是合法 JSON 的行、没有合法 `id`（必须是正整数，字符串不行）的请求直接忽略（记日志，不回复）；`p` 缺省按 `{}` 处理；未知方法回 `bad_request`；同一个 `id` 还在处理中时又来一个，后来的回 `bad_request`。
   - `cancel` 回 `{"canceled": true|false}`（目标不存在或已结束为 false）；被取消的请求回 `e.code = "canceled"`。
   - `core.shutdown` 先回 `{}`，随后核心退出（界面等标准输出结束即可）。
@@ -364,6 +373,12 @@ Go 的参考客户端：`lemi-service/internal/desktop/rpctest`（发请求、�
 - 占位符 `{name}`，界面自己替换。复数不做特殊处理。
 - 新增文案只改这两个文件；三端不得写死中文或英文。语言跟随系统（中文系统用 zh-CN，其余 en），可在设置里改。
 - 与平台相关的说法（§9.5 关闭窗口、菜单名「偏好设置」/「设置」等）用后缀区分：`*.macos`、`*.windows`、`*.linux`，界面优先取带自己平台后缀的键。核心合并时已经把 hello 的 `ui` 对应的带后缀键写到不带后缀的键上（例如 Windows 上 `settings.close.tray_desc` 就是 `settings.close.tray_desc.windows` 的文字），界面直接取不带后缀的键即可；带后缀的原键也保留。这个替换在每种语言内部做，不会出现中英混用。
+- 核心自己产生的说明（错误说明、不能升级的原因、断线原因等）不走 `core.strings`，规则见 §4.1。
+  - 代码里照常写中文格式串（`Tf`、`Errf`、`badRequest`），英文写在 `internal/desktop/i18n_en.go` 的 `enMessages` 里，以中文格式串为键；键不给界面。
+  - 发给界面时按生效的界面语言选格式串再填参数。
+  - 日志与命令行输出仍是中文，供诊断用。
+  - 测试检查三件事：代码里每个中文格式串都有英文，英文里没有中文与全角标点，不会有中文字面量绕过这套机制直接到界面。
+  - 内核账号校验与 GitHub 检查失败的几种中文说明，核心按原文认出后换成可翻译的文字；认不出的原样给出。
 
 ### 8.1.1 平台文件里的通用文案迁移对照（2026-12-03）
 

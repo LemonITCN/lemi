@@ -110,7 +110,7 @@ func (c *Core) respond(id int64, result any, err error) {
 		if e.Code == CodeInternal {
 			c.log.Error("请求处理失败", "id", id, "err", e.Message)
 		}
-		_ = c.out.write(wireResponse{ID: id, E: e})
+		_ = c.out.write(wireResponse{ID: id, E: e.localized(c.effectiveLang())})
 		return
 	}
 	if result == nil {
@@ -119,7 +119,7 @@ func (c *Core) respond(id int64, result any, err error) {
 	if werr := c.out.write(wireResponse{ID: id, R: result}); werr != nil && !errors.Is(werr, io.ErrClosedPipe) {
 		// 结果编码失败（例如处理函数返回了不能 JSON 化的值）：回一个错误，界面不至于一直等
 		c.log.Error("响应编码失败", "id", id, "err", werr)
-		_ = c.out.write(wireResponse{ID: id, E: Errf(CodeInternal, "响应编码失败")})
+		_ = c.out.write(wireResponse{ID: id, E: Errf(CodeInternal, "响应编码失败").localized(c.effectiveLang())})
 	}
 }
 

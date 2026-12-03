@@ -56,7 +56,7 @@ func (c *Core) localView(ctx context.Context) map[string]any {
 	select {
 	case <-c.ready:
 		if c.readyErr != nil {
-			v["state"], v["error"], v["error_code"] = stateError, c.readyErr.Error(), CodeCoreNotReady
+			v["state"], v["error"], v["error_code"] = stateError, text(c.readyErr, c.effectiveLang()), CodeCoreNotReady
 			return v
 		}
 	default:
@@ -441,7 +441,7 @@ func (c *Core) finishStage(r *remote, stage string) {
 	case stageDone, stageMustChange:
 		r.loginDone(stage)
 	default:
-		r.setState(stateAuth, stage, "", "", nil)
+		r.setState(stateAuth, stage, "", T{}, nil)
 	}
 }
 
@@ -629,7 +629,7 @@ func (c *Core) mServersLogout(ctx context.Context, p json.RawMessage) (any, erro
 	r.closeWS()
 	c.remoteLogout(r)
 	r.clearSession()
-	r.setState(stateAuth, stageNone, "", "", nil)
+	r.setState(stateAuth, stageNone, "", T{}, nil)
 	c.invalidateServer(r.id)
 	return map[string]any{}, nil
 }

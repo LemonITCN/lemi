@@ -3,8 +3,6 @@
 package desktop
 
 import (
-	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,17 +27,17 @@ func (h *updateHelper) installApp() error {
 	out, err := exec.Command("/usr/bin/hdiutil", "attach", "-nobrowse", "-noautoopen", "-noverify", "-readonly",
 		"-mountpoint", mnt, "-quiet", h.pkg).CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("挂载 DMG 失败：%v %s", err, strings.TrimSpace(string(out)))
+		return Tf("挂载 DMG 失败：%v %s", err, strings.TrimSpace(string(out)))
 	}
 	defer h.detachDMG(mnt)
 	src := filepath.Join(mnt, "Lemi.app")
 	if st, err := os.Lstat(src); err != nil || !st.IsDir() {
-		return errors.New("DMG 里没有 Lemi.app")
+		return Tf("DMG 里没有 Lemi.app")
 	}
 	parent := filepath.Dir(h.target)
 	stage, err := os.MkdirTemp(parent, ".Lemi-update-")
 	if err != nil {
-		return fmt.Errorf("没有权限写入 %s：%w", parent, err)
+		return Tf("没有权限写入 %s：%v", parent, err)
 	}
 	keep := false
 	defer func() {
@@ -51,11 +49,11 @@ func (h *updateHelper) installApp() error {
 	}()
 	newApp := filepath.Join(stage, "Lemi.app")
 	if out, err := exec.Command("/usr/bin/ditto", src, newApp).CombinedOutput(); err != nil {
-		return fmt.Errorf("拷出 Lemi.app 失败：%v %s", err, strings.TrimSpace(string(out)))
+		return Tf("拷出 Lemi.app 失败：%v %s", err, strings.TrimSpace(string(out)))
 	}
 	// 拷出来的这一份：签名完整，且满足当前 .app 的签名要求（同一签名身份）。先验签名，再运行里面的任何程序
 	if out, err := exec.Command("/usr/bin/codesign", "--verify", "--deep", "--strict", "-R", "="+req, newApp).CombinedOutput(); err != nil {
-		return fmt.Errorf("新版本的代码签名不完整或与当前程序不是同一签名身份，拒绝安装：%s", strings.TrimSpace(string(out)))
+		return Tf("新版本的代码签名不完整或与当前程序不是同一签名身份，拒绝安装：%s", strings.TrimSpace(string(out)))
 	}
 	if err := checkCoreVersion(filepath.Join(newApp, "Contents", "Helpers", "lemi-core"), h.ver); err != nil {
 		return err
@@ -73,12 +71,12 @@ func (h *updateHelper) installApp() error {
 func designatedRequirement(app string) (string, error) {
 	out, err := exec.Command("/usr/bin/codesign", "-d", "-r-", app).Output()
 	if err != nil {
-		return "", fmt.Errorf("读取当前程序的代码签名失败（没有签名的程序不能在线升级）：%v", err)
+		return "", Tf("读取当前程序的代码签名失败（没有签名的程序不能在线升级）：%v", err)
 	}
 	if r := parseDesignatedRequirement(string(out)); r != "" {
 		return r, nil
 	}
-	return "", errors.New("当前程序没有代码签名要求，不能在线升级")
+	return "", Tf("当前程序没有代码签名要求，不能在线升级")
 }
 
 func (h *updateHelper) detachDMG(mnt string) {

@@ -196,7 +196,7 @@ func buildSampleDB(ctx context.Context, path string) (int, error) {
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	if _, err := db.ExecContext(ctx, seedSchema); err != nil {
-		return 0, fmt.Errorf("建表失败：%w", err)
+		return 0, Tf("建表失败：%v", err)
 	}
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {

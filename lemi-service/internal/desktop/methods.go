@@ -145,7 +145,7 @@ func (c *Core) mHello(ctx context.Context, p json.RawMessage) (any, error) {
 	out := map[string]any{"version": version.Version, "protocol": Protocol, "data_dir": c.dataDir, "servers": c.serverList(ctx),
 		"settings": c.client.settings(), "strings_hash": ss.Hash, "lang": lang, "ui": in.UI, "min_server_version": MinServerVersion,
 		"install_kind": in.InstallKind, "timezone": tz, "timezone_guessed": guessed}
-	c.updater.helloFields(out)
+	c.updater.helloFields(out, lang)
 	return out, nil
 }
 
