@@ -395,8 +395,11 @@ internal sealed class SettingsWindow : Dialog
                 foreach (var x in r.ArrOrEmpty("sessions").Objs())
                 {
                     var key = x.Str("key");
-                    var name = x.Str("client_name").Length > 0 ? x.Str("client_name") : Device(x.Str("ua"));
-                    var row = K.Row(10, K.Icon(x.Str("client_kind") == "desktop" || name.StartsWith("Lemi", StringComparison.Ordinal) ? "monitor" : "globe", 14, TK.Text2),
+                    // Lemi 客户端登录的会话带 client: {kind, name, platform, version}（desktop.md §6），显示成「Lemi 客户端 · 主机名」
+                    var client = x.Obj("client");
+                    var desktop = client?.Str("kind") == "desktop";
+                    var name = desktop ? L.T("settings.desktopClient", "name", client!.Str("name").Length > 0 ? client.Str("name") : "-") : Device(x.Str("ua"));
+                    var row = K.Row(10, K.Icon(desktop ? "monitor" : "globe", 14, TK.Text2),
                         K.Grow(K.Col(1, K.Row(6, K.Text(name, 12.5, TK.Text), x.Bool("current") ? K.Badge(L.T("settings.thisDevice"), TK.Accent, TK.AccentSoft) : null),
                             K.Faint(x.Str("ip") + " · " + Fmt.Relative(x.Num("last_seen_at")), 11))),
                         x.Bool("current") ? null : K.Button(L.T("settings.signOut"), () => Ui.Run(async () =>
@@ -494,7 +497,7 @@ internal sealed class SettingsWindow : Dialog
             col.Children.Add(K.Section(L.T("settings.wsBasic"),
                 K.FormRow(L.T("common.name"), K.Width(name, 300)),
                 K.FormRow(L.T("common.description"), K.Width(desc, 420)),
-                K.FormRow(L.T("settings.myRole"), K.Text(L.T("settings.roles." + (w.MyRole.Length > 0 ? w.MyRole : "admin")), 12.5)),
+                K.FormRow(L.T("settings.myRole"), K.Text(L.T("settings.roles." + (w.MyRole.Length > 0 ? w.MyRole : "none")), 12.5)),
                 admin ? K.Left(K.Primary(L.T("common.save"), () => Ui.Run(async () =>
                 {
                     try
@@ -508,7 +511,8 @@ internal sealed class SettingsWindow : Dialog
         }
         col.Children.Add(K.Section(L.T("settings.wsNew"), K.Text(L.T("settings.wsNewHint"), 12, TK.Text2, wrap: true),
             K.Left(K.Button(L.T("settings.wsNew"), () => Ui.Run(async () => { await CreateWorkspace(s); nav.Refresh(); body.Refresh(); }), "plus"))));
-        if (w != null && w.AtLeast("owner"))
+        // 删除空间：空间所有者或实例管理员（同网页版）
+        if (w != null && (w.MyRole == "owner" || s.IsAdmin))
             col.Children.Add(K.Section(L.T("settings.wsDelete"), K.Text(L.T("settings.wsDeleteHint"), 12, TK.Text2, wrap: true),
                 K.Left(K.Button(L.T("settings.wsDelete"), () => Ui.Run(async () =>
                 {
@@ -548,7 +552,9 @@ internal sealed class SettingsWindow : Dialog
             {
                 var uid = m.Str("user_id");
                 var self = uid == s.BootUser.Str("id");
-                var role = K.Combo(roles.Select(x => (x, L.T("settings.roles." + x))), m.Str("role"), v => Ui.Run(async () =>
+                // 「所有者」只有空间所有者或实例管理员能给（同网页版）
+                var canOwner = w.MyRole == "owner" || s.IsAdmin;
+                var role = K.Combo(roles.Where(x => x != "owner" || canOwner || m.Str("role") == "owner").Select(x => (x, L.T("settings.roles." + x))), m.Str("role"), v => Ui.Run(async () =>
                 {
                     try { Render((await Core.Put(s.Id, $"/workspaces/{w.Id}/members/{uid}", Json.O("role", v))).ArrOrEmpty("members").Objs().ToList()); }
                     catch (Exception e) { Toast.Error(e); await Load(); }
@@ -576,7 +582,10 @@ internal sealed class SettingsWindow : Dialog
         }
         Ui.Run(Load);
         var add = admin ? K.Button(L.T("settings.addMember"), () => Ui.Run(async () => { await AddMember(s, w); await Load(); }), "plus") : null;
-        return K.Col(10, K.Text(L.T("settings.membersHint"), 12, TK.Text2, wrap: true), add == null ? null : K.Left(add), list);
+        // 角色说明（同网页版）
+        var desc = K.Col(4, roles.Select(r => (UIElement)K.Row(6, K.Text(L.T("settings.roles." + r), 12, TK.Text, FontWeights.SemiBold), K.Grow(K.Text(L.T("settings.roleDesc." + r), 12, TK.Text2, wrap: true)))).ToArray());
+        return K.Col(10, K.Text(L.T("settings.membersHint"), 12, TK.Text2, wrap: true), add == null ? null : K.Left(add), list,
+            K.Section(L.T("settings.rolesTitle"), desc));
     }
 
     private static async Task AddMember(ServerInfo s, WorkspaceInfo w)

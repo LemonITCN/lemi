@@ -466,7 +466,27 @@ internal static class K
         if (mono) t.SetResourceReference(TextBox.FontFamilyProperty, TK.MonoFont);
         // 只读文字不需要输入框的悬停、聚焦边框
         t.Template = SelectableTemplate();
+        // 只读文本框会吃掉滚轮：自己滚不动时交给外层（否则鼠标停在文字上整页滚不动）
+        t.PreviewMouseWheel += (_, e) =>
+        {
+            if (e.Handled) return;
+            var inner = FindScroll(t);
+            var canScroll = inner != null && (e.Delta < 0 ? inner.VerticalOffset < inner.ScrollableHeight : inner.VerticalOffset > 0);
+            if (canScroll) return;
+            e.Handled = true;
+            var parent = System.Windows.Media.VisualTreeHelper.GetParent(t) as UIElement;
+            parent?.RaiseEvent(new System.Windows.Input.MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta) { RoutedEvent = UIElement.MouseWheelEvent, Source = t });
+        };
         return t;
+    }
+
+    private static ScrollViewer? FindScroll(DependencyObject d)
+    {
+        if (d is ScrollViewer sv) return sv;
+        var n = System.Windows.Media.VisualTreeHelper.GetChildrenCount(d);
+        for (var i = 0; i < n; i++)
+            if (FindScroll(System.Windows.Media.VisualTreeHelper.GetChild(d, i)) is { } found) return found;
+        return null;
     }
 
     private static ControlTemplate? selectableTemplate;
@@ -563,14 +583,45 @@ internal static class K
         return b;
     }
 
-    public static ScrollViewer Scroll(UIElement content, bool horizontal = false) => new()
+    public static ScrollViewer Scroll(UIElement content, bool horizontal = false)
     {
-        Content = Detached(content),
-        VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-        HorizontalScrollBarVisibility = horizontal ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled,
-        Focusable = false,
-        PanningMode = PanningMode.Both,
-    };
+        var sv = new ScrollViewer
+        {
+            Content = Detached(content),
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = horizontal ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled,
+            Focusable = false,
+            PanningMode = PanningMode.Both,
+        };
+        ForwardWheel(sv);
+        return sv;
+    }
+
+    /// <summary>
+    /// 滚轮交给真正能滚的那一层：Markdown 正文（RichTextBox）、代码块、只读文本框里都有一个不能纵向滚动的内层
+    /// ScrollViewer，它会吞掉滚轮，鼠标停在上面时外层滚不动。外层先接住滚轮：鼠标下面有真能纵向滚动的内层
+    /// （编辑器、多行输入框、行没显示全的表格）时交给它，否则滚动外层。
+    /// </summary>
+    public static void ForwardWheel(ScrollViewer sv)
+    {
+        sv.PreviewMouseWheel += (_, e) =>
+        {
+            if (e.Handled || sv.ScrollableHeight <= 0) return;
+            for (var d = e.OriginalSource as DependencyObject; d != null && !ReferenceEquals(d, sv); d = WheelParent(d))
+            {
+                if (d is ScrollViewer inner && inner.VerticalScrollBarVisibility != ScrollBarVisibility.Disabled && inner.ScrollableHeight > 0) return;
+                if (d is DataGridView dg && dg.Children.OfType<System.Windows.Controls.Primitives.ScrollBar>().Any(b => b.Orientation == Orientation.Vertical && b.Visibility == Visibility.Visible)) return;
+            }
+            var step = (SystemParameters.WheelScrollLines > 0 ? SystemParameters.WheelScrollLines : 3) * 16.0;
+            sv.ScrollToVerticalOffset(sv.VerticalOffset - e.Delta / 120.0 * step);
+            e.Handled = true;
+        };
+    }
+
+    private static DependencyObject? WheelParent(DependencyObject d) =>
+        d is System.Windows.Media.Visual or System.Windows.Media.Media3D.Visual3D
+            ? System.Windows.Media.VisualTreeHelper.GetParent(d) ?? LogicalTreeHelper.GetParent(d)
+            : LogicalTreeHelper.GetParent(d);
 
     // ---------- 按钮 ----------
 

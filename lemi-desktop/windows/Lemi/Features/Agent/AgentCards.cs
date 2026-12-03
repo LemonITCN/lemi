@@ -150,9 +150,14 @@ internal sealed class ToolCard : Border
                 col.Children.Add(new DiagramBlock(st.Server, data.Str("diagram_id"), ""));
                 break;
             case "report_write" when data.Str("report_id").Length > 0:
-                col.Children.Add(K.Row(6, K.Icon("report", 14, TK.Accent), K.Text(data.Bool("created") ? L.T("agent.reportCreated") : L.T("agent.reportUpdated"), 12, TK.Text),
-                    K.Text(data.Str("title"), 12, TK.Text2)));
+            {
+                var reportId = data.Str("report_id");
+                var title = data.Str("title");
+                col.Children.Add(K.Row(8, K.Icon("report", 16, TK.Accent),
+                    K.Grow(K.Col(1, K.Text(title, 12.5, TK.Text, FontWeights.SemiBold), K.Faint(data.Bool("created") ? L.T("agent.reportCreated") : L.T("agent.reportUpdated"), 11.5))),
+                    K.Button(L.T("common.open"), () => { if (AppState.Server(st.Server) is { } srv) ReportsModule.OpenReport(srv, st.Ws, reportId, title); }, kind: BtnKind.Ghost)));
                 break;
+            }
             case "execute_sql" when data.Arr("statements") is { } stmts:
                 foreach (var s in stmts.Objs())
                     col.Children.Add(K.Row(6, K.Icon(s.Str("error").Length > 0 ? "error" : "check", 12, s.Str("error").Length > 0 ? TK.Danger : TK.Success),

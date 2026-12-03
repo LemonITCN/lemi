@@ -13,15 +13,19 @@ internal sealed class CoreError : Exception
     public string Code { get; }
     public int Status { get; }
     public JObj? Extra { get; }
+    /// <summary>extra 的原始值（有的错误附加的是数组，例如 restore_confirm_required 的确认要求）</summary>
+    public object? ExtraRaw { get; private set; }
 
     public CoreError(string code, string message, int status = 0, JObj? extra = null) : base(message)
     {
         Code = code;
         Status = status;
         Extra = extra;
+        ExtraRaw = extra;
     }
 
-    public static CoreError From(JObj e) => new(e.Str("code", "error"), e.Str("message", e.Str("code", "error")), e.Int("status"), e.Obj("extra"));
+    public static CoreError From(JObj e) =>
+        new(e.Str("code", "error"), e.Str("message", e.Str("code", "error")), e.Int("status"), e.Obj("extra")) { ExtraRaw = e["extra"] };
 
     public bool IsCanceled => Code == "canceled";
 }
