@@ -121,13 +121,18 @@ func init() {
 	add(readM, true, "find", "count", "distinct", "listIndexes", "collStats", "aggregate")
 	add(dmlM, true, "insert", "update", "delete", "findAndModify")
 	add(ddlM, true, "create", "createIndexes", "collMod")
-	add(mInfo{kind: sqlclass.DDL, danger: "删除索引"}, true, "dropIndexes")
+	add(mInfo{kind: sqlclass.DDL, danger: "删除索引"}, true, "dropIndexes", "deleteIndexes")
 	add(mInfo{kind: sqlclass.DDL, danger: "删除集合"}, true, "drop")
-	add(ddlM, false, "renameCollection")
+	add(mInfo{kind: sqlclass.DDL, danger: "改集合名（可能覆盖目标集合）"}, false, "renameCollection")
 	add(mInfo{kind: sqlclass.DDL, danger: "删除整个数据库", confirm: "删除整个数据库必须由用户确认", meta: true}, false, "dropDatabase")
 	add(mInfo{kind: sqlclass.Admin}, true, "validate", "compact", "reIndex", "cleanupOrphaned")
-	add(adminM, false, "killOp", "killCursors", "killSessions", "setParameter", "logRotate", "createUser", "updateUser", "dropUser",
-		"grantRolesToUser", "revokeRolesFromUser", "createRole", "updateRole", "dropRole", "grantPrivilegesToRole", "revokePrivilegesFromRole",
+	add(mInfo{kind: sqlclass.Admin, danger: "终止服务器上的操作", meta: true}, false, "killOp")
+	add(mInfo{kind: sqlclass.Admin, danger: "删除用户", meta: true}, false, "dropUser")
+	add(mInfo{kind: sqlclass.Admin, danger: "删除角色", meta: true}, false, "dropRole")
+	add(mInfo{kind: sqlclass.Admin, danger: "删除库里的全部用户", confirm: "删除全部用户必须由用户确认", meta: true}, false, "dropAllUsersFromDatabase")
+	add(mInfo{kind: sqlclass.Admin, danger: "删除库里的全部角色", confirm: "删除全部角色必须由用户确认", meta: true}, false, "dropAllRolesFromDatabase")
+	add(adminM, false, "killCursors", "killSessions", "setParameter", "logRotate", "createUser", "updateUser",
+		"grantRolesToUser", "revokeRolesFromUser", "createRole", "updateRole", "grantPrivilegesToRole", "revokePrivilegesFromRole",
 		"grantRolesToRole", "revokeRolesFromRole", "replSetFreeze", "replSetMaintenance", "replSetSyncFrom", "replSetInitiate",
 		"enableSharding", "shardCollection", "addShard", "moveChunk", "splitChunk", "split", "mergeChunks", "balancerStart", "balancerStop",
 		"refineCollectionShardKey", "reshardCollection", "setDefaultRWConcern", "fsync", "fsyncUnlock", "setProfilingLevel", "flushRouterConfig",
@@ -135,7 +140,7 @@ func init() {
 		"planCacheSetFilter", "setIndexCommitQuorum", "abortReshardCollection", "clearLog", "rotateCertificates")
 	add(mInfo{kind: sqlclass.Admin, danger: "改动副本集或分片", confirm: "改动副本集或分片拓扑必须由用户确认", meta: true}, false,
 		"replSetStepDown", "replSetReconfig", "replSetResizeOplog", "setFeatureCompatibilityVersion", "removeShard", "killAllSessions",
-		"killAllSessionsByPattern", "dropAllUsersFromDatabase", "dropAllRolesFromDatabase")
+		"killAllSessionsByPattern")
 	for _, n := range []string{"eval", "$eval", "mapReduce", "group", "geoNear"} {
 		commands[strings.ToLower(n)] = cmdInfo{mInfo: mInfo{kind: sqlclass.Other, forbidden: jsForbidden}}
 	}
@@ -455,6 +460,7 @@ func classifyCmdObject(cmd *Object, refs *refCollector, depth int) (mInfo, strin
 	case "find", "count", "distinct":
 		// 只读
 	case "delete":
+		m.danger = "用命令删除文档"
 		if ds, ok := cmd.Get("deletes"); ok {
 			if a, ok := ds.(*Array); ok {
 				for _, e := range a.Elems {
@@ -490,7 +496,7 @@ func classifyCmdObject(cmd *Object, refs *refCollector, depth int) (mInfo, strin
 		if v, _ := cmd.Get("lock"); v == true {
 			m = mInfo{kind: sqlclass.Admin, danger: "锁住整个实例的写入", confirm: "锁住实例写入必须由用户确认", meta: true}
 		} else {
-			m = adminM
+			m = mInfo{kind: sqlclass.Admin, danger: "强制刷盘", meta: true}
 		}
 	case "profile":
 		if val != num(-1) {

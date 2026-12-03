@@ -1,0 +1,50 @@
+{
+ "_size": [
+  640,
+  220
+ ],
+ "id": "01testtimeonepoint000000000",
+ "kind": "echarts",
+ "title": "",
+ "option": {
+  "color": [
+   "#2a78d6"
+  ],
+  "title": {
+   "text": "只有一个时刻",
+   "textStyle": {
+    "fontSize": 13
+   }
+  },
+  "tooltip": {
+   "trigger": "axis"
+  },
+  "grid": {
+   "left": 8,
+   "right": 16,
+   "top": 36,
+   "bottom": 8,
+   "containLabel": true
+  },
+  "xAxis": {
+   "type": "time"
+  },
+  "yAxis": {
+   "type": "value",
+   "lemi_format": "duration_ms"
+  },
+  "series": [
+   {
+    "name": "延迟",
+    "type": "line",
+    "showSymbol": true,
+    "data": [
+     [
+      "2025-12-01 10:23:00",
+      128
+     ]
+    ]
+   }
+  ]
+ }
+}

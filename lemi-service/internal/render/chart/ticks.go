@@ -315,3 +315,18 @@ func timeTicks(dmin, dmax float64, target int) ([]timeTick, int) {
 	}
 	return out, st.unit
 }
+
+// singleTimeHalfSpan 时间轴上只有一个时刻（且没有 min / max、dataZoom 给出范围）时，以它为中心展开的半宽，按时刻的精度取：
+// 带毫秒的 ±1 秒，到秒的 ±1 分钟，到分钟（或整点）的 ±30 分钟，只有日期（零点）的 ±12 小时；不再一律展开成一整天。
+func singleTimeHalfSpan(ms float64) float64 {
+	t := msTime(ms)
+	switch {
+	case t.Nanosecond() != 0:
+		return msSecond
+	case t.Second() != 0:
+		return msMinute
+	case t.Hour() != 0 || t.Minute() != 0:
+		return 30 * msMinute
+	}
+	return msDay / 2
+}

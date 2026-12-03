@@ -390,6 +390,10 @@ func (c *cart) computeExtents() {
 				if !base.inView(bv) {
 					continue
 				}
+				// 时间轴、数值轴的范围包含空值点的时刻（监控曲线只有一个有效取样点时，轴仍按整段时间展开）
+				if base.kind != "category" {
+					add(base, bv)
+				}
 				sp := c.stacks[s.idx][i]
 				if math.IsNaN(sp.hi) {
 					continue
@@ -401,9 +405,6 @@ func (c *cart) computeExtents() {
 					} else if s.stack != "" {
 						add(val, sp.lo)
 					}
-				}
-				if base.kind != "category" {
-					add(base, bv)
 				}
 			case "scatter":
 				x, y := it.val(0), it.val(1)
@@ -548,8 +549,9 @@ func (c *cart) computeTicks(a *axis) {
 	case "time":
 		a.min, a.max = a.dmin, a.dmax
 		if a.min == a.max {
-			a.min -= msDay / 2
-			a.max += msDay / 2
+			half := singleTimeHalfSpan(a.min)
+			a.min -= half
+			a.max += half
 		}
 		// 刻度数按标签宽度估算（横轴约 90 像素一个，竖轴约 45 像素一个）
 		per := 90.0
