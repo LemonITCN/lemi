@@ -135,7 +135,17 @@ final class TableTab: TabController {
         grid.onFilter = { [weak self] cond in self?.addFilter(cond) }
         grid.onSubmit = { [weak self] in self?.apply(dry: false) }
         grid.loadFull = { [weak self] r, c in try await self?.loadFull(r, c) ?? .null }
-        grid.extraCellMenu = { [weak self] r, c in self?.fkMenu(r, c) ?? [] }
+        grid.extraCellMenu = { [weak self] r, c in
+            guard let self else { return [] }
+            var items = self.fkMenu(r, c)
+            // 驱动的行菜单（例如 MongoDB / ES 的「编辑整篇文档」）
+            if let conn = self.conn {
+                let extra = DriverUIRegistry.rowMenu(grid: self.grid, row: r, server: self.tab.server, ws: self.tab.workspace, conn: conn, db: self.db, table: self.table,
+                                                     catalog: self.catalog, window: self.view.window) { [weak self] in self?.load(keepOffset: true, force: true) }
+                if !extra.isEmpty { if !items.isEmpty { items.append(.separator()) }; items += extra }
+            }
+            return items
+        }
 
         let body = NSView()
         body.pin(grid)

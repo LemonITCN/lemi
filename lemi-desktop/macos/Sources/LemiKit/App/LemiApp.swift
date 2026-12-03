@@ -364,7 +364,9 @@ extension TabRegistry {
     /// 第一轮的标签类型。
     static func registerDefaults() {
         register("console", icon: "terminal") { ConsoleTab(tab: $0) }
-        register("table", icon: "table") { TableTab(tab: $0) }
+        // 驱动登记了 dataView（例如 Redis 的键视图）时表格标签整个换成它
+        register("table", icon: "table") { t in DriverUIRegistry.ui(t.conn?.driver)?.dataView?(t) ?? TableTab(tab: t) }
+        register("structure", icon: "schema") { t in DriverUIRegistry.ui(t.conn?.driver)?.structure?(t) ?? UnsupportedTab(tab: t) }
         register("designer", icon: "columns") { DesignerTab(tab: $0) }
         register("ddl", icon: "code") { DDLTab(tab: $0) }
         register("erd", icon: "erd") { ERDTab(tab: $0) }

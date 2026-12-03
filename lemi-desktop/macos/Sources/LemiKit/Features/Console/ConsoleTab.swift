@@ -469,7 +469,40 @@ final class ConsoleTab: TabController, NSSplitViewDelegate {
             grid.keyCols = ed["key"].stringArray
             grid.onFilter = nil
             grid.setData(columns: r["columns"].arrayValue.map(ResultColumn.init), rows: r["rows"].arrayValue.map { $0.arrayValue })
-            resultBody.pin(grid)
+            // 驱动的行菜单（文档结果的「编辑整篇文档」等）：来源表由 editable 给出
+            grid.extraCellMenu = { [weak self] row, _ in
+                guard let self, let conn = self.conn else { return [] }
+                return DriverUIRegistry.rowMenu(grid: self.grid, row: row, server: self.tab.server, ws: self.tab.workspace, conn: conn,
+                                                db: ed["db"].string ?? self.database, table: ed["table"].str, catalog: self.catalog, window: self.view.window) {}
+            }
+            if r["model"].str == "document" {
+                // 文档结果：表格 / JSON / 树 切换，默认视图按语言（mongo、es 默认 JSON），选过的记在标签参数里
+                let modes = ["table", "json", "tree"]
+                let mode = tab.params["docView"].string ?? DriverUIRegistry.docView(language)
+                let bar = SegmentBar(items: [tr("console.viewTable"), "JSON", tr("console.viewTree")], selected: modes.firstIndex(of: mode) ?? 0)
+                bar.onChange = { [weak self] i in self?.setParam("docView", JSON(modes[i])); self?.showActive() }
+                let content: NSView
+                switch mode {
+                case "json":
+                    let v = CodeEditor(lineNumbers: true, editable: false)
+                    v.language = "es"
+                    v.string = Cells.rowsToDocs(columns: r["columns"].arrayValue, rows: r["rows"].arrayValue).pretty()
+                    content = v
+                case "tree":
+                    let t = JSONTreeView()
+                    t.set(Cells.rowsToDocs(columns: r["columns"].arrayValue, rows: r["rows"].arrayValue), expandDepth: 0)
+                    content = t
+                default: content = grid
+                }
+                let top = hstack([bar, spacer()], spacing: 0)
+                let wrap = padded(top, NSEdgeInsets(top: 5, left: 8, bottom: 5, right: 8))
+                let v = vstack([wrap, hline(), content], spacing: 0)
+                for x in v.arrangedSubviews { x.translatesAutoresizingMaskIntoConstraints = false; x.widthAnchor.constraint(equalTo: v.widthAnchor).isActive = true }
+                content.setContentHuggingPriority(.init(1), for: .vertical)
+                resultBody.pin(v)
+            } else {
+                resultBody.pin(grid)
+            }
         case "doc":
             let v = CodeEditor(lineNumbers: true, editable: false)
             v.language = "es"

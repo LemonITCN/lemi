@@ -73,6 +73,7 @@ final class NavNode: TreeNode {
     /// 显示的名称：分组文件夹按 group 取本地化名称（同网页版 lib/nav.ts groupKey），其余用 name。
     var label: String {
         let g = node["group"].str
+        if let conn = conn, let l = DriverUIRegistry.label(conn.driver, node) { return l }
         guard kind == "folder", !g.isEmpty else { return title }
         let k = NavNode.legacyGroups.contains(g) ? "explorer." + g : "explorer.group." + g
         return L10n.has(k) ? tr(k) : title

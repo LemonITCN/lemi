@@ -92,6 +92,8 @@ struct MonSection {
     var search = ""
     /// 指标分区下面同时列出全部原始值
     var showValues = false
+    /// 通用元数据原文（驱动面板用）
+    var raw: JSON = .null
 
     init(generic j: JSON) {
         id = j["id"].str
@@ -103,6 +105,7 @@ struct MonSection {
         metrics = j["metrics"].arrayValue
         help = L10n.lang == "en" && !j["help_en"].str.isEmpty ? j["help_en"].str : j["help"].str
         showValues = kind == "metrics"
+        raw = j
     }
 
     init(legacy what: String, label: String, kind: String) {
@@ -127,7 +130,8 @@ final class MonitorTab: TabController, NSTableViewDataSource, NSTableViewDelegat
     private let table = NSTableView()
     private let tableScroll = NSScrollView()
     private let charts = NSStackView()
-    private let note = NSTextField.label("", font: Theme.smallFont, color: .secondaryLabelColor)
+    /// 分区说明：放在分区条旁边的 i 气泡里（界面不铺解释性小字）
+    private let helpBox = NSStackView()
     private var timer: Timer?
     private var loading = false
 
@@ -181,14 +185,13 @@ final class MonitorTab: TabController, NSTableViewDataSource, NSTableViewDelegat
         charts.orientation = .vertical
         charts.alignment = .leading
         charts.spacing = 12
-        note.maximumNumberOfLines = 0
         body.orientation = .vertical
         body.alignment = .leading
         body.spacing = 10
-        let bar = hstack([sectionBar, spacer(), filterField], spacing: 10)
-        let v = vstack([header, bar, note, body], spacing: 10)
+        let bar = hstack([sectionBar, helpBox, spacer(), filterField], spacing: 10)
+        let v = vstack([header, bar, body], spacing: 10)
         v.edgeInsets = NSEdgeInsets(top: 12, left: 18, bottom: 12, right: 18)
-        for x in [header, bar, note, body] as [NSView] { x.translatesAutoresizingMaskIntoConstraints = false; x.widthAnchor.constraint(equalTo: v.widthAnchor, constant: -36).isActive = true }
+        for x in [header, bar, body] as [NSView] { x.translatesAutoresizingMaskIntoConstraints = false; x.widthAnchor.constraint(equalTo: v.widthAnchor, constant: -36).isActive = true }
         body.setContentHuggingPriority(.init(1), for: .vertical)
         root.pin(v)
         view = root
@@ -300,21 +303,44 @@ final class MonitorTab: TabController, NSTableViewDataSource, NSTableViewDelegat
         switchTo(i)
     }
 
+    private func setHelp(_ text: String) {
+        helpBox.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        if !text.isEmpty { helpBox.addArrangedSubview(InfoButton(text)) }
+    }
+
+    /// 当前分区换成了驱动的面板（例如 Redis 的大键分析、慢日志）：面板自己取数
+    private var panelActive = false
+
     private func switchTo(_ i: Int) {
         current = i
         tab.params["section"] = JSON(section?.id ?? "")
+        timer?.invalidate()
+        if let s = section, let c = conn, let make = DriverUIRegistry.ui(c.driver)?.monitorPanels[s.id] {
+            panelActive = true
+            filterField.isHidden = true
+            setHelp("")
+            updated.stringValue = ""
+            body.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            let p = make(MonitorPanelContext(server: tab.server, conn: c, section: s.raw, window: view.window))
+            body.addArrangedSubview(p)
+            p.translatesAutoresizingMaskIntoConstraints = false
+            p.widthAnchor.constraint(equalTo: body.widthAnchor).isActive = true
+            p.setContentHuggingPriority(.init(1), for: .vertical)
+            return
+        }
+        panelActive = false
+        filterField.isHidden = false
         columns = []; rows = []; shown = []; values = []; samples = []; prevRaw = nil
         filterField.stringValue = ""
         filterField.placeholderString = section?.search.isEmpty == false ? section!.search : tr("common.search")
-        note.stringValue = section?.help ?? ""
-        note.isHidden = note.stringValue.isEmpty
+        setHelp(section?.help ?? "")
         Task { await refresh() }
     }
 
     // MARK: 取数
 
     private func refresh() async {
-        guard let s = section, let c = conn, !loading else { return }
+        guard !panelActive, let s = section, let c = conn, !loading else { return }
         loading = true
         defer { loading = false; schedule() }
         do {

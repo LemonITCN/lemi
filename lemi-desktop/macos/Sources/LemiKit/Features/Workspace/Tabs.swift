@@ -172,6 +172,11 @@ public final class TabManager {
         for t in tabs where t.server == server && t.connectionId == connection { remove(t) }
     }
 
+    /// 对象被删除、改名后关闭打开着它的标签（不询问未保存的改动：对象已经不在了）
+    public func closeWhere(_ match: (WorkspaceTab) -> Bool) {
+        for t in tabs where match(t) { remove(t) }
+    }
+
     public func move(from: Int, to: Int) {
         guard from != to, tabs.indices.contains(from), tabs.indices.contains(to) else { return }
         let t = tabs.remove(at: from)
@@ -274,6 +279,17 @@ public enum Open {
         if !catalog.isEmpty { p["catalog"] = JSON(catalog) }
         return TabManager.shared.open(kind: "ddl", server: server, workspace: ws, connectionId: c.id, params: p, title: name + " · DDL",
                                       key: "ddl:\(server):\(c.id):\(catalog):\(db):\(kind):\(name)")
+    }
+
+    /// 非关系库的结构标签（索引、校验规则、映射、设置…），section 定位到分区
+    @discardableResult
+    public static func structure(_ server: String, _ ws: String, _ c: Conn, db: String, name: String, catalog: String = "", section: String = "") -> WorkspaceTab {
+        var p: JSON = ["database": JSON(db), "name": JSON(name), "table": JSON(name), "section": JSON(section)]
+        if !catalog.isEmpty { p["catalog"] = JSON(catalog) }
+        let t = TabManager.shared.open(kind: "structure", server: server, workspace: ws, connectionId: c.id, params: p, title: name + " · " + tr("explorer.act.design"),
+                                       key: "structure:\(server):\(c.id):\(catalog):\(db):\(name)")
+        if !section.isEmpty, t.params["section"].str != section { t.params["section"] = JSON(section); t.controller?.activated() }
+        return t
     }
 
     @discardableResult
