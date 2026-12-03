@@ -1,7 +1,9 @@
 package desktop
 
 import (
+	"context"
 	"encoding/base64"
+	"encoding/json"
 
 	"rsc.io/qr"
 )
@@ -24,6 +26,31 @@ func (q *QR) Black(x, y int) bool {
 	}
 	i := y*q.Size + x
 	return b[i/8]&(0x80>>(i%8)) != 0
+}
+
+// maxQRText qr.encode 的内容上限（纠错等级 M 下最大的二维码按字节最多放 2331 字节）。
+const maxQRText = 2331
+
+// qr.encode {text} → QR {size, bits}：把任意文本做成二维码位图（格式同 servers.totp_setup 的 qr），
+// 给扫码授权（例如百度网盘）之类的界面用。
+func mQREncode(ctx context.Context, p json.RawMessage) (any, error) {
+	var in struct {
+		Text string `json:"text"`
+	}
+	if err := bind(p, &in); err != nil {
+		return nil, err
+	}
+	if in.Text == "" {
+		return nil, badRequest("text 不能为空")
+	}
+	if len(in.Text) > maxQRText {
+		return nil, badRequest("内容太长（%d 字节），一个二维码最多放 %d 字节", len(in.Text), maxQRText)
+	}
+	q, err := makeQR(in.Text)
+	if err != nil {
+		return nil, badRequest("生成二维码失败：%v", err)
+	}
+	return q, nil
 }
 
 // makeQR 生成二维码（纠错等级 M）。
