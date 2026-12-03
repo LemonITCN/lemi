@@ -295,6 +295,9 @@ func (m *classModel) render(c *ctx) *scene.Scene {
 		g.Edges = append(g.Edges, le)
 	}
 	res := layout.Layout(g)
+	if compactSpacing(g, res) {
+		res = layout.Layout(g)
+	}
 	b := scene.New(0, 0, "")
 	type lbl struct {
 		x, y float64
