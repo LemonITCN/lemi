@@ -260,11 +260,21 @@ DDL（`DDL(db, kind, name)`，kind：table、view、matview、function、procedu
   3. 主键变化：`DROP CONSTRAINT 原主键名` + `ADD PRIMARY KEY (…)`；
   4. 新增或重建的索引（`CREATE [UNIQUE] INDEX [CONCURRENTLY] … USING 方法 (…) [INCLUDE (…)] [WHERE …]`），唯一约束建出的索引用
      `DROP CONSTRAINT`；锁定的索引（表达式、部分、INCLUDE、非 btree）原样保留，只能删除；
-  5. 新增或重建的检查约束与外键（`ADD CONSTRAINT … CHECK (…)` / `FOREIGN KEY … REFERENCES … ON DELETE … ON UPDATE …`）；
+  5. 新增或重建的检查约束与外键（`ADD CONSTRAINT … CHECK (…)` / `FOREIGN KEY … REFERENCES … ON DELETE … ON UPDATE …`），
+     只差校验的检查约束用 `VALIDATE CONSTRAINT`；
   6. 注释（表、列）有变化才写 `COMMENT ON … IS …`（空串写 `IS NULL`）；
   7. 表空间：设计器给了且不同时 `SET TABLESPACE`；自增起点 `ALTER COLUMN … RESTART WITH n`（serial 列用 `setval`）；
   8. 改表名放在最后（`ALTER TABLE … RENAME TO`），前面的语句都用原名。
 - 没有引擎、字符集；排序规则按列（`COLLATE`），只对字符串类型有效。`next.Checks == nil` 表示设计器没有改检查约束（不删除）。
+- 检查约束的写法：只写表达式（`price > 0`），或写完整子句（`CHECK (price > 0) [NO INHERIT] [NOT VALID]`，PG 18 还有
+  `NOT ENFORCED`）。读回来的约束是 `pg_get_constraintdef` 的原文，属性已经写在括号后面，`not_valid` / `no_inherit` 标记也是 true。
+  - 属性取原文与标记的并集，生成时每个只写一次；`NOT ENFORCED` 时不再写 `NOT VALID`；`CREATE TABLE` 里不写 `NOT VALID`
+    （新表没有数据，PG 也会忽略）。括号后面有属性以外的内容时整段原样使用，由数据库报错。
+  - 与现有约束按名称比较，表达式规范化后比较（引号外的大小写、空白、注释不算区别；字符串、引号标识符里的算），属性按并集比较：
+    没变不生成语句；只差「NOT VALID → 已校验」（原文与标记都去掉 `NOT VALID`）生成 `ALTER TABLE … VALIDATE CONSTRAINT`；
+    已校验的约束标成 `NOT VALID` 没有意义（它只影响添加时要不要检查已有数据），不生成语句；其他变化先删后加。
+- 索引方法：唯一索引与主键只能用 B-tree（PostgreSQL 只有 B-tree 支持唯一），选了 HASH、GIN、GiST、BRIN、SP-GiST 等在生成预览时
+  就拒绝并说明原因，不等执行时由数据库报错；不认识的方法名只能是标识符，原样写进 `USING`。
 - 外键动作：NO ACTION / RESTRICT / CASCADE / SET NULL / SET DEFAULT。
 
 ## 11. 服务器监控（通用 `MonitorProvider`）
@@ -434,8 +444,8 @@ ALTER TABLE "users" ADD CONSTRAINT "users_pkey" PRIMARY KEY ("id");
   pg_dump 方式不可用并给出原因，自研导出器是默认方式。
 - 版本选择（`PickPG`，在 `dumptools` 的 init 里用 `RegisterFamily` 换掉内置的 `PickMinAtLeastMajor`）：`pg_dump` 不能导出比自己新的服务器，所以用「不低于服务器主版本的最老主版本」，同一主版本里取最新的小版本：
   12 及以下用 13（低于 12 另给警告）；清单里缺某个主版本时用更高的下一个主版本（警告）；服务器比清单里最新的客户端还新时报错
-  「请改用 Lemi 自研导出器」，不硬导。`psql`、`pg_restore` 用同一套。实例管理员的工具页（`/admin/dumptools`）目前只管 mysql 族，
-  还不能指定服务器上已安装的 PG 客户端。
+  「请改用 Lemi 自研导出器」，不硬导。`psql`、`pg_restore` 用同一套。实例管理员在工具页（`/admin/dumptools`，「设置 → 数据库工具」的 PostgreSQL 分区）
+  可以下载、删除各版本，也可以指定服务器上已安装的 pg_dump、pg_restore、psql（三个都要指定；指定了就不按清单选版本，客户端比服务器旧时 pg_dump 自己报错）。
 - 安装（`Manager.InstallFamily("postgres", …)`）：下载 → 校验 SHA-256 → 安全解压（与 mysql 工具包同一套：拒绝绝对路径、`..`、
   符号链接与设备文件，限制文件数与大小）→ **在本机运行一次 `pg_dump --version` 自检（`Family.Verify` 钩子），版本与清单一致才标记安装完成**（决定：Linux 包对 glibc 有最低
   要求，系统太旧、数据目录挂载为 noexec 等情况在安装时就给出带程序原始输出的错误，而不是等到备份时）。预装目录（Docker 镜像）布局
@@ -537,8 +547,8 @@ ALTER TABLE "users" ADD CONSTRAINT "users_pkey" PRIMARY KEY ("id");
   还原、还原校验、校验连接）；工具清单并入 `families.postgres`；前端：控制台语言、对象树的 PG 节点与 ddl 动作、按 catalog 打开
   设计器 / DDL / ER / 导入导出 / 运行 SQL 文件 / 表操作、控制台切换数据库、备份计划与还原的 PG 方式与校验连接。
 - 留给主控：合并后运行 `go run ./internal/desktop/strings/gen`（网页版新增了 PG 相关文案，`internal/desktop` 不在本驱动的改动范围）；
-  Docker 镜像预装 PG 客户端（清单有内容之后）；实例管理员的工具页（`/admin/dumptools`）目前只管 mysql 族；运行一次
-  postgres-tools 工作流填 `families.postgres`。
+  Docker 镜像预装 PG 客户端（清单有内容之后）；运行一次 postgres-tools 工作流填 `families.postgres`。
+  （实例管理员的工具页已由主干改为按族管理，含 postgres 族。）
 - 留给公共渲染引擎（`internal/render`，不在本驱动的改动范围）：`render/lang` 的 `TestSplitSharedCases` 读共享用例
   `sqlsplit/testdata/cases.json`，除 sqlite 外一律按 MySQL 切，共享用例加了 51 条 postgres 之后会失败，应改为 postgres 用
   `LangPostgres`。按 postgres 跑时引擎的 PG 切分有 4 条与服务端不同，应向服务端（与 psql 的词法一致）看齐：反斜杠元命令
@@ -567,3 +577,6 @@ ALTER TABLE "users" ADD CONSTRAINT "users_pkey" PRIMARY KEY ("id");
 16. 备份是默认数据库里的模式；`pgbackup` 放在驱动包外；pg_dump 用 `--clean --if-exists`，全部模式时整库导出、部分模式时按模式导出并去掉
     public 的删除重建；还原 pg_dump 备份时跳过继承来的约束；校验时自研导入器可以建扩展（§16）。
 17. 控制台切换数据库要换会话：有未提交事务先确认；只有连接设置了「显示全部数据库」时出现数据库下拉。
+18. 检查约束的 `NOT VALID` 等属性取原文与标记的并集：哪一边写了都算，生成时只写一次；要校验一条 `NOT VALID` 的约束，原文与标记都去掉
+    `NOT VALID`，生成 `VALIDATE CONSTRAINT` 而不是先删后加（§10）。
+19. 唯一索引、主键配 B-tree 以外的方法在生成预览时拒绝（§10）。

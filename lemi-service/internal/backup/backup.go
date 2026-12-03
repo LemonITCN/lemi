@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -83,6 +84,8 @@ type Service struct {
 	stopCtx context.Context
 	stop    context.CancelFunc
 	now     func() time.Time
+	// settingsMu 串行化空间备份设置的「读出—合并—写回」。
+	settingsMu sync.Mutex
 }
 
 // New 创建备份服务。
@@ -493,16 +496,26 @@ func (w WSSettings) VerifyConnectionFor(driverID string) string {
 // verifyKey 其他驱动校验连接的设置键（MySQL 仍在 backup_settings 表里）。
 func verifyKey(wsID string) string { return "backup.verify_connections:" + wsID }
 
-// GetWSSettings 读空间设置。
+// GetWSSettings 读空间设置（读失败时按没有设置）。
 func (s *Service) GetWSSettings(ctx context.Context, wsID string) WSSettings {
-	var v string
-	_ = s.Store.GetW(ctx, &v, `SELECT verify_connection_id FROM backup_settings WHERE workspace_id = ?`, wsID)
-	out := WSSettings{VerifyConnectionID: v, VerifyConnections: map[string]string{}}
-	_, _ = s.Settings.GetJSON(ctx, verifyKey(wsID), &out.VerifyConnections)
+	out, _ := s.loadWSSettings(ctx, wsID)
+	return out
+}
+
+// loadWSSettings 读空间设置：没有设置过时为空；读失败返回错误（合并写回前不能把读失败当成「没有设置」）。
+func (s *Service) loadWSSettings(ctx context.Context, wsID string) (WSSettings, error) {
+	out := WSSettings{VerifyConnections: map[string]string{}}
+	err := s.Store.GetW(ctx, &out.VerifyConnectionID, `SELECT verify_connection_id FROM backup_settings WHERE workspace_id = ?`, wsID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return out, err
+	}
+	if _, err := s.Settings.GetJSON(ctx, verifyKey(wsID), &out.VerifyConnections); err != nil {
+		return out, err
+	}
 	if out.VerifyConnections == nil {
 		out.VerifyConnections = map[string]string{}
 	}
-	return out
+	return out, nil
 }
 
 // checkVerifyConn 校验连接必须是本空间、指定驱动、非只读的连接。
@@ -523,37 +536,134 @@ func (s *Service) checkVerifyConn(ctx context.Context, wsID, driverID, id string
 	return nil
 }
 
-// SetWSSettings 保存空间设置（MySQL 校验连接必须是本空间的 MySQL 连接；其他驱动的校验连接必须是同类型连接，
-// 且该驱动的备份需要校验连接）。VerifyConnections 为 nil 时保持原值。
-func (s *Service) SetWSSettings(ctx context.Context, wsID string, in WSSettings) error {
-	if in.VerifyConnectionID != "" {
-		if err := s.checkVerifyConn(ctx, wsID, "mysql", in.VerifyConnectionID); err != nil {
+// WSSettingsPatch 是对空间备份设置的一次修改（PUT /backups/settings）：没给的项保持原值。
+//   - VerifyConnectionID：nil 不改；空串清除 MySQL 的校验连接；否则设为该连接。
+//   - VerifyConnections：按驱动逐项合并，只改出现的驱动；值为 nil 或空串清除该驱动的校验连接。
+//     键 mysql 等同 VerifyConnectionID（两处都给且不一致时报错）。
+type WSSettingsPatch struct {
+	VerifyConnectionID *string
+	VerifyConnections  map[string]*string
+}
+
+// ParseWSSettingsPatch 解析 PUT /backups/settings 的请求体，区分「没给」「null」与字符串：
+// verify_connection_id 为 null 或空串表示清除；verify_connections 为 null 视同没给；其中某项为 null 或空串表示清除该驱动。
+// 不认识的字段忽略。
+func ParseWSSettingsPatch(body map[string]json.RawMessage) (WSSettingsPatch, error) {
+	var p WSSettingsPatch
+	if raw, ok := body["verify_connection_id"]; ok {
+		var v *string
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return p, apperr.Bad("verify_connection_id 必须是连接 ID 或 null")
+		}
+		if v == nil {
+			v = new(string)
+		}
+		p.VerifyConnectionID = v
+	}
+	if raw, ok := body["verify_connections"]; ok {
+		var m map[string]*string
+		if err := json.Unmarshal(raw, &m); err != nil {
+			return p, apperr.Bad("verify_connections 必须是「驱动 ID → 连接 ID 或 null」的对象")
+		}
+		p.VerifyConnections = m
+	}
+	return p, nil
+}
+
+// PatchWSSettings 按 WSSettingsPatch 修改空间设置。改动的项要校验：MySQL 校验连接必须是本空间的 MySQL 连接；
+// 其他驱动的校验连接必须是本空间同类型、非只读的连接，且该驱动的备份需要校验连接。没有改动的项不重新校验
+// （连接后来被删或改成只读时，校验时会报错，不影响改其他驱动的设置）。
+func (s *Service) PatchWSSettings(ctx context.Context, wsID string, p WSSettingsPatch) error {
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+	cur, err := s.loadWSSettings(ctx, wsID)
+	if err != nil {
+		return err
+	}
+	trim := func(v *string) string {
+		if v == nil {
+			return ""
+		}
+		return strings.TrimSpace(*v)
+	}
+	var mysqlWant *string
+	if p.VerifyConnectionID != nil {
+		v := trim(p.VerifyConnectionID)
+		mysqlWant = &v
+	}
+	if raw, ok := p.VerifyConnections["mysql"]; ok {
+		v := trim(raw)
+		if mysqlWant != nil && *mysqlWant != v {
+			return apperr.Bad("verify_connection_id 与 verify_connections.mysql 不一致")
+		}
+		mysqlWant = &v
+	}
+	mysqlChanged := mysqlWant != nil && *mysqlWant != cur.VerifyConnectionID
+	if mysqlChanged && *mysqlWant != "" {
+		if err := s.checkVerifyConn(ctx, wsID, "mysql", *mysqlWant); err != nil {
 			return err
 		}
 	}
-	var others map[string]string
-	if in.VerifyConnections != nil {
-		others = map[string]string{}
-		for drv, id := range in.VerifyConnections {
-			id = strings.TrimSpace(id)
-			if drv == "mysql" || id == "" {
-				continue
+	others := make(map[string]string, len(cur.VerifyConnections))
+	for drv, id := range cur.VerifyConnections {
+		others[drv] = id
+	}
+	othersChanged := false
+	drivers := make([]string, 0, len(p.VerifyConnections))
+	for drv := range p.VerifyConnections {
+		drivers = append(drivers, drv)
+	}
+	sort.Strings(drivers) // 多项出错时报告的总是同一项
+	for _, drv := range drivers {
+		if drv == "mysql" {
+			continue
+		}
+		id := trim(p.VerifyConnections[drv])
+		if id == "" {
+			if _, ok := others[drv]; ok {
+				delete(others, drv)
+				othersChanged = true
 			}
-			if k, ok := KitFor(drv); !ok || !k.VerifyConnection {
-				return apperr.Bad("%s 的备份不需要校验连接", drv)
-			}
-			if err := s.checkVerifyConn(ctx, wsID, drv, id); err != nil {
-				return err
-			}
-			others[drv] = id
+			continue
+		}
+		if others[drv] == id {
+			continue
+		}
+		if k, ok := KitFor(drv); !ok || !k.VerifyConnection {
+			return apperr.Bad("%s 的备份不需要校验连接", drv)
+		}
+		if err := s.checkVerifyConn(ctx, wsID, drv, id); err != nil {
+			return err
+		}
+		others[drv] = id
+		othersChanged = true
+	}
+	if mysqlChanged {
+		if _, err := s.Store.Exec(ctx, `INSERT INTO backup_settings (workspace_id, verify_connection_id, updated_at) VALUES (?,?,?)
+		ON CONFLICT(workspace_id) DO UPDATE SET verify_connection_id = excluded.verify_connection_id, updated_at = excluded.updated_at`, wsID, *mysqlWant, store.Now()); err != nil {
+			return err
 		}
 	}
-	_, err := s.Store.Exec(ctx, `INSERT INTO backup_settings (workspace_id, verify_connection_id, updated_at) VALUES (?,?,?)
-		ON CONFLICT(workspace_id) DO UPDATE SET verify_connection_id = excluded.verify_connection_id, updated_at = excluded.updated_at`, wsID, in.VerifyConnectionID, store.Now())
-	if err != nil || others == nil {
-		return err
+	if othersChanged {
+		return s.Settings.SetJSON(ctx, verifyKey(wsID), others)
 	}
-	return s.Settings.SetJSON(ctx, verifyKey(wsID), others)
+	return nil
+}
+
+// SetWSSettings 是 PatchWSSettings 的结构体写法（Go 调用方用）：VerifyConnectionID 为空表示不改 MySQL 的校验连接
+// （要清除请用 PatchWSSettings）；VerifyConnections 按驱动逐项合并，值为空串时清除该驱动的校验连接。
+func (s *Service) SetWSSettings(ctx context.Context, wsID string, in WSSettings) error {
+	var p WSSettingsPatch
+	if id := strings.TrimSpace(in.VerifyConnectionID); id != "" {
+		p.VerifyConnectionID = &id
+	}
+	if in.VerifyConnections != nil {
+		p.VerifyConnections = make(map[string]*string, len(in.VerifyConnections))
+		for drv, id := range in.VerifyConnections {
+			p.VerifyConnections[drv] = &id
+		}
+	}
+	return s.PatchWSSettings(ctx, wsID, p)
 }
 
 // ---------------- 实时推送 ----------------

@@ -162,6 +162,28 @@ type Restorer interface {
 	Restore(ctx context.Context, env *RestoreEnv, src io.Reader) (map[string]any, error)
 }
 
+// RestorerNamer 由还原方式实现（可选）：界面上的名称（中文、英文），GET /backups/methods 的 restore_methods 里返回。
+// 没实现时：lemi 为「Lemi 自研导入器」，其他用 ID。
+type RestorerNamer interface {
+	Name() (zh, en string)
+}
+
+// RestorerName 还原方式的显示名（中文、英文）。
+func RestorerName(r Restorer) (string, string) {
+	if n, ok := r.(RestorerNamer); ok {
+		if zh, en := n.Name(); zh != "" {
+			if en == "" {
+				en = zh
+			}
+			return zh, en
+		}
+	}
+	if r.ID() == RestoreLemi {
+		return "Lemi 自研导入器", "Lemi importer"
+	}
+	return r.ID(), r.ID()
+}
+
 // Method 是一种备份方式。
 type Method interface {
 	Info() MethodInfo
@@ -273,8 +295,16 @@ func methodOf(driverID, method string) (*Kit, Method, error) {
 
 // methodExt 方式的文件扩展名（未注册时按 SQL 处理）。
 func methodExt(driverID, method string) string {
-	if _, m, err := methodOf(driverID, method); err == nil && m.Info().Ext != "" {
-		return m.Info().Ext
+	if _, m, err := methodOf(driverID, method); err == nil {
+		return extOf(m)
+	}
+	return ".sql"
+}
+
+// extOf 方式产出文件的扩展名：MethodInfo.Ext，没声明时按 SQL 文本（.sql）。
+func extOf(m Method) string {
+	if e := m.Info().Ext; e != "" {
+		return e
 	}
 	return ".sql"
 }
@@ -299,7 +329,8 @@ func (s *Service) availability(ctx context.Context, k *Kit, c *conns.Connection)
 	hasDefault := false
 	for i, m := range k.Methods {
 		a := m.Available(ctx, e)
-		out[i] = methodView{ID: m.Info().ID, Available: a.Available, Default: a.Default && a.Available, Reason: a.Reason, Warnings: a.Warnings}
+		out[i] = methodView{ID: m.Info().ID, Available: a.Available, Default: a.Default && a.Available, Reason: a.Reason, Warnings: a.Warnings,
+			Ext: extOf(m), RestoreMethods: restoreViews(ctx, m, e)}
 		hasDefault = hasDefault || out[i].Default
 	}
 	if !hasDefault {
@@ -320,6 +351,35 @@ type methodView struct {
 	Default   bool     `json:"default,omitempty"`
 	Reason    string   `json:"reason,omitempty"`
 	Warnings  []string `json:"warnings,omitempty"`
+	// Ext 产出文件的扩展名（不含压缩与加密后缀），例如 .sql、.db、.archive、.lemimongo、.lemiredis、.redis、.lemies。
+	Ext string `json:"ext"`
+	// RestoreMethods 这种备份能用的还原方式，按优先顺序（还原时不指定就用第一个可用的）。
+	RestoreMethods []restoreView `json:"restore_methods"`
+}
+
+// restoreView 是 methodView 里的一种还原方式。
+type restoreView struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	NameEN    string `json:"name_en"`
+	Available bool   `json:"available"`
+	Reason    string `json:"reason,omitempty"`
+}
+
+// restoreViews 方式的全部还原方式与在本平台是否可用。
+func restoreViews(ctx context.Context, m Method, e *Env) []restoreView {
+	rs := m.Restorers()
+	out := make([]restoreView, 0, len(rs))
+	for _, r := range rs {
+		zh, en := RestorerName(r)
+		ok, why := r.Available(ctx, e)
+		v := restoreView{ID: r.ID(), Name: zh, NameEN: en, Available: ok}
+		if !ok {
+			v.Reason = why
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 // chooseRestorer 选还原方式：want 为空时取第一个可用的；指定了就必须是这种备份能用的、而且可用。

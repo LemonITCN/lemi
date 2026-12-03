@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/LemonITCN/lemi/lemi-service/internal/driver"
@@ -153,20 +154,310 @@ func quoteList(cols []string) string {
 	return strings.Join(q, ", ")
 }
 
-// checkExpr 检查约束 → CHECK (…) 完整写法。
-func checkExpr(e string) string {
-	e = strings.TrimSpace(e)
-	if strings.HasPrefix(strings.ToUpper(e), "CHECK") {
-		return e
+// ---------- 检查约束 ----------
+
+// checkDef 是拆开后的检查约束：括号里的表达式与跟在括号后面的约束属性。
+// 设计器提交的写法有两种：只写表达式（price > 0），或完整子句（CHECK (price > 0) [NO INHERIT] [NOT VALID]，PostgreSQL 18
+// 还有 NOT ENFORCED）。读回来的约束是 pg_get_constraintdef 的原文，属性已经写在括号后面，not_valid / no_inherit 标记也是 true；
+// 属性取原文与标记的并集，生成时每个属性只写一次。
+type checkDef struct {
+	expr        string // 括号里的表达式
+	noInherit   bool
+	notValid    bool
+	notEnforced bool
+	raw         string // 以 CHECK 开头但拆不开（括号不配对、括号后面有属性以外的内容）：原样使用，由数据库报错
+}
+
+// parseCheck 拆开检查约束的写法。
+func parseCheck(s string) checkDef {
+	s = strings.TrimSpace(s)
+	// CHECK 要是单独的词：checked = true 这类以 check 开头的列名是表达式
+	if len(s) < 5 || !strings.EqualFold(s[:5], "CHECK") || (len(s) > 5 && identByte(s[5])) {
+		return checkDef{expr: s}
 	}
-	return "CHECK (" + e + ")"
+	open := skipSpaceComments(s, 5)
+	if open >= len(s) || s[open] != '(' {
+		return checkDef{raw: s}
+	}
+	end := matchParen(s, open)
+	if end < 0 {
+		return checkDef{raw: s}
+	}
+	words, ok := attrWords(s[end+1:])
+	if !ok {
+		return checkDef{raw: s}
+	}
+	d := checkDef{expr: strings.TrimSpace(s[open+1 : end])}
+	for k := 0; k < len(words); k++ {
+		pair := ""
+		if k+1 < len(words) {
+			pair = words[k] + " " + words[k+1]
+		}
+		switch {
+		case pair == "NO INHERIT":
+			d.noInherit = true
+			k++
+		case pair == "NOT VALID":
+			d.notValid = true
+			k++
+		case pair == "NOT ENFORCED":
+			d.notEnforced = true
+			k++
+		case words[k] == "ENFORCED":
+		default:
+			return checkDef{raw: s}
+		}
+	}
+	return d
 }
 
-func normCheck(e string) string {
-	return strings.ToLower(strings.Join(strings.Fields(strings.ReplaceAll(strings.ReplaceAll(checkExpr(e), "(", " ( "), ")", " ) ")), " "))
+// checkOf 设计器或数据库给的检查约束 → checkDef，属性取原文与标记的并集。
+func checkOf(ck driver.CheckInfo) checkDef {
+	d := parseCheck(ck.Expr)
+	if d.raw == "" {
+		d.notValid = d.notValid || ck.NotValid
+		d.noInherit = d.noInherit || ck.NoInherit
+	}
+	return d
 }
 
+// pending 约束还没有校验已有数据（NOT VALID）。不强制的约束（NOT ENFORCED）谈不上校验。
+func (d checkDef) pending() bool { return d.notValid && !d.notEnforced }
+
+// clause 生成检查约束子句。inCreate 为 true 时（CREATE TABLE 里）不写 NOT VALID：新表没有数据，PostgreSQL 也会忽略它。
+func (d checkDef) clause(inCreate bool) string {
+	if d.raw != "" {
+		return d.raw
+	}
+	s := "CHECK (" + d.expr + ")"
+	if d.noInherit {
+		s += " NO INHERIT"
+	}
+	switch {
+	case d.notEnforced:
+		s += " NOT ENFORCED" // 不强制的约束本来就不校验，不再写 NOT VALID
+	case d.notValid && !inCreate:
+		s += " NOT VALID"
+	}
+	return s
+}
+
+type checkDiff int
+
+const (
+	checkChanged  checkDiff = iota // 先删后加
+	checkSame                      // 不用动
+	checkValidate                  // 只是要校验一条 NOT VALID 的约束：VALIDATE CONSTRAINT，不删不加
+)
+
+// compareCheck 比较现有约束 o 与设计器的目标 n：表达式按 normSQL 规范化后比较，属性按并集比较。
+// 已经校验过的约束标成 NOT VALID 没有意义（NOT VALID 只影响添加时要不要检查已有数据），当作没变。
+func compareCheck(o, n driver.CheckInfo) checkDiff {
+	od, nd := checkOf(o), checkOf(n)
+	if od.raw != "" || nd.raw != "" {
+		if normSQL(o.Expr) == normSQL(n.Expr) {
+			return checkSame
+		}
+		return checkChanged
+	}
+	if normSQL(od.expr) != normSQL(nd.expr) || od.noInherit != nd.noInherit || od.notEnforced != nd.notEnforced {
+		return checkChanged
+	}
+	if od.pending() && !nd.pending() {
+		return checkValidate
+	}
+	return checkSame
+}
+
+const (
+	lexPlain   = iota
+	lexQuoted  // 字符串、引号标识符、美元引号：内容原样
+	lexComment // -- 行注释、/* */ 块注释（可嵌套）
+)
+
+// lexAt 从 s[i] 开始的词法单元：注释与引号内容返回整段的结束位置，其他字符返回 i+1。
+func lexAt(s string, i int) (int, int) {
+	n := len(s)
+	c := s[i]
+	switch {
+	case c == '-' && i+1 < n && s[i+1] == '-':
+		if j := strings.IndexByte(s[i:], '\n'); j >= 0 {
+			return i + j, lexComment
+		}
+		return n, lexComment
+	case c == '/' && i+1 < n && s[i+1] == '*':
+		depth, j := 1, i+2
+		for j < n && depth > 0 {
+			switch {
+			case s[j] == '*' && j+1 < n && s[j+1] == '/':
+				depth--
+				j += 2
+			case s[j] == '/' && j+1 < n && s[j+1] == '*':
+				depth++
+				j += 2
+			default:
+				j++
+			}
+		}
+		return j, lexComment
+	case c == '\'' || c == '"':
+		esc := c == '\'' && i > 0 && (s[i-1] == 'E' || s[i-1] == 'e') && (i < 2 || !identByte(s[i-2]))
+		return skipQuoted(s, i, c, esc), lexQuoted
+	case c == '$' && (i == 0 || !identByte(s[i-1])):
+		k := i + 1
+		for k < n && identByte(s[k]) && s[k] != '$' && (k > i+1 || s[k] < '0' || s[k] > '9') {
+			k++
+		}
+		if k < n && s[k] == '$' {
+			tag := s[i : k+1]
+			if end := strings.Index(s[k+1:], tag); end >= 0 {
+				return k + 1 + end + len(tag), lexQuoted
+			}
+			return n, lexQuoted
+		}
+	}
+	return i + 1, lexPlain
+}
+
+func isSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'
+}
+
+func skipSpaceComments(s string, i int) int {
+	for i < len(s) {
+		if isSpace(s[i]) {
+			i++
+			continue
+		}
+		if j, kind := lexAt(s, i); kind == lexComment {
+			i = j
+			continue
+		}
+		break
+	}
+	return i
+}
+
+// matchParen s[open] 是 '('，返回与它配对的 ')' 的位置（引号、注释里的括号不算）；没有配对返回 -1。
+func matchParen(s string, open int) int {
+	depth := 0
+	for i := open; i < len(s); {
+		j, kind := lexAt(s, i)
+		if kind == lexPlain {
+			switch s[i] {
+			case '(':
+				depth++
+			case ')':
+				depth--
+				if depth == 0 {
+					return i
+				}
+			}
+		}
+		i = j
+	}
+	return -1
+}
+
+// attrWords 括号后面的约束属性 → 大写的单词；有单词以外的内容（引号、符号）时 ok 为 false。注释忽略。
+func attrWords(s string) ([]string, bool) {
+	var words []string
+	for i := 0; i < len(s); {
+		j, kind := lexAt(s, i)
+		c := s[i]
+		switch {
+		case kind == lexComment || isSpace(c):
+		case kind == lexQuoted:
+			return nil, false
+		case c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z':
+			for j = i; j < len(s) && identByte(s[j]); j++ {
+			}
+			words = append(words, strings.ToUpper(s[i:j]))
+		default:
+			return nil, false
+		}
+		i = j
+	}
+	return words, true
+}
+
+// normSQL 规范化 SQL 片段用于比较：引号外的字母转小写、空白合并、括号两侧留空格、去掉注释；
+// 字符串、引号标识符、美元引号里的内容原样保留（大小写、空白的变化都算改动）。
+func normSQL(s string) string {
+	var b strings.Builder
+	space := false
+	emit := func(t string) {
+		if space && b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		space = false
+		b.WriteString(t)
+	}
+	for i := 0; i < len(s); {
+		j, kind := lexAt(s, i)
+		c := s[i]
+		switch {
+		case kind == lexComment || isSpace(c):
+			space = true
+		case kind == lexQuoted:
+			emit(s[i:j])
+		case c == '(' || c == ')':
+			space = true
+			emit(string(c))
+			space = true
+		default:
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			emit(string(c))
+		}
+		i = j
+	}
+	return b.String()
+}
+
+// ---------- 索引 ----------
+
+// indexMethods 设计器的索引类型 → USING 后面的方法名（"" = 默认的 btree）。SPATIAL 是 MySQL 的写法，对应 gist。
 var indexMethods = map[string]string{"": "", "BTREE": "", "HASH": "hash", "GIN": "gin", "GIST": "gist", "BRIN": "brin", "SPGIST": "spgist", "SPATIAL": "gist"}
+
+var reMethodName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// ixLabel 错误信息里称呼索引：有名字用名字，新索引没起名时用列。
+func ixLabel(ix *driver.IndexInfo) string {
+	if ix.Name != "" {
+		return ix.Name
+	}
+	if len(ix.Columns) > 0 {
+		return "（" + strings.Join(ix.Columns, ", ") + "）"
+	}
+	return "（未命名）"
+}
+
+// indexMethod 设计器给的索引 → USING 后面的方法名，并检查这个方法能不能用在这个索引上。
+// PostgreSQL 只有 B-tree 支持唯一（主键、唯一约束建出的索引也都是 B-tree）；唯一索引或主键选了别的方法时，
+// 生成预览就拒绝，不等到执行才由数据库报错。
+func indexMethod(ix *driver.IndexInfo) (string, error) {
+	t := strings.TrimSpace(ix.Type)
+	method, ok := indexMethods[strings.ToUpper(t)]
+	if !ok {
+		if strings.EqualFold(t, "FULLTEXT") {
+			return "", fmt.Errorf("索引 %s：PostgreSQL 没有 FULLTEXT 索引，请用 GIN 索引配合 to_tsvector 表达式", ixLabel(ix))
+		}
+		if !reMethodName.MatchString(t) {
+			return "", fmt.Errorf("索引 %s 的方法不正确：%s", ixLabel(ix), t)
+		}
+		method = strings.ToLower(t)
+	}
+	if method != "" && ix.Primary {
+		return "", fmt.Errorf("主键 %s 不能用 %s 方法：PostgreSQL 的主键只能是 B-tree 索引", ixLabel(ix), strings.ToUpper(t))
+	}
+	if method != "" && ix.Unique {
+		return "", fmt.Errorf("唯一索引 %s 不能用 %s 方法：PostgreSQL 只有 B-tree 索引支持唯一。请把方法改成 B-tree，或者取消「唯一」",
+			ixLabel(ix), strings.ToUpper(t))
+	}
+	return method, nil
+}
 
 // createIndexSQL 新索引（设计器给的）。
 func createIndexSQL(tbl string, ix *driver.IndexInfo, concurrently bool) (string, error) {
@@ -174,12 +465,9 @@ func createIndexSQL(tbl string, ix *driver.IndexInfo, concurrently bool) (string
 		// 锁定的表达式索引只能原样保留
 		return ix.Definition, nil
 	}
-	method, ok := indexMethods[strings.ToUpper(ix.Type)]
-	if !ok {
-		if strings.EqualFold(ix.Type, "FULLTEXT") {
-			return "", fmt.Errorf("索引 %s：PostgreSQL 没有 FULLTEXT 索引，请用 GIN 索引配合 to_tsvector 表达式", ix.Name)
-		}
-		method = strings.ToLower(ix.Type)
+	method, err := indexMethod(ix)
+	if err != nil {
+		return "", err
 	}
 	if len(ix.Columns) == 0 {
 		return "", fmt.Errorf("索引 %s 没有列", ix.Name)
@@ -312,6 +600,12 @@ func (c *Conn) AlterSQL(ctx context.Context, schema string, old *driver.TableInf
 			return nil, err
 		}
 	}
+	// 唯一索引、主键配了 B-tree 以外的方法：生成预览时就拒绝
+	for i := range next.Indexes {
+		if _, err := indexMethod(&next.Indexes[i]); err != nil {
+			return nil, err
+		}
+	}
 	var newPK []string
 	for _, col := range next.Columns {
 		if col.PrimaryKey {
@@ -343,7 +637,7 @@ func createTableSQL(schema string, next *driver.TableDesign, pk []string) ([]str
 		if ck.Name != "" {
 			l += "CONSTRAINT " + QuoteIdent(ck.Name) + " "
 		}
-		lines = append(lines, l+checkExpr(ck.Expr))
+		lines = append(lines, l+checkOf(ck).clause(true))
 	}
 	create := "CREATE TABLE " + tbl + " (\n" + strings.Join(lines, ",\n") + "\n)"
 	if next.Tablespace != "" {
@@ -414,7 +708,7 @@ func alterTableSQL(schema string, old *driver.TableInfo, next *driver.TableDesig
 			if ck.Inherited {
 				continue
 			}
-			if n, ok := newCk[ck.Name]; !ok || normCheck(n.Expr) != normCheck(ck.Expr) {
+			if n, ok := newCk[ck.Name]; !ok || compareCheck(ck, n) == checkChanged {
 				drops = append(drops, "ALTER TABLE "+tbl+" DROP CONSTRAINT "+QuoteIdent(ck.Name))
 			}
 		}
@@ -591,18 +885,20 @@ func alterTableSQL(schema string, old *driver.TableInfo, next *driver.TableDesig
 			oldCk[ck.Name] = ck
 		}
 		for _, ck := range next.Checks {
-			if o, ok := oldCk[ck.Name]; ok && normCheck(o.Expr) == normCheck(ck.Expr) {
-				continue
+			if o, ok := oldCk[ck.Name]; ok {
+				switch compareCheck(o, ck) {
+				case checkSame:
+					continue
+				case checkValidate:
+					adds = append(adds, "ALTER TABLE "+tbl+" VALIDATE CONSTRAINT "+QuoteIdent(ck.Name))
+					continue
+				}
 			}
 			s := "ALTER TABLE " + tbl + " ADD "
 			if ck.Name != "" {
 				s += "CONSTRAINT " + QuoteIdent(ck.Name) + " "
 			}
-			s += checkExpr(ck.Expr)
-			if ck.NotValid {
-				s += " NOT VALID"
-			}
-			adds = append(adds, s)
+			adds = append(adds, s+checkOf(ck).clause(false))
 		}
 	}
 	for i := range next.ForeignKeys {
