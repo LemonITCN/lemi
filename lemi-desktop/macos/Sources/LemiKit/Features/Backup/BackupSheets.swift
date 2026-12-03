@@ -529,15 +529,13 @@ final class PlanEditorSheet: ScrollSheet {
                 if needVerifyConn, isAdmin, let c = conn {
                     let v = (verifyConn.selectedItem?.representedObject as? String) ?? ""
                     if v != verifyConnOrig {
-                        if c.driver == "mysql" {
-                            _ = try await API.put(server, "/workspaces/\(ws)/backups/settings", ["verify_connection_id": JSON(v)])
-                            verifyConnMySQL = v
-                        } else {
-                            var vc = verifyConns
-                            vc[c.driver] = v.isEmpty ? nil : JSON(v)
-                            _ = try await API.put(server, "/workspaces/\(ws)/backups/settings", ["verify_connections": .object(vc)])
-                            verifyConns = vc
-                        }
+                        // PUT 是部分更新（spec §23.1）：只发这个驱动的校验连接，空串表示清除；其他驱动与 MySQL 保持原值
+                        var one = JSONObject()
+                        one[c.driver] = JSON(v)
+                        let body: JSON = c.driver == "mysql" ? ["verify_connection_id": JSON(v)] : ["verify_connections": .object(one)]
+                        let saved = try await API.put(server, "/workspaces/\(ws)/backups/settings", body)
+                        verifyConns = saved["verify_connections"].object ?? verifyConns
+                        verifyConnMySQL = saved["verify_connection_id"].string ?? (c.driver == "mysql" ? v : verifyConnMySQL)
                         verifyConnOrig = v
                     }
                 }
@@ -572,6 +570,8 @@ final class RunDetailSheet: ScrollSheet {
     private let buttons = NSStackView()
     private let dlTarget = NSPopUpButton()
     private var verifyTask = ""
+    /// 这种备份方式产出文件的扩展名（GET /backups/methods 的 ext，例如 .sql、.archive、.lemiredis），取不到时为空
+    private var methodExt = ""
 
     init(server: String, workspace: String, runID: String, targets: [JSON], onChanged: @escaping () -> Void) {
         self.server = server; self.ws = workspace; self.runID = runID; self.targets = targets; self.onChanged = onChanged
@@ -599,6 +599,10 @@ final class RunDetailSheet: ScrollSheet {
 
     private func load() async {
         do { run = try await API.get(server, base) } catch { msg.show(errorText(error)) }
+        if methodExt.isEmpty, !run["connection_id"].str.isEmpty,
+           let r = try? await API.get(server, "/workspaces/\(ws)/backups/methods", ["connection": run["connection_id"].str]) {
+            methodExt = r["methods"].arrayValue.first { $0["id"].str == run["method"].str }?["ext"].str ?? ""
+        }
         render()
     }
 
@@ -688,7 +692,7 @@ final class RunDetailSheet: ScrollSheet {
             for f in ok { dlTarget.addItem(withTitle: targetName(f["target_id"].str)); dlTarget.lastItem?.representedObject = f["target_id"].str }
             if ok.count > 1 { buttons.addArrangedSubview(dlTarget) }
             let raw = Button(title: tr("backup.run.downloadRaw")) { [weak self] in self?.download("raw") }
-            let sql = Button(title: r["method"].str == "sqlite_file" ? tr("backup.run.downloadDb") : tr("backup.run.downloadSql")) { [weak self] in self?.download("sql") }
+            let sql = Button(title: downloadLabel(r)) { [weak self] in self?.download("sql") }
             buttons.addArrangedSubview(raw)
             buttons.addArrangedSubview(sql)
             if member {
@@ -715,6 +719,23 @@ final class RunDetailSheet: ScrollSheet {
         l.maximumNumberOfLines = 2
         l.preferredMaxLayoutWidth = 520
         return l
+    }
+
+    /// 「下载为原始格式」的按钮文字：SQLite 文件快照为 .db；其他按备份方式的 ext（/backups/methods），
+    /// 取不到时按备份文件名去掉加密与压缩后缀的扩展名；.sql 用「下载为 .sql」
+    private func downloadLabel(_ r: JSON) -> String {
+        if r["method"].str == "sqlite_file" { return tr("backup.run.downloadDb") }
+        var ext = methodExt
+        if ext.isEmpty {
+            var name = r["file_name"].str
+            if name.hasSuffix(".lemienc") { name = String(name.dropLast(".lemienc".count)) }
+            for suf in [".zst", ".gz"] where name.hasSuffix(suf) { name = String(name.dropLast(suf.count)) }
+            if let dot = name.lastIndex(of: "."), name[name.index(after: dot)...].allSatisfy({ $0.isLetter || $0.isNumber }), name.index(after: dot) < name.endIndex {
+                ext = String(name[dot...])
+            }
+        }
+        if ext.isEmpty || ext.lowercased() == ".sql" { return tr("backup.run.downloadSql") }
+        return tr("backup.run.downloadPlain", ["ext": ext])
     }
 
     private func download(_ format: String) {
@@ -787,7 +808,14 @@ final class RestoreWizardSheet: ScrollSheet {
     required init?(coder: NSCoder) { fatalError() }
 
     private var driver: String { run["driver"].str }
-    private var methodOptions: [String] {
+    /// 这种备份的还原方式：取自目标连接的 GET /backups/methods 里与备份方式同名的一项的 restore_methods
+    /// （{id,name,name_en,available,reason?,rename}，按优先顺序）；取不到时为 nil，按内置规则
+    private var serverRestores: [JSON]?
+    /// 取还原方式的序号（换了目标连接时作废旧的请求）
+    private var restoreSeq = 0
+    private func restoreInfo(_ id: String) -> JSON? { serverRestores?.first { $0["id"].str == id } }
+    /// 内置规则（旧服务端没有 restore_methods 时）
+    private var fallbackOptions: [String] {
         switch run["method"].str {
         case "mysqldump": return ["mysql", "lemi"]
         case "pg_dump": return ["psql", "lemi"]
@@ -797,8 +825,20 @@ final class RestoreWizardSheet: ScrollSheet {
         default: return ["lemi"]
         }
     }
-    private var method: String { (methodPopup.selectedItem?.representedObject as? String) ?? methodOptions[0] }
-    private var canMap: Bool { ["mysql", "mongodb", "redis"].contains(driver) || (driver == "postgres" && method == "lemi") }
+    private var methodOptions: [String] { serverRestores.map { $0.map { $0["id"].str } } ?? fallbackOptions }
+    private var method: String { (methodPopup.selectedItem?.representedObject as? String) ?? methodOptions.first ?? "lemi" }
+    /// 能否按 database_map 改名：服务端按各驱动的还原方式给出 rename；没有时按内置规则
+    private var canMap: Bool {
+        if let s = restoreInfo(method) { return s["rename"].boolValue }
+        return ["mysql", "mongodb", "redis"].contains(driver) || (driver == "postgres" && method == "lemi")
+    }
+    private func restoreLabel(_ id: String) -> String {
+        if let s = restoreInfo(id) {
+            let n = L10n.lang == "en" ? (s["name_en"].string ?? s["name"].str) : s["name"].str
+            if !n.isEmpty { return n }
+        }
+        return Backup.methodLabel(id)
+    }
     private var connID: String { (connPopup.selectedItem?.representedObject as? String) ?? "" }
     private var okFiles: [JSON] { run["files"].arrayValue.filter { $0["status"].str == "ok" } }
 
@@ -819,10 +859,13 @@ final class RestoreWizardSheet: ScrollSheet {
             sourcePopup.addItem(withTitle: targets.first { $0["id"].str == f["target_id"].str }?["name"].str ?? f["target_id"].str)
             sourcePopup.lastItem?.representedObject = f["target_id"].str
         }
-        for m in methodOptions { methodPopup.addItem(withTitle: Backup.methodLabel(m)); methodPopup.lastItem?.representedObject = m }
-        methodPopup.isEnabled = methodOptions.count > 1
+        methodPopup.autoenablesItems = false
+        fillMethods(keep: "")
         methodPopup.target = self
         methodPopup.action = #selector(methodChanged)
+        connPopup.target = self
+        connPopup.action = #selector(targetConnChanged)
+        loadRestoreMethods()
         Backup.progress.on(self) { [weak self] p in
             guard let self, !self.rec["id"].str.isEmpty, p["id"].str == self.rec["id"].str else { return }
             if p["done"].boolValue {
@@ -837,6 +880,45 @@ final class RestoreWizardSheet: ScrollSheet {
     }
 
     @objc private func methodChanged() { render() }
+    @objc private func targetConnChanged() { loadRestoreMethods(); render() }
+
+    /// 还原方式下拉：本平台不能用的灰掉（悬停显示原因）；keep 仍可用时保留，否则选第一个可用的
+    private func fillMethods(keep: String) {
+        methodPopup.removeAllItems()
+        for m in methodOptions {
+            methodPopup.addItem(withTitle: restoreLabel(m))
+            let it = methodPopup.lastItem
+            it?.representedObject = m
+            if let s = restoreInfo(m), !s["available"].boolValue {
+                it?.isEnabled = false
+                it?.toolTip = s["reason"].string
+            }
+        }
+        let usable = methodPopup.itemArray.filter { $0.isEnabled }.compactMap { $0.representedObject as? String }
+        let pick = usable.contains(keep) ? keep : (usable.first ?? methodOptions.first ?? "")
+        if let i = methodPopup.itemArray.firstIndex(where: { ($0.representedObject as? String) == pick }) { methodPopup.selectItem(at: i) }
+        methodPopup.isEnabled = methodOptions.count > 1
+    }
+
+    /// 按目标连接取还原方式（GET /backups/methods?connection=）；取不到时按内置规则
+    private func loadRestoreMethods() {
+        restoreSeq += 1
+        let seq = restoreSeq
+        let conn = connID
+        let keep = method
+        serverRestores = nil
+        fillMethods(keep: keep)
+        guard !conn.isEmpty else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let r = try? await API.get(self.server, "/workspaces/\(self.ws)/backups/methods", ["connection": conn])
+            guard seq == self.restoreSeq else { return }
+            let m = r?["methods"].arrayValue.first { $0["id"].str == self.run["method"].str }
+            if let list = m?["restore_methods"].array, !list.isEmpty { self.serverRestores = list }
+            self.fillMethods(keep: keep)
+            if self.step == 1 { self.render() }
+        }
+    }
 
     private func body() -> JSON {
         ["connection_id": JSON(connID), "database_map": canMap ? JSON(mapping.mapValues { JSON($0) }) : [:],
@@ -900,10 +982,10 @@ final class RestoreWizardSheet: ScrollSheet {
             }
             row(tr(pg ? "backup.restore.mappingPg" : "backup.restore.mapping"), rows, help: tr(pg ? "backup.restore.mappingHelpPg" : "backup.restore.mappingHelp"), top: 4)
         }
-        if method == "sqlite_file" {
-            // 替换整个文件的说明放进 i 气泡
+        if method == "sqlite_file" || !canMap {
+            // 替换整个文件 / 按原名还原（不能改名）的说明放进 i 气泡
             if let r = form.arrangedSubviews.last(where: { ($0 as? NSStackView)?.arrangedSubviews.contains(methodPopup) ?? false }) as? NSStackView {
-                r.addArrangedSubview(InfoButton(tr("backup.restore.sqliteReplace")))
+                r.addArrangedSubview(InfoButton(tr(method == "sqlite_file" ? "backup.restore.sqliteReplace" : "backup.restore.noRename")))
             }
         }
         let next = Button(title: tr("backup.restore.precheck"), primary: true) { [weak self] in self?.precheck() }

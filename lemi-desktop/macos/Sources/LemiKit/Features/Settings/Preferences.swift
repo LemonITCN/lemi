@@ -293,6 +293,8 @@ class PrefsPage: NSViewController {
     /// 清空重画（数据变了）
     func rebuild() {
         stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        // 旧的小节标题已经移走：页开头的说明要重新挂到新的标题上
+        lastHeader = nil
         build()
     }
 
