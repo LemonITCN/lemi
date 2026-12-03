@@ -9,6 +9,7 @@ import (
 	"net/http/cookiejar"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -230,6 +231,41 @@ func TestServiceAndNetworkSecurity(t *testing.T) {
 		t.Fatalf("重启后应自动打开：%v", st)
 	}
 	mustCall(t, c2, "service.set", map[string]any{"enabled": false})
+}
+
+// TestHelloTimezoneAndQR core.hello 带本机时区；qr.encode 生成与 servers.totp_setup 同格式的二维码。
+func TestHelloTimezoneAndQR(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Setenv("TZ", "Europe/Paris")
+	}
+	c, _ := startCore(t, t.TempDir(), nil)
+	h := hello(t, c)
+	tz, _ := h["timezone"].(string)
+	if g, ok := h["timezone_guessed"].(bool); !ok || tz == "" || (g && tz != "UTC") {
+		t.Fatalf("hello 的时区：%v %v", h["timezone"], h["timezone_guessed"])
+	}
+	if runtime.GOOS != "windows" && (tz != "Europe/Paris" || h["timezone_guessed"] != false) {
+		t.Fatalf("TZ 设了 Europe/Paris：%v %v", tz, h["timezone_guessed"])
+	}
+
+	var q desktop.QR
+	if err := c.CallInto(ctxT(t), "qr.encode", map[string]any{"text": "https://openapi.baidu.com/device?code=abcd1234"}, &q); err != nil {
+		t.Fatal(err)
+	}
+	if q.Size < 21 || (q.Size-17)%4 != 0 || q.Bits == "" {
+		t.Fatalf("二维码：%+v", q)
+	}
+	// 三个角的定位图案
+	for _, o := range [][2]int{{0, 0}, {q.Size - 7, 0}, {0, q.Size - 7}} {
+		if !q.Black(o[0], o[1]) || q.Black(o[0]+1, o[1]+1) || !q.Black(o[0]+3, o[1]+3) {
+			t.Fatalf("定位图案不对：%v", o)
+		}
+	}
+	for _, bad := range []string{"", strings.Repeat("x", 3000)} {
+		if _, err := c.Call(ctxT(t), "qr.encode", map[string]any{"text": bad}); rpcErr(t, err).Code != "bad_request" {
+			t.Fatalf("应拒绝长度 %d 的内容：%v", len(bad), err)
+		}
+	}
 }
 
 // TestSelftestSeedEnglish 英文界面：回放对话里的文字与工具卡片标题都是英文。
