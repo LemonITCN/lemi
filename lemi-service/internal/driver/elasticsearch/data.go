@@ -384,6 +384,14 @@ func fieldName(col string) string {
 	return col
 }
 
+// seqPlaceholder 预览里乐观并发参数的占位（真正执行时才读当前文档取 _seq_no / _primary_term）。
+const seqPlaceholder = "<读取时>"
+
+// previewText 预览文本里把被 URL 编码的占位还原成原文，界面直接显示（真正的请求不经过这里）。
+func previewText(s string) string {
+	return strings.ReplaceAll(s, url.QueryEscape(seqPlaceholder), seqPlaceholder)
+}
+
 func stmtText(method string, path []string, q url.Values, body []byte) string {
 	s := method + " " + PathText(path, q)
 	if body != nil {
@@ -746,9 +754,9 @@ func (c *Conn) update(ctx context.Context, table string, ch driver.DataChange, d
 		return "", nil
 	}
 	if dryRun {
-		q := k.query("if_seq_no", "<读取时>", "if_primary_term", "<读取时>", "refresh", "wait_for")
+		q := k.query("if_seq_no", seqPlaceholder, "if_primary_term", seqPlaceholder, "refresh", "wait_for")
 		if partial {
-			return stmtText(http.MethodPost, []string{k.index, "_update", k.id}, q, partialDoc(setKeys, set)), nil
+			return previewText(stmtText(http.MethodPost, []string{k.index, "_update", k.id}, q, partialDoc(setKeys, set))), nil
 		}
 		desc := "<读取当前文档后"
 		if len(setKeys) > 0 {
@@ -760,7 +768,7 @@ func (c *Conn) update(ctx context.Context, table string, ch driver.DataChange, d
 			}
 			desc += "删除字段 " + strings.Join(unsets, "、")
 		}
-		return stmtText(http.MethodPut, []string{k.index, "_doc", k.id}, q, []byte(desc+">")), nil
+		return previewText(stmtText(http.MethodPut, []string{k.index, "_doc", k.id}, q, []byte(desc+">"))), nil
 	}
 	cur, err := c.getDoc(ctx, k)
 	if err != nil {
