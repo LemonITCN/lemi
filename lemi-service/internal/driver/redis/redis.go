@@ -14,7 +14,6 @@ import (
 	"sync"
 	"time"
 
-	_ "github.com/LemonITCN/lemi/lemi-service/internal/datadump/redis"
 	"github.com/LemonITCN/lemi/lemi-service/internal/driver"
 	goredis "github.com/redis/go-redis/v9"
 	"github.com/redis/go-redis/v9/maintnotifications"
