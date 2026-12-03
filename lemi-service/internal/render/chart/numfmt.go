@@ -248,14 +248,17 @@ func (f numFmt) axisUnit(absMax float64) (float64, string) {
 }
 
 // axisLabel 坐标轴刻度文字：值换算到轴的单位，按刻度间隔的小数位（或 decimals）保留小数，整根轴一致（0.5 GB、1.0 GB、1.5 GB）；
-// 0 写成 0（不补小数）。
+// 0 刻度只写 0（不带 K/s、GB 这类单位，也不补小数），百分比写 0%。
 func (f numFmt) axisLabel(v, scale float64, unit string, prec int) string {
 	if scale == 0 {
 		scale = 1
 	}
 	x := v / scale
 	if math.Abs(x) < 1e-12 {
-		return "0" + unit + f.suffix
+		if f.kind == "percent" {
+			return "0%" + f.suffix
+		}
+		return "0"
 	}
 	d := prec
 	if f.decimals >= 0 {
