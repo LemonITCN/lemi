@@ -141,6 +141,22 @@ func TestIntegrationActions(t *testing.T) {
 		return p
 	}
 	runPlan(t, act(driver.ActNewCollection, "", map[string]any{"name": "a"}))
+	// 带选项新建：固定集合 + 校验规则（文本里的字段顺序原样保留）
+	p0 := act(driver.ActNewCollection, "", map[string]any{"name": "capped", "options": `{"capped": true, "size": 65536, "max": 10, "validator": {"$jsonSchema": {"required": ["x"]}}}`})
+	if !strings.Contains(p0.Texts()[0], `createCollection("capped", {"capped":true,"size":65536,"max":10,"validator"`) {
+		t.Fatalf("带选项新建的预览不对：%v", p0.Texts())
+	}
+	runPlan(t, p0)
+	if capped, _ := c.client.Database(db).RunCommand(ctxT(t), bson.D{{Key: "collStats", Value: "capped"}}).Raw(); !capped.Lookup("capped").Boolean() {
+		t.Fatal("固定集合没有建成")
+	}
+	if _, err := c.PlanAction(ctxT(t), driver.ActionRequest{Action: driver.ActNewCollection, Database: db, Params: map[string]any{"name": "v", "options": `{"viewOn": "a"}`}}); err == nil {
+		t.Fatal("新建集合的选项里不能建视图")
+	}
+	if _, err := c.PlanAction(ctxT(t), driver.ActionRequest{Action: driver.ActNewCollection, Database: db, Params: map[string]any{"name": "w", "options": `{"validator": {"$where": "true"}}`}}); err == nil {
+		t.Fatal("集合选项里的 $where 应拒绝")
+	}
+	runPlan(t, act(driver.ActDrop, "capped", nil))
 	c.client.Database(db).Collection("a").InsertMany(ctxT(t), []any{bson.D{{Key: "x", Value: 1}}, bson.D{{Key: "x", Value: 2}}})
 	p := act(driver.ActTruncate, "a", nil)
 	if p.Count == nil || *p.Count != 2 {

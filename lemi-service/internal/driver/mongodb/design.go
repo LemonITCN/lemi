@@ -532,8 +532,45 @@ func (c *Conn) PlanAction(ctx context.Context, req driver.ActionRequest) (*drive
 		if err := mshell.ValidCollName(name); err != nil {
 			return nil, err
 		}
+		// 可选的集合选项（固定集合、时序、排序规则、聚簇索引、校验规则…）：JSON 文本，字段顺序原样保留
+		var opts bson.D
+		switch o := req.Params["options"].(type) {
+		case string:
+			if strings.TrimSpace(o) != "" {
+				d, err := extDoc(o)
+				if err != nil {
+					return nil, fmt.Errorf("集合选项：%w", err)
+				}
+				opts = d
+			}
+		case map[string]any:
+			b, err := json.Marshal(o)
+			if err != nil {
+				return nil, err
+			}
+			if opts, err = extDoc(string(b)); err != nil {
+				return nil, fmt.Errorf("集合选项：%w", err)
+			}
+		case nil:
+		default:
+			return nil, errors.New("集合选项应该是 JSON 对象")
+		}
 		cmd := bson.D{{Key: "create", Value: name}}
-		return &driver.Plan{Steps: []driver.PlanStep{c.cmdStep(dbRef(db)+".createCollection("+quoteJSON(name)+")", db, cmd)}}, nil
+		for _, e := range opts {
+			switch e.Key {
+			case "create", "viewOn", "pipeline", "autoIndexId":
+				return nil, fmt.Errorf("集合选项里不能有 %s（建视图请在控制台用 db.createView）", e.Key)
+			}
+			cmd = append(cmd, e)
+		}
+		if why := mshell.ForbiddenIn(cmd); why != "" {
+			return nil, errors.New("不允许：" + why)
+		}
+		text := dbRef(db) + ".createCollection(" + quoteJSON(name)
+		if len(opts) > 0 {
+			text += ", " + shellJSON(opts)
+		}
+		return &driver.Plan{Steps: []driver.PlanStep{c.cmdStep(text+")", db, cmd)}}, nil
 	case driver.ActCreateDatabase:
 		name, coll := str("name"), str("collection")
 		if coll == "" {
