@@ -10,12 +10,13 @@
 //   - sql：是 SQL 语言时为 true（生产库危险语句确认只对 SQL 做）。
 //   - danger：可选，返回一条语句需要用户确认的原因（例如删除索引、清空库），空串表示不需要；控制台在任何环境执行前都先确认。
 //   - browseTemplate：可选，表格页「在控制台打开」生成的查询（例如 db.<集合>.find(<过滤器>)），没有时打开空白控制台。
+//   - docView：可选，控制台里文档类结果默认的视图（table | json | tree），没有时为表格。
 // 驱动特有的界面用 registerDriverUI 登记（结构页、对象树菜单与动作、表格 / 控制台结果的行菜单），见文件末尾。
 import { defineAsyncComponent, type Component } from 'vue'
 import type { Extension } from '@codemirror/state'
 import type { MenuItem } from '@/components/ui/Menu.vue'
 import type { Conn } from '@/stores/conns'
-import type { LevelRef, NavNode } from '@/lib/nav'
+import type { ActionField, LevelRef, NavNode } from '@/lib/nav'
 import type { Cell } from '@/lib/meta'
 
 export interface Statement {
@@ -45,6 +46,8 @@ export interface LanguageSpec {
   danger?: (stmt: string) => string
   /** 表格页「在控制台打开」的查询模板（filter 是表格页当前的筛选条件，按该模型的写法） */
   browseTemplate?: (table: string, filter: string) => string
+  /** 控制台里文档类结果默认的视图（标签页记住的选择优先） */
+  docView?: 'table' | 'json' | 'tree'
 }
 
 const langs = new Map<string, LanguageSpec>()
@@ -234,6 +237,8 @@ export interface DriverUI {
   actions?: Record<string, (ctx: DriverNodeContext) => void>
   /** 表格与控制台结果行菜单的追加项 */
   rowMenu?: (ctx: DriverRowContext) => MenuItem[]
+  /** 通用管理动作对话框的参数表单（返回 undefined 时用通用的 actionFields；要整个换掉对话框用 actions） */
+  actionFields?: (action: string, node: NavNode) => ActionField[] | undefined
 }
 
 const driverUIs = new Map<string, DriverUI>()

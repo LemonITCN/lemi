@@ -220,6 +220,16 @@
 - 预览（`dry_run`）只生成命令文本，不连库。
 - `/data/cell` 的 `column` 为空时返回整篇文档（`$json`，Lemi 文档 JSON，字段顺序不变），文档编辑器用它。
 
+### 7.3 网页版（`lemi-console/src/drivers/mongodb`）
+
+驱动特有的界面按 `src/drivers/registry.ts` 的 `registerDriverUI`（与 Elasticsearch 同一套接口）登记在 `ui.ts`：
+
+- 整篇文档（`DocEditor.vue`，表格页与控制台结果的行菜单 `rowMenu`：可编辑时「编辑整篇文档」「复制为新文档」，只读时「查看整篇文档」；集合节点菜单 `menu`：「用 JSON 新增文档」）：取整篇文档的原文（不经过 `JSON.parse`，用保序的 JSON 解析 `ordered.ts`，字段顺序与数字原文都不变），改完后提交 `replace`（`args.old` 为取回时的紧凑原文，整篇比较做乐观并发，别人改过就报冲突）；新增与复制提交 `insert` 的 `args.doc`（复制时去掉 `_id`）。编辑器里只认标准 JSON（Extended JSON 的 `$oid`、`$date`、`$numberLong` 等包装照常写），不合法时标出行列。逐个字段的修改仍在表格里做。
+- 结构页（`StructurePage.vue`，`structure`，替换通用的只读结构标签）：字段类型分布；索引表（键、唯一、稀疏、隐藏、TTL、部分索引条件、其他选项，`_id_` 只读）；校验规则编辑器与级别、动作；集合选项（JSON）。只把改了的部分放进 `spec`，先预览命令（含警告）再执行；视图、GridFS 桶与只读连接只能查看。
+- 控制台：高亮与补全（`lang.ts`：`db.` 后补集合与库方法，名字不是标识符的集合补成 `getCollection("…")`；集合后补集合方法；调用后补游标方法；对象里补当前集合的字段名与操作符；`"$` 后补字段引用；禁止的方法不出现在补全里）、切分（`split.ts`）、格式化（`format.ts`：只改空白，放得下 80 列的对象写成一行，放不下的逐项换行，很长的方法链在点号前换行；有注释、`use` / `show`、括号不配对的语句原样保留）、文档结果默认 JSON 视图（`LanguageSpec.docView`）。
+- 执行前确认（`LanguageSpec.danger`，`danger.ts`，任何环境都确认）：删库、删集合、删索引、无条件的 `deleteMany` / `remove` / `updateMany`、删用户与角色、`killOp`、`rs.stepDown`、`fsyncLock`、改名覆盖目标集合，以及 `runCommand` / `adminCommand` 里的同类命令。只看记号，字符串与注释里的字样不算；服务端的分类照样检查。
+- 通用管理动作的参数（`actionFields`，在 `DriverUI` 上新增的可选项，通用的动作对话框先问驱动）：新建库要同时填第一个集合；新建集合可填选项 JSON；新建索引的键按 JSON 原文传（`ActionField.raw`，复合索引的键顺序不丢）。
+
 ## 8. 结构与设计器
 
 `GET /databases/{db}/tables/{集合}` 返回 `CollectionInfo`：
@@ -251,8 +261,9 @@
 - 现有集合：索引按名称比较——新名称 `createIndexes`，没有的 `dropIndexes`，定义变了先删后建（预览里提示重建期间没有这个索引），只改 `hidden` 或 `ttl` 用 `collMod`；校验规则、校验级别与动作、`expireAfterSeconds`、`changeStreamPreAndPostImages`、固定集合的 `size` / `max`（6.0+）用 `collMod`；建集合时才能定的选项（`capped`、`timeseries`、`collation`、`clusteredIndex`）变了报错。
 - 新建：`createCollection(名, 选项与校验规则)` 后逐个 `createIndex`。
 - 步骤文本是 mongo shell 语句；不在同一事务里（`atomic=false`）。
+- 比较索引时，期望里写了的选项与现有的一致即可（子文档只比较写了的字段，服务器补全的 `collation` 等不算变化）；服务器自己加的字段（`v`、`textIndexVersion`、`2dsphereIndexVersion`、`weights`、`default_language`、`language_override` 等）期望里没写不算变化。网页版结构页把 `CollectionInfo` 里的索引原样回填，不改动时提交不产生任何命令（测试覆盖文本、TTL、部分、排序规则、隐藏、复合、通配、唯一稀疏索引）。已知限制：浏览器的 `JSON.parse` 会把像整数的字段名（例如 `"2023"`）挪到对象最前面，这样的复合索引键在结构页里会被当成「定义变了」，预览里会提示先删后建，可以取消后改在控制台里操作。
 
-对象管理动作（`POST /actions`）：`new_collection`（`name`）、`create_database`（`name`，可带 `collection`；也接受 `库名.集合名`；MongoDB 的库在第一个集合创建时才存在）、`drop_database`、`drop`（视图、GridFS 桶同时删 files 与 chunks）、`truncate`（`deleteMany({})`，`count` 为估算文档数）、`rename`（`new_name`，同一个库内）、`new_index`（`name` + `body`：索引键对象，或 `{"keys": {…}, "unique": true, …}`）。
+对象管理动作（`POST /actions`）：`new_collection`（`name`，可带 `options`：集合选项的 JSON 文本，例如 `{"capped": true, "size": 1048576}`，字段顺序原样保留；不能带 `viewOn` / `pipeline`，`$where` 等照样拒绝）、`create_database`（`name`，可带 `collection`；也接受 `库名.集合名`；MongoDB 的库在第一个集合创建时才存在）、`drop_database`、`drop`（视图、GridFS 桶同时删 files 与 chunks）、`truncate`（`deleteMany({})`，`count` 为估算文档数）、`rename`（`new_name`，同一个库内）、`new_index`（`name` + `body`：索引键对象，或 `{"keys": {…}, "unique": true, …}`）。
 
 ## 9. 监控（`MonitorProvider`）
 
@@ -338,6 +349,7 @@ lemimongo.json              包清单（最后一项）：格式、工具、服�
 - 计划可选库；不选 = 全部用户库（不含 `admin`、`config`、`local`）。
 - 库名映射：目标库名按 MongoDB 规则校验（不含 `/\. "$*<>:|?`，不超过 63 字节），不能两个库还原到同一个目标。
 - 预检：目标库已有集合时要求输入库名确认（还原会先删除同名集合）。
+- 网页版：建计划时库清单取对象树根层的库（非关系库没有 `/databases`）；还原向导里 mongodump 的备份可选 mongorestore 或 Lemi 自研的归档还原，两种都能改库名；备份方式与校验连接的说明按驱动显示（`backup.methodHelp.lemi_mongodb`、`backup.form.verifyConnHelpMongo`）。设置里的工具页目前只管理 MySQL 客户端，MongoDB Database Tools 在第一次用 mongodump 备份时按清单自动下载。
 
 ## 12. AI 与 MCP
 

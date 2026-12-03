@@ -16,6 +16,8 @@ import { useSession } from '@/stores/session'
 import { useConns } from '@/stores/conns'
 import { useToast } from '@/stores/toast'
 import { errorText, i18n, isZh } from '@/i18n'
+import { isRelational } from '@/lib/dialect'
+import { ROOT_LEVEL } from '@/lib/nav'
 import type { Plan, Retention, Target } from './api'
 
 const open = defineModel<boolean>('open', { default: false })
@@ -61,6 +63,13 @@ const busy = ref(false)
 
 const conn = computed(() => conns.byId[connId.value])
 const isMySQL = computed(() => conn.value?.driver === 'mysql')
+/** 备份方式说明：有驱动专用的词条（methodHelp.<方式>_<驱动>）时用它 */
+const methodHelp = (id: string) => {
+  const k = `backup.methodHelp.${id}_${conn.value?.driver || ''}`
+  return i18n.global.te(k) ? t(k) : t('backup.methodHelp.' + id)
+}
+/** 校验连接的说明（按驱动） */
+const verifyConnHelp = computed(() => isMySQL.value ? t('backup.form.verifyConnHelp') : conn.value?.driver === 'mongodb' ? t('backup.form.verifyConnHelpMongo') : t('backup.form.verifyConnHelpPg'))
 // 有备份方式的驱动（驱动描述的 methods）才能建计划
 const choices = computed(() => conns.list.filter((c) => (conns.driver(c.driver)?.methods?.length || 0) > 0))
 /** 校验连接的候选：同类型、非只读的连接 */
@@ -124,8 +133,14 @@ async function loadConnInfo(changed = false) {
   if (selectDbs.value) {
     dbsLoading.value = true
     try {
-      const list = await conns.loadDatabases(connId.value)
-      dbChoices.value = list.filter((d) => !d.system).map((d) => d.name)
+      if (isRelational(conn.value)) {
+        const list = await conns.loadDatabases(connId.value)
+        dbChoices.value = list.filter((d) => !d.system).map((d) => d.name)
+      } else {
+        // 非关系库没有 /databases：按对象树根层的库
+        const lv = await conns.loadNav(connId.value, ROOT_LEVEL)
+        dbChoices.value = lv.nodes.filter((n) => n.kind === 'database' && !n.system).map((n) => n.ref?.db || n.name)
+      }
     } catch (e) { toast.error(errorText(e)) } finally { dbsLoading.value = false }
   }
 }
@@ -214,7 +229,7 @@ const gfsKeys = ['hourly', 'daily', 'weekly', 'monthly', 'yearly'] as const
           <div class="methods">
             <button v-for="m in methods" :key="m.id" type="button" class="method" :class="{ on: method === m.id, off: !m.available }" :disabled="!m.available" @click="method = m.id">
               <span class="mh"><span class="radio" />{{ $t('backup.method.' + m.id) }}<span v-if="!m.available" class="lm-badge">{{ $t('backup.unavailable') }}</span></span>
-              <span class="md">{{ m.available ? $t('backup.methodHelp.' + m.id) : m.reason }}</span>
+              <span class="md">{{ m.available ? methodHelp(m.id) : m.reason }}</span>
               <span v-for="w in m.warnings || []" :key="w" class="mw"><Icon name="warning" :size="12" />{{ w }}</span>
             </button>
           </div>
@@ -297,7 +312,7 @@ const gfsKeys = ['hourly', 'daily', 'weekly', 'monthly', 'yearly'] as const
             <ScheduleFields v-model="verifySpec" :kinds="['manual', 'daily', 'weekly', 'monthly']" :manual-label="$t('backup.verifySched.none')" />
           </div>
           <div v-if="needVerifyConn" class="lm-field mt narrow">
-            <span class="lm-label">{{ $t('backup.form.verifyConn') }}<InfoTip :width="320" :text="isMySQL ? $t('backup.form.verifyConnHelp') : $t('backup.form.verifyConnHelpPg')" /></span>
+            <span class="lm-label">{{ $t('backup.form.verifyConn') }}<InfoTip :width="320" :text="verifyConnHelp" /></span>
             <select v-model="verifyConn" class="lm-select" :disabled="!canSetVerifyConn" :title="canSetVerifyConn ? '' : $t('backup.form.verifyConnAdminOnly')">
               <option value="">{{ $t('backup.form.verifyConnNone') }}</option>
               <option v-for="c in verifyChoices" :key="c.id" :value="c.id">{{ c.name }}</option>

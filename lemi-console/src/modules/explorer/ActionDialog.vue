@@ -12,6 +12,7 @@ import type { Conn } from '@/stores/conns'
 import { useToast } from '@/stores/toast'
 import { confirmDialog } from '@/lib/confirm'
 import { actionFields, actionParams, confirmNameOf, DANGER_ACTIONS, type NavNode } from '@/lib/nav'
+import { driverUI } from '@/drivers'
 import { errorText, i18n } from '@/i18n'
 
 const props = defineProps<{ conn: Conn; node: NavNode; action: string; lang: string }>()
@@ -22,7 +23,8 @@ const t = i18n.global.t
 interface Plan { statements: string[]; atomic: boolean; warnings: string[]; count?: number; applied?: number; failed_at?: number; error?: string }
 
 const open = ref(true)
-const fields = actionFields(props.action, props.node)
+// 驱动可以登记自己的参数表单（例如 MongoDB 新建库要同时给集合名）
+const fields = driverUI(props.conn.driver)?.actionFields?.(props.action, props.node) ?? actionFields(props.action, props.node)
 const values = reactive<Record<string, string>>(Object.fromEntries(fields.map((f) => [f.key, f.value ?? ''])))
 const step = ref<'form' | 'preview'>(fields.length ? 'form' : 'preview')
 const plan = ref<Plan | null>(null)
@@ -34,7 +36,7 @@ const typed = ref('')
 const danger = computed(() => DANGER_ACTIONS.has(props.action))
 const expected = computed(() => confirmNameOf(props.node))
 const title = computed(() => t('explorer.actTitle.' + props.action, { name: props.node.name }))
-const fieldLabel = (k: string) => t('explorer.actField.' + k)
+const fieldLabel = (k: string) => { const f = fields.find((x) => x.key === k); return t(f?.label || 'explorer.actField.' + k) }
 const canRun = computed(() => !!plan.value && plan.value.statements.length > 0 && (!danger.value || typed.value.trim() === expected.value))
 
 function body(execute: boolean, params: Record<string, unknown>) {

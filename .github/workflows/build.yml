@@ -6,6 +6,8 @@
 #   数据库      服务容器起 MySQL 5.7 / 8.0 / 8.4 / 9.x、MariaDB 10.11 / 11.4，跑连接服务、自研导出器、备份的集成测试
 #               服务容器起 PostgreSQL 13–18，跑驱动、自研导出器（含与容器里 pg_dump / psql 交叉）、官方工具调用的集成测试
 #   搜索库      容器起 Elasticsearch 8（开 / 关安全）、9、7.17 与 OpenSearch 2，跑 ES 驱动、自研导出导入与备份的集成测试
+#   文档库      服务容器起 MongoDB 6 / 7 / 8（单机带认证，另起单节点副本集），跑驱动、经 HTTP 的端到端、自研导出器、
+#               与官方 mongodump / mongorestore 交叉、备份还原与校验的集成测试
 #   交叉编译    linux-amd64/arm64、darwin-arm64/amd64、windows-amd64/arm64（CGO 关闭，内嵌前端）
 #   macOS       用固定证书签名并自测（没有证书时临时签名）
 #   安全        gitleaks 扫描全部历史、govulncheck
@@ -335,6 +337,89 @@ jobs:
         if: always()
         run: docker rm -f -v lemi-es >/dev/null 2>&1 || true
 
+  mongo-test:
+    name: MongoDB 集成测试（${{ matrix.major }}）
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        major: ['6', '7', '8']
+    services:
+      mongo:
+        image: mongo:${{ matrix.major }}
+        # 临时容器的 root 口令按运行号生成，不写死在仓库里
+        env:
+          MONGO_INITDB_ROOT_USERNAME: root
+          MONGO_INITDB_ROOT_PASSWORD: lemi-ci-${{ github.run_id }}
+        ports: ['27017:27017']
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok'"
+          --health-interval 5s --health-timeout 10s --health-retries 60
+    env:
+      MAJOR: ${{ matrix.major }}
+      # 单机（带认证）与单节点副本集（事务、副本集监控）；没有设置时对应的测试跳过
+      LEMI_TEST_MONGO: 'mongodb://root:lemi-ci-${{ github.run_id }}@127.0.0.1:27017/?authSource=admin'
+      LEMI_TEST_MONGO_RS: 'mongodb://127.0.0.1:27018/?replicaSet=rs0'
+    defaults:
+      run:
+        shell: bash
+        working-directory: lemi-service
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          check-latest: true
+          cache-dependency-path: lemi-service/go.sum
+      - name: 等单机就绪并起单节点副本集（服务容器不能带启动参数，副本集另起一个容器）
+        run: |
+          # 镜像初始化期间的临时实例只监听容器里的 127.0.0.1：从宿主机经端口映射连上、认证通过才算真正就绪
+          ok=0
+          for _ in $(seq 1 90); do
+            if docker run --rm --network host "mongo:${MAJOR}" mongosh --quiet "$LEMI_TEST_MONGO" --eval 'db.adminCommand({ ping: 1 }).ok' >/dev/null 2>&1; then ok=1; break; fi
+            sleep 2
+          done
+          [ "$ok" = 1 ] || { echo "::error::MongoDB 单机没有就绪"; exit 1; }
+          docker run -d --name lemi-mongo-rs -p 127.0.0.1:27018:27018 "mongo:${MAJOR}" --replSet rs0 --port 27018 --bind_ip_all
+          ok=0
+          for _ in $(seq 1 60); do
+            if docker exec lemi-mongo-rs mongosh --port 27018 --quiet --eval 'db.runCommand({ ping: 1 }).ok' >/dev/null 2>&1; then ok=1; break; fi
+            sleep 1
+          done
+          [ "$ok" = 1 ] || { docker logs lemi-mongo-rs; echo "::error::副本集容器没有就绪"; exit 1; }
+          docker exec lemi-mongo-rs mongosh --port 27018 --quiet --eval 'rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "127.0.0.1:27018" }] }).ok'
+          ok=0
+          for _ in $(seq 1 60); do
+            if [ "$(docker exec lemi-mongo-rs mongosh --port 27018 --quiet --eval 'db.hello().isWritablePrimary' 2>/dev/null)" = "true" ]; then ok=1; break; fi
+            sleep 1
+          done
+          [ "$ok" = 1 ] || { docker logs lemi-mongo-rs; echo "::error::副本集没有选出主节点"; exit 1; }
+          docker exec lemi-mongo-rs mongosh --port 27018 --quiet --eval 'db.version()'
+      - name: 官方 Database Tools（清单里的版本，按官方 SHA-256 校验）
+        run: |
+          V=$(jq -r '.families.mongo.versions[-1].version' internal/dumptools/manifest.json)
+          # 与 Lemi 分发的 linux-amd64 包同一个官方构建（rhel70，glibc 2.17 起）
+          name="mongodb-database-tools-rhel70-x86_64-${V}.tgz"
+          url="https://fastdl.mongodb.org/tools/db/${name}"
+          sha=$(curl -fsSL --retry 5 --retry-all-errors https://downloads.mongodb.org/tools/db/release.json \
+            | jq -r --arg v "$V" '.versions[] | select(.version == $v) | .downloads[] | select(.name == "rhel70" and .arch == "x86_64") | .archive.sha256' | head -n 1)
+          if ! printf '%s' "$sha" | grep -Eq '^[0-9a-f]{64}$'; then
+            # 不是最新版时 release.json 里没有，改用官方下载站的 .sha256 文件
+            sha=$(curl -fsSL --retry 5 --retry-all-errors "${url}.sha256" | awk '{ print $1 }')
+          fi
+          printf '%s' "$sha" | grep -Eq '^[0-9a-f]{64}$' || { echo "::error::拿不到 ${name} 的官方 SHA-256"; exit 1; }
+          curl -fSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/${name}" "$url"
+          echo "${sha}  $RUNNER_TEMP/${name}" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/mtools"
+          tar -xzf "$RUNNER_TEMP/${name}" -C "$RUNNER_TEMP/mtools" --strip-components=1
+          "$RUNNER_TEMP/mtools/bin/mongodump" --version
+          echo "LEMI_TEST_MONGO_TOOLS=$RUNNER_TEMP/mtools" >> "$GITHUB_ENV"
+      - name: 集成测试（驱动、经 HTTP 的端到端与智能体工具、自研导出器、mongodump 交叉、备份还原与校验）
+        run: go test -count=1 -p 1 -timeout 60m ./internal/driver/mongodb/... ./internal/datadump/mongodb/...
+      - name: 清理副本集容器
+        if: always()
+        run: docker rm -f -v lemi-mongo-rs >/dev/null 2>&1 || true
+
   build:
     name: 交叉编译（6 个平台）
     needs: console
@@ -510,7 +595,7 @@ jobs:
 
   docker:
     name: Docker 镜像（linux/amd64、linux/arm64）
-    needs: [console, test, db-test, pg-test, es-test, build, macos, gitleaks, govulncheck]
+    needs: [console, test, db-test, pg-test, es-test, mongo-test, build, macos, gitleaks, govulncheck]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -605,7 +690,7 @@ jobs:
   release:
     name: 发布 Release
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [console, test, db-test, pg-test, es-test, build, macos, gitleaks, govulncheck, docker]
+    needs: [console, test, db-test, pg-test, es-test, mongo-test, build, macos, gitleaks, govulncheck, docker]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
