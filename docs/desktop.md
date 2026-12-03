@@ -358,7 +358,7 @@ Go 的参考客户端：`lemi-service/internal/desktop/rpctest`（发请求、�
 - 三端界面的全部文案（菜单、按钮、提示、错误）都来自核心，用 `core.strings` 下发。键名按模块分组，例如 `grid.commit`、`backup.plan.retention.gfs`。文件在 `lemi-service/internal/desktop/strings/`，按下面的顺序合并（后面的覆盖前面的）：
   - `web.<lang>.json`：网页版的全部词条（`lemi-console/src/i18n/<lang>/<模块>.ts` 的扁平键，例如 `common.ok`、`settings.roles.viewer`），由 `go run ./internal/desktop/strings/gen` 生成（在 lemi-service 目录运行，或 `go generate ./internal/desktop`），**不要手改**；改了网页版词条要重新生成，测试会检查生成结果是不是最新的。
   - `desktop.<lang>.json`：客户端通用文案（服务器管理 `server.*`、证书确认 `tls.*`、对外服务 `service.*`、关闭窗口 `settings.close.*`、菜单 `menu.*`、托盘、退出确认、本机 SQLite 文件（§5.3）等客户端界面 `client.*`、本机连接标记 `conn.local_only*`、核心与 §5.3 的错误码 `errors.<code>`），中英文的键必须一一对应，也不能与网页版词条重名（测试检查）。登录、两步验证、恢复码、改口令的文案直接用网页版的 `auth.*`。
-  - `<ui>.<lang>.json`（`macos` / `windows` / `linux`）：三端各自维护，存在才合并（按 hello 的 `ui`）。
+  - `<ui>.<lang>.json`（`macos` / `windows` / `linux`）：三端各自维护，存在才合并（按 hello 的 `ui`）。只放各平台独有的文字；三端都要用的放进 `desktop.<lang>.json` 的 `client.*`（控制台 `client.console.*`、表格 `client.table.*` 与列菜单 `client.grid.*`、值面板 `client.value.*`、执行计划 `client.explain.*`、服务器管理 `client.server.*`、对外服务状态 `client.service.*`、偏好设置 `client.prefs.*`、更新 `client.update.*` 等）。通用文案的英文按句首大写（Windows、Linux 的习惯）；macOS 菜单要每个词首字母大写时，在 `macos.en.json` 里用同名键覆盖即可（后合并的覆盖前面的）。
   - 英文缺的键退回中文（与网页版的 fallbackLocale 一致）。
 - 占位符 `{name}`，界面自己替换。复数不做特殊处理。
 - 新增文案只改这两个文件；三端不得写死中文或英文。语言跟随系统（中文系统用 zh-CN，其余 en），可在设置里改。
