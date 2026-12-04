@@ -32,7 +32,7 @@
     <NoWarn>$(NoWarn);CS1591</NoWarn>
   </PropertyGroup>
 
-  <!-- 应用图标由 lemi-desktop/scripts/windows-icon.py 按网页版 favicon.svg 的图形生成（Resources\Lemi.ico，随仓库提交） -->
+  <!-- 应用图标由 scripts/brand/gen-brand.py 按主图标 scripts/brand/icon.svg 生成（Resources\Lemi.ico，随仓库提交） -->
   <PropertyGroup Condition="Exists('Resources\Lemi.ico')">
     <ApplicationIcon>Resources\Lemi.ico</ApplicationIcon>
   </PropertyGroup>
