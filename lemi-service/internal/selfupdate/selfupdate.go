@@ -1,6 +1,7 @@
 // Package selfupdate 实现在线升级（docs/spec.md §20）：
 //
-//  1. 检查：请求 GitHub 版本列表，取 v* 标签里版本号最大的正式版，与编进程序的版本比较。
+//  1. 检查：同时查官网镜像 current.json 与 GitHub 版本列表（portal.go），取版本号大的正式版，与编进程序的版本比较；
+//     一样新时用官网，官网的文件下载失败时改用 GitHub 上同一个文件。
 //  2. 下载：对应平台的发布包 lemi-<版本>-<系统>-<架构>.tar.gz|zip、SHA256SUMS、SHA256SUMS.sig。
 //  3. 校验：用编进程序的 Ed25519 公钥验证 SHA256SUMS 的签名，再核对发布包的 SHA-256；
 //     清单里必须有「最新版本号」对应的包名，旧版本的清单拿来冒充新版本会因找不到包名被拒绝；不接受降级与同版本重装。
@@ -68,6 +69,8 @@ type Asset struct {
 	Name string
 	URL  string
 	Size int64
+	// Fallback 官网镜像的文件下载失败时改用的地址（GitHub 上同一个文件）；空表示没有备用
+	Fallback string
 }
 
 // Release 是一个已发布的正式版。
@@ -99,12 +102,14 @@ type Result struct {
 
 // Updater 检查并安装新版本。零值不可用，用 New 创建；测试可改各字段。
 type Updater struct {
-	APIURL    string
-	Client    *http.Client
-	PublicKey ed25519.PublicKey
-	Current   string // 当前版本
-	GOOS      string
-	GOARCH    string
+	APIURL string
+	// PortalBase 官网发布镜像（如 https://product.lemonit.cn/lemi/releases/，见 portal.go），与 GitHub 同时查、取较新；空表示只查 GitHub
+	PortalBase string
+	Client     *http.Client
+	PublicKey  ed25519.PublicKey
+	Current    string // 当前版本
+	GOOS       string
+	GOARCH     string
 	// ExePath 要替换的可执行文件，空时取当前进程的可执行文件（解析符号链接）
 	ExePath string
 	// SkipExecCheck 跳过「运行新程序的 version 确认版本号」这一步（测试用假程序时）
@@ -120,12 +125,13 @@ type Updater struct {
 // New 创建使用 GitHub 与内置公钥的升级器。
 func New() *Updater {
 	return &Updater{
-		APIURL:    DefaultAPIURL,
-		Client:    DefaultClient(),
-		PublicKey: ReleasePublicKey(),
-		Current:   version.Version,
-		GOOS:      runtime.GOOS,
-		GOARCH:    runtime.GOARCH,
+		APIURL:     DefaultAPIURL,
+		PortalBase: PortalBase(),
+		Client:     DefaultClient(),
+		PublicKey:  ReleasePublicKey(),
+		Current:    version.Version,
+		GOOS:       runtime.GOOS,
+		GOARCH:     runtime.GOARCH,
 	}
 }
 
@@ -206,7 +212,8 @@ func (u *Updater) Newer(rel *Release) bool {
 // Applying 是否正在升级。
 func (u *Updater) Applying() bool { return u.applying.Load() }
 
-func (u *Updater) fetchLatest(ctx context.Context) (*Release, error) {
+// fetchGitHub 从 GitHub 版本列表里挑 v* 标签里版本号最大的正式版。
+func (u *Updater) fetchGitHub(ctx context.Context) (*Release, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.APIURL, nil)
 	if err != nil {
 		return nil, err
@@ -322,11 +329,11 @@ func (u *Updater) Apply(ctx context.Context, rel *Release) (*Result, error) {
 	}
 
 	// 先验签名清单，再下载大文件
-	sums, err := u.download(ctx, sumsA.URL, maxSumsSize)
+	sums, err := u.downloadAsset(ctx, sumsA, maxSumsSize)
 	if err != nil {
 		return nil, err
 	}
-	sig, err := u.download(ctx, sigA.URL, maxSigSize)
+	sig, err := u.downloadAsset(ctx, sigA, maxSigSize)
 	if err != nil {
 		return nil, err
 	}
@@ -351,6 +358,12 @@ func (u *Updater) Apply(ctx context.Context, rel *Release) (*Result, error) {
 		os.Remove(archive.Name())
 	}()
 	got, err := u.downloadTo(ctx, pkg.URL, archive, maxPackageSize)
+	if err != nil && pkg.Fallback != "" && pkg.Fallback != pkg.URL && ctx.Err() == nil {
+		// 官网镜像下载失败（含中途断开）：清空临时文件，改从 GitHub 下载同一个文件
+		if _, serr := archive.Seek(0, io.SeekStart); serr == nil && archive.Truncate(0) == nil {
+			got, err = u.downloadTo(ctx, pkg.Fallback, archive, maxPackageSize)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -402,6 +415,15 @@ func (u *Updater) get(ctx context.Context, url string) (*http.Response, error) {
 		return nil, fmt.Errorf("下载 %s 失败：HTTP %d", path.Base(url), resp.StatusCode)
 	}
 	return resp, nil
+}
+
+// downloadAsset 先从文件自己的地址（官网镜像或 GitHub）取，失败且有备用地址（GitHub）时改用备用地址。
+func (u *Updater) downloadAsset(ctx context.Context, a *Asset, limit int64) ([]byte, error) {
+	b, err := u.download(ctx, a.URL, limit)
+	if err != nil && a.Fallback != "" && a.Fallback != a.URL && ctx.Err() == nil {
+		return u.download(ctx, a.Fallback, limit)
+	}
+	return b, err
 }
 
 func (u *Updater) download(ctx context.Context, url string, limit int64) ([]byte, error) {

@@ -816,7 +816,7 @@ lemi/
   - `lemi_<版本>_amd64.deb`、`lemi_<版本>_arm64.deb`、`lemi-<版本>.x86_64.rpm`、`lemi-<版本>.aarch64.rpm`、`Lemi-<版本>-linux-x64-portable.tar.gz`、`Lemi-<版本>-linux-arm64-portable.tar.gz`。
   - 解压版带 `-portable`：同一个 Release 里服务器版的 `lemi-<版本>-windows-arm64.zip`、`lemi-<版本>-linux-arm64.tar.gz` 与它们只差大小写，在不区分大小写的文件系统（macOS、Windows）上会互相覆盖；服务器版的名字不能改（已安装的服务器在线升级按它找包）。
   - 预发布版本（`0.3.0-beta.1`）的 deb / rpm：包里的版本写成 `0.3.0~beta.1`（排在正式版之前），GitHub 会改写文件名里的 `~`，所以发布的文件名用 `.`：`lemi_0.3.0.beta.1_amd64.deb`、`lemi-0.3.0.beta.1.x86_64.rpm`（发布任务改名；`build-linux.sh` 本机出的仍是 `~`）。
-- 这些文件都进 `SHA256SUMS`（与服务器版的包同一份清单）并由 `SHA256SUMS.sig` 签名。CI（`.github/workflows/build.yml` 的 `client-macos`、`client-windows`、`client-linux` 任务）在推 main、PR 时同样构建三端并跑自测，自测截图与 `report.json` 上传为构建产物，`report.json` 有失败项即失败（`lemi-desktop/scripts/check-selftest.sh`）；安装包的文件名与布局由 `lemi-desktop/scripts/check-client-packages.sh` 核对。客户端在线升级（设置 → 关于）：检查 GitHub 最新正式版，下载本平台安装包，校验签名与 SHA-256 后安装（macOS 替换 .app 后重启；Windows 运行安装程序静默升级；Linux 提示用包管理器或自动替换解压版），协议与流程见 §11.4。
+- 这些文件都进 `SHA256SUMS`（与服务器版的包同一份清单）并由 `SHA256SUMS.sig` 签名。CI（`.github/workflows/build.yml` 的 `client-macos`、`client-windows`、`client-linux` 任务）在推 main、PR 时同样构建三端并跑自测，自测截图与 `report.json` 上传为构建产物，`report.json` 有失败项即失败（`lemi-desktop/scripts/check-selftest.sh`）；安装包的文件名与布局由 `lemi-desktop/scripts/check-client-packages.sh` 核对。客户端在线升级（设置 → 关于）：同时检查官网镜像与 GitHub 最新正式版，下载本平台安装包，校验签名与 SHA-256 后安装（macOS 替换 .app 后重启；Windows 运行安装程序静默升级；Linux 提示用包管理器或自动替换解压版），协议与流程见 §11.4。
 - 安装包的布局（在线升级依赖）：DMG 卷里是 `Lemi.app`（另有「应用程序」的链接）；`.zip` 与 `.tar.gz` 里是一层同名目录（也可以没有），其中有界面程序（`Lemi.exe` / `Lemi`）与核心（`lemi-core.exe` / `lemi-core`），只放普通文件与目录（不放链接）。
 
 ### 11.4 客户端在线升级
@@ -827,7 +827,7 @@ lemi/
 | `update.download` | `{op?}` | `{path, version, size, sha256}`；进行中发 `file.progress`，可用 `cancel` 取消 |
 | `update.apply` | `{path, pid?}` | `{action: "quit", version, helper}` 或 `{action: "manual", version, path, command, message}` |
 
-- 版本来源同服务器版的在线升级（`internal/selfupdate`）：GitHub 版本列表里 `v*` 标签中版本号最大的正式版（草稿、预发布、`tools-*` 不算），发布签名用编进程序的 Ed25519 公钥验证。不接受降级与同版本。
+- 版本来源同服务器版的在线升级（`internal/selfupdate`）：GitHub 版本列表里 `v*` 标签中版本号最大的正式版（草稿、预发布、`tools-*` 不算），同时查官网发布镜像 `https://product.lemonit.cn/lemi/releases/current.json`（启动器从 GitHub 同步，最新版本的文件到齐后才写），取版本号大的；一样新时用官网，官网的文件下载失败改从 GitHub 取同一个文件（有的用户只能访问其中一边），发布签名用编进程序的 Ed25519 公钥验证。不接受降级与同版本。
 - `update.check`：
   - 返回字段：`current` 当前版本；`latest` 最新正式版（还没查到为空）；`newer` 是否比当前新；`notes`（发布说明，Markdown，可用 `md.parse` 显示）、`url`（发布页）、`published_at`（Unix 毫秒）；`asset: {name, size}` 本机该用的安装包（没有时为 null）；`can_install` 能否在线安装、不能时 `reason` 是原因（已是最新、没有本平台的包、缺签名清单、开发版、没有写权限等）；`action` 为 `restart`（自动替换后重新打开）或 `manual`（deb / rpm：下载校验后给出命令）；`checked_at` 上次联网查询（Unix 毫秒，0 为没查过）；`error` 上次查询失败的原因；`downloaded` 已下载并校验过的安装包路径（可以直接 `update.apply`）。
   - 联网规则：`refresh: true`（用户点「检查更新」）联网查询，距上次查询不到 1 分钟时直接用上次的结果，查询失败回 `update_failed`。不带 `refresh`（界面启动时、打开「关于」时的自动检查）：设置 `check_update` 关着时不联网，只回上次的结果；开着时上次查询超过 6 小时才再查，失败不报错（结果的 `error` 带原因）。

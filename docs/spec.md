@@ -634,7 +634,7 @@ workspace_* 只在用户的浏览器在线时提供；定时任务与 MCP 没有
   - macOS 用固定的 Lemi 专用自签名代码签名证书签名（Secrets `MACOS_CERTIFICATE_P12` / `MACOS_CERTIFICATE_PASSWORD` / `MACOS_SIGN_IDENTITY`，私钥备份在维护者本机 `~/.lemi-secrets/`，永不更换；以后换 Developer ID 同名替换 Secrets 即可，并可加公证 Secrets）。
   - Docker 镜像 `ghcr.io/lemonitcn/lemi:<版本>` 与 `latest`（linux/amd64、linux/arm64，预装对应版本 mysqldump/mysql），仓库首页提供 docker-compose.yml。
 - 纯 Go、关闭 CGO（SQLite 用 modernc），单文件内嵌前端。
-- 在线升级：每天检查 GitHub 最新正式版，实例管理员一键升级（下载对应平台包 → 校验签名与 SHA-256 → 替换可执行文件 → 由服务管理器或自身重启）；Docker 部署只提示，不自升级。
+- 在线升级：每天同时检查官网发布镜像（`https://product.lemonit.cn/lemi/releases/current.json`）与 GitHub 最新正式版，取版本号大的（一样新用官网，官网的文件下载失败改从 GitHub 取同一个文件；两边都用同一把公钥验签；环境变量 `LEMI_UPDATE_PORTAL=off` 只查 GitHub），实例管理员一键升级（下载对应平台包 → 校验签名与 SHA-256 → 替换可执行文件 → 由服务管理器或自身重启）；Docker 部署只提示，不自升级。
   - 签名：`SHA256SUMS.sig` = Ed25519(私钥, SHA256SUMS 原始字节) 的标准 base64。清单里必须有「最新版本号」对应的包名（防止拿旧版本的真清单冒充新版本），不接受降级与同版本重装；替换前运行新程序的 `version` 确认版本号。签名工具 `go run ./internal/selfupdate/releasesign`（keygen / sign / verify / pubkey），sign 时私钥必须与内置公钥匹配。
   - 替换：同目录临时文件原子改名；Windows 运行中的 exe 先改名为 `.old`，新进程启动后清理。
   - 重启：Unix（前台或 systemd / launchd）给自己发 SIGTERM 正常退出后 execve 原地换成新程序（进程号不变）；Windows 前台正常退出后以相同参数启动新进程；Windows 服务拉起独立的 `lemi service restart` 进程经服务控制管理器停止再启动。
