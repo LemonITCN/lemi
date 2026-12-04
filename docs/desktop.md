@@ -770,6 +770,7 @@ PDF 由界面调用系统打印（打印到 PDF）输出原生渲染的报告视
   - macOS：窗口不显示在屏幕上（激活策略 `.prohibited`，窗口不 orderFront），用 `bitmapImageRepForCachingDisplay` 取图。
   - Windows：`RenderTargetBitmap`（CI 的 windows 运行器上跑）。
   - Linux：Docker 里用 Xvfb（或 `GDK_BACKEND=broadway`），`gtk::WidgetPaintable` + `GskRenderer::render_texture` 取图。
+- macOS 自测另有两个环境变量（官网截图用）：`LEMI_SELFTEST_LANG=en` 出英文界面与英文示例数据，`LEMI_SELFTEST_DARK=1` 所有页面按深色外观取图。
 - 自测绝不弹窗、不截取真实屏幕、不操控用户桌面；开发时不要把程序装进 /Applications、不要 `open` 启动给用户看。
 - `selftest.seed {}` → `{workspace_id, connection_id, sqlite_file_id, db: "main", tables, views, triggers, result_id, chart_id, diagram_id, report_id, conversation_id, rows, provider_id, model_ref}`：在本机所有者的工作空间「本机」里：
   - 示例 SQLite 库（固定种子生成，每次一样，约 1.5 万行）：`categories`（自引用外键）、`customers`（TEXT / BOOLEAN / DECIMAL / DATE / DATETIME / JSON / BLOB、唯一键、NULL）、`products`（CHECK 约束）、`orders`（外键 ON DELETE CASCADE、两个索引，2500 行）、`order_items`（复合主键、WITHOUT ROWID）、`stock_log`、`app_settings`（WITHOUT ROWID 键值表）、`events_raw`（没有主键，按 rowid 编辑）；视图 `order_summary`、`monthly_revenue`；触发器 `order_items_stock`、`orders_touch`。经上传接口存进本机内核，建好连接「示例库」（环境 dev、AI 档位「读写·逐条确认」）。

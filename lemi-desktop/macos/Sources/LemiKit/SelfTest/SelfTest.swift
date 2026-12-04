@@ -14,13 +14,19 @@ enum SelfTest {
         let data = FileManager.default.temporaryDirectory.appendingPathComponent("lemi-selftest-" + UUID().uuidString)
         try? FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
         var fatal = ""
+        // 界面语言：默认中文；环境变量 LEMI_SELFTEST_LANG=en 出英文界面（官网截图用），示例数据的文案随之变
+        let lang = ProcessInfo.processInfo.environment["LEMI_SELFTEST_LANG"] == "en" ? "en" : "zh-CN"
         do {
-            try await Core.shared.start(dataDir: data.path, lang: "zh-CN")
+            try await Core.shared.start(dataDir: data.path, lang: lang)
+            _ = try? await Core.shared.call("core.settings.set", ["lang": JSON(lang)])
         } catch {
             fatal = tr("client.core.start_failed") + "：" + errorText(error)
         }
         if fatal.isEmpty {
             await LemiApp.delegate?.loadCoreResources()
+            if forceDark { Theme.applyAppearance("dark") }
+            // 握手时的设置快照里还没有上面设的语言：按指定语言重新取一次界面文案
+            if let st = try? await Core.shared.call("core.strings", ["lang": JSON(lang)]) { L10n.load(st["strings"].isObject ? st["strings"] : st, lang: lang) }
             TabRegistry.registerDefaults()
             TabManager.shared.persistEnabled = false
             await runPages()
@@ -33,7 +39,11 @@ enum SelfTest {
 
     // MARK: 取图
 
+    /// 环境变量 LEMI_SELFTEST_DARK=1：所有页面都按深色外观取图（官网截图用）
+    static let forceDark = ProcessInfo.processInfo.environment["LEMI_SELFTEST_DARK"] == "1"
+
     static func snapshot(_ view: NSView, _ name: String, dark: Bool = false, title: String = "") -> Bool {
+        let dark = dark || forceDark
         let t0 = Date()
         view.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         view.layoutSubtreeIfNeeded()
@@ -344,7 +354,7 @@ enum SelfTest {
                               setup: (() -> Void)? = nil) async {
         let win = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: true)
         win.isReleasedWhenClosed = false
-        if dark { win.appearance = NSAppearance(named: .darkAqua) }
+        if dark || forceDark { win.appearance = NSAppearance(named: .darkAqua) }
         win.contentViewController = vc
         win.setContentSize(size)
         await settle(ms)
