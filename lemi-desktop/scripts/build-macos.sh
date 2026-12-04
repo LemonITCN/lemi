@@ -53,6 +53,15 @@ done
 
 # ---------- 版本 ----------
 V="${LEMI_VERSION:-}"
+# 用现成核心打包时以核心自己的版本为准（main 上的提交同时打了 v* 标签时，标签版本与按开发版编的核心不一致）
+if [ -z "$V" ] && [ -n "${CORE_DIR:-}" ]; then
+  for a in arm64 amd64; do
+    if [ -x "$CORE_DIR/darwin-$a/lemi" ] && cv="$("$CORE_DIR/darwin-$a/lemi" version 2>/dev/null)"; then
+      V="$(printf '%s' "$cv" | awk 'NR==1 {print $2}')"
+      [ -n "$V" ] && break
+    fi
+  done
+fi
 if [ -z "$V" ] && git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; then
   TAG="$(git -C "$ROOT" describe --tags --exact-match --match 'v*' HEAD 2>/dev/null || true)"
   [ -n "$TAG" ] && V="${TAG#v}"
