@@ -1077,9 +1077,10 @@ jobs:
             echo "## 更新内容"
             echo
             if [ -n "$PREV" ]; then
-              git log --no-merges --format='- %s' "$PREV..$GITHUB_SHA" | head -80
+              # 用 --max-count 而不是 | head：提交多于 80 条时 head 提前关管道，git 收到 SIGPIPE，pipefail 下整步失败（退出码 141）
+              git log --no-merges --max-count=80 --format='- %s' "$PREV..$GITHUB_SHA"
             else
-              git log --no-merges --format='- %s' "$GITHUB_SHA" | head -80
+              git log --no-merges --max-count=80 --format='- %s' "$GITHUB_SHA"
             fi
           } > "$RUNNER_TEMP/notes.md"
           cat "$RUNNER_TEMP/notes.md"
